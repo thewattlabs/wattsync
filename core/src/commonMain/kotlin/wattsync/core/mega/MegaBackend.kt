@@ -40,6 +40,7 @@ class MegaBackend private constructor(
     private val nodeCache = mutableMapOf<String, MegaNode>()
     private var pathToHandle = mutableMapOf<String, String>()
     private var handleToPath = mutableMapOf<String, String>()
+    private var nodesFetched = false
 
     private data class MegaNode(
         val handle: String,
@@ -137,6 +138,15 @@ class MegaBackend private constructor(
         val nodePath = if (parentPath.isEmpty()) name else "$parentPath/$name"
         pathToHandle[nodePath] = fileHandle
         handleToPath[fileHandle] = nodePath
+        nodeCache[fileHandle] = MegaNode(
+            handle = fileHandle,
+            parentHandle = parentHandle,
+            name = name,
+            isFolder = false,
+            size = encrypted.size.toLong(),
+            nodeKey = nodeKey,
+            modifiedAt = null,
+        )
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
@@ -178,6 +188,10 @@ class MegaBackend private constructor(
         val newPath = if (targetParentPath.isEmpty()) targetName else "$targetParentPath/$targetName"
         pathToHandle[newPath] = handle
         handleToPath[handle] = newPath
+        nodeCache[handle] = node.copy(
+            parentHandle = targetParentHandle,
+            name = targetName,
+        )
     }
 
     override suspend fun createDirectory(path: String) {
@@ -203,6 +217,15 @@ class MegaBackend private constructor(
         val nodePath = if (parentPath.isEmpty()) name else "$parentPath/$name"
         pathToHandle[nodePath] = handle
         handleToPath[handle] = nodePath
+        nodeCache[handle] = MegaNode(
+            handle = handle,
+            parentHandle = parentHandle,
+            name = name,
+            isFolder = true,
+            size = 0,
+            nodeKey = nodeKey,
+            modifiedAt = null,
+        )
     }
 
     private fun resolveHandle(path: String): String {
@@ -216,7 +239,8 @@ class MegaBackend private constructor(
     }
 
     private suspend fun ensureNodesFetched() {
-        if (nodeCache.isNotEmpty()) return
+        if (nodesFetched) return
+        nodesFetched = true
         val response = apiRequest(buildJsonObject {
             put("a", "f")
             put("c", 1)

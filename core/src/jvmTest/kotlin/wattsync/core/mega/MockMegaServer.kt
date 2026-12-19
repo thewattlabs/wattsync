@@ -89,7 +89,12 @@ class MockMegaServer {
 
     private fun handleLogin(request: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonElement {
         val user = request["user"]?.jsonPrimitive?.content ?: ""
+        val uh = request["uh"]?.jsonPrimitive?.content ?: ""
         if (user != email) {
+            return buildJsonObject { put("e", -9) }
+        }
+        val expectedHash = crypto.deriveLoginHash(masterKey, email)
+        if (uh != expectedHash) {
             return buildJsonObject { put("e", -9) }
         }
         return buildJsonObject {
@@ -168,7 +173,8 @@ class MockMegaServer {
         }
 
         val isFolder = size == 0L && nodeObj?.get("h") == null
-        nodes[handle] = MockNode(handle, parentHandle, name, isFolder, ByteArray(0), nodeKey)
+        val content = if (isFolder) ByteArray(0) else pendingUploads.remove(handle) ?: ByteArray(0)
+        nodes[handle] = MockNode(handle, parentHandle, name, isFolder, content, nodeKey)
 
         return buildJsonObject {
             put("f", kotlinx.serialization.json.JsonArray(
@@ -186,9 +192,22 @@ class MockMegaServer {
     private fun handleMove(request: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonElement {
         val handle = request["n"]?.jsonPrimitive?.content ?: ""
         val newParent = request["t"]?.jsonPrimitive?.content
+        val encryptedAttrs = request["at"]?.jsonPrimitive?.content
         val node = nodes[handle]
-        if (node != null && newParent != null) {
-            node.parentHandle = newParent
+        if (node != null) {
+            if (newParent != null) {
+                node.parentHandle = newParent
+            }
+            if (encryptedAttrs != null && node.nodeKey != null) {
+                try {
+                    val attrBytes = crypto.base64DecodeUrlsafe(encryptedAttrs)
+                    val decrypted = crypto.decryptAttributes(node.nodeKey!!.copyOfRange(0, 16), attrBytes)
+                    val attrsJson = Json.parseToJsonElement(decrypted.decodeToString()).jsonObject
+                    node.name = attrsJson["n"]?.jsonPrimitive?.content ?: node.name
+                } catch (e: Exception) {
+                    // ignore
+                }
+            }
         }
         return buildJsonObject { put("r", 0) }
     }
@@ -204,10 +223,9 @@ class MockMegaServer {
     private fun handleDownload(exchange: HttpExchange, path: String) {
         val handle = path.substringAfterLast('/')
         val node = nodes[handle]
-        if (node != null && node.nodeKey != null) {
-            val encrypted = crypto.aesCtrEncrypt(node.nodeKey!!, node.content)
-            exchange.sendResponseHeaders(200, encrypted.size.toLong())
-            exchange.responseBody.use { it.write(encrypted) }
+        if (node != null && !node.isFolder) {
+            exchange.sendResponseHeaders(200, node.content.size.toLong())
+            exchange.responseBody.use { it.write(node.content) }
         } else {
             respond(exchange, 404, "not found")
         }

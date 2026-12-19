@@ -1,5 +1,5 @@
 use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::Aes256Gcm;
 use argon2::{Algorithm, Argon2, Params as Argon2Params, Version};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -214,7 +214,7 @@ pub fn hash_name(
             let key = hmac_key.ok_or_else(|| {
                 CryptoError::InvalidInput("filen auth v3 requires an HMAC key".into())
             })?;
-            let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
+            let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
                 .map_err(|e| CryptoError::Kdf(format!("hmac key: {e}")))?;
             mac.update(normalized.as_bytes());
             Ok(hex::encode(mac.finalize().into_bytes()))
@@ -298,28 +298,28 @@ fn decode_hex(value: &str) -> Result<Vec<u8>, CryptoError> {
 }
 
 fn gcm_encrypt(key: &[u8], nonce: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    if nonce.len() != NONCE_LEN {
-        return Err(CryptoError::InvalidInput(
-            "AES-GCM nonce must be 12 bytes".into(),
-        ));
-    }
     let cipher =
         Aes256Gcm::new_from_slice(key).map_err(|e| CryptoError::Kdf(format!("gcm key: {e}")))?;
     cipher
-        .encrypt(Nonce::from_slice(nonce), plaintext)
+        .encrypt(
+            nonce
+                .try_into()
+                .map_err(|_| CryptoError::InvalidInput("AES-GCM nonce must be 12 bytes".into()))?,
+            plaintext,
+        )
         .map_err(|e| CryptoError::Encryption(e.to_string()))
 }
 
 fn gcm_decrypt(key: &[u8], nonce: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    if nonce.len() != NONCE_LEN {
-        return Err(CryptoError::InvalidCiphertext(
-            "AES-GCM nonce must be 12 bytes".into(),
-        ));
-    }
     let cipher =
         Aes256Gcm::new_from_slice(key).map_err(|e| CryptoError::Kdf(format!("gcm key: {e}")))?;
     cipher
-        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .decrypt(
+            nonce.try_into().map_err(|_| {
+                CryptoError::InvalidCiphertext("AES-GCM nonce must be 12 bytes".into())
+            })?,
+            ciphertext,
+        )
         .map_err(|e| CryptoError::Decryption(e.to_string()))
 }
 

@@ -1,5 +1,7 @@
 package wattsync.core.spi
 
+import wattsync.core.hash.Hasher
+
 data class FileEntry(
     val path: String,
     val isDirectory: Boolean,
@@ -51,8 +53,21 @@ interface Backend {
     suspend fun openInputStream(path: String): BackendInputStream =
         BufferingBackendInputStream(read(path))
 
-    suspend fun openOutputStream(path: String): BackendOutputStream =
+    suspend fun openOutputStream(path: String, sizeBytes: Long? = null): BackendOutputStream =
         BufferingBackendOutputStream { content -> write(path, content) }
+
+    /**
+     * Copies [sourcePath] to [targetPath] inside this backend.
+     *
+     * Backends that only tolerate one open transfer at a time (SFTP) override this, because the
+     * default streams a read and a write through the same instance at the same time.
+     */
+    suspend fun duplicate(
+        sourcePath: String,
+        targetPath: String,
+        hasher: Hasher,
+        sizeBytes: Long? = null,
+    ): StreamCopyResult = streamCopy(this, sourcePath, this, targetPath, hasher, sizeBytes)
 }
 
 class BufferingBackendInputStream(private val data: ByteArray) : BackendInputStream {
@@ -70,20 +85,20 @@ class BufferingBackendInputStream(private val data: ByteArray) : BackendInputStr
 }
 
 class BufferingBackendOutputStream(private val onClose: suspend (ByteArray) -> Unit) : BackendOutputStream {
-    private var buffer = ByteArray(0)
+    private var staging = ByteArray(0)
     private var size = 0
 
-    override suspend fun write(data: ByteArray, offset: Int, length: Int) {
+    override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
         val needed = size + length
-        if (needed > buffer.size) {
-            buffer = buffer.copyOf(maxOf(needed, buffer.size * 2, 8192))
+        if (needed > staging.size) {
+            staging = staging.copyOf(maxOf(needed, staging.size * 2, 8192))
         }
-        data.copyInto(buffer, size, offset, offset + length)
+        buffer.copyInto(staging, size, offset, offset + length)
         size = needed
     }
 
     override suspend fun close() {
-        onClose(buffer.copyOf(size))
+        onClose(staging.copyOf(size))
     }
 }
 
@@ -117,7 +132,7 @@ suspend fun Backend.writeReplacing(path: String, content: ByteArray, stagingSuff
 
 suspend fun Backend.moveParkingExisting(sourcePath: String, targetPath: String) {
     if (sourcePath == targetPath) return
-    val parked = stagedPath(targetPath, PARKED_SUFFIX)
+    val parked = parkedPath(targetPath)
     val hadTarget = metadataOrNull(targetPath) != null
     if (hadTarget) {
         move(targetPath, parked)
@@ -149,6 +164,8 @@ fun stagedPath(path: String, stagingSuffix: String = STAGING_SUFFIX): String {
     val stagedName = "$name$stagingSuffix"
     return if (parent.isEmpty()) stagedName else "$parent/$stagedName"
 }
+
+fun parkedPath(path: String): String = stagedPath(path, PARKED_SUFFIX)
 
 const val STAGING_SUFFIX = ".wattsync-staged"
 const val PARKED_SUFFIX = ".wattsync-parked"

@@ -128,7 +128,7 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
         return InputStreamBackendInputStream(stream)
     }
 
-    override suspend fun openOutputStream(path: String): BackendOutputStream {
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream {
         val normalized = Paths.normalize(path)
         val parent = ensureDirectory(Paths.parent(normalized))
             ?: throw BackendException("cannot create parent for: $path")

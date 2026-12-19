@@ -15,6 +15,7 @@ suspend fun hashFile(
     hasher: Hasher,
     chunkSize: Int = DEFAULT_CHUNK_SIZE,
 ): StreamCopyResult {
+    require(chunkSize > 0) { "chunkSize must be positive" }
     val input = backend.openInputStream(path)
     val digest = hasher.newIncrementalSha256()
     val buffer = ByteArray(chunkSize)
@@ -39,10 +40,17 @@ suspend fun streamCopy(
     target: Backend,
     targetPath: String,
     hasher: Hasher,
+    sizeBytes: Long? = null,
     chunkSize: Int = DEFAULT_CHUNK_SIZE,
 ): StreamCopyResult {
+    require(chunkSize > 0) { "chunkSize must be positive" }
     val input = source.openInputStream(sourcePath)
-    val output = target.openOutputStream(targetPath)
+    val output = try {
+        target.openOutputStream(targetPath, sizeBytes)
+    } catch (failure: Throwable) {
+        closeAfterFailure(input, failure)
+        throw failure
+    }
     val digest = hasher.newIncrementalSha256()
     val buffer = ByteArray(chunkSize)
     var totalBytes = 0L
@@ -63,6 +71,14 @@ suspend fun streamCopy(
         }
     }
     return StreamCopyResult(digest.hex(), totalBytes)
+}
+
+private suspend fun closeAfterFailure(stream: BackendInputStream, failure: Throwable) {
+    try {
+        stream.close()
+    } catch (cleanupFailure: Throwable) {
+        failure.addSuppressed(cleanupFailure)
+    }
 }
 
 suspend fun Backend.writeStaged(
@@ -90,11 +106,12 @@ suspend fun copyStaged(
     target: Backend,
     targetPath: String,
     hasher: Hasher,
+    sizeBytes: Long? = null,
     chunkSize: Int = DEFAULT_CHUNK_SIZE,
 ): StreamCopyResult {
     val staged = stagedPath(targetPath)
     val result = try {
-        streamCopy(source, sourcePath, target, staged, hasher, chunkSize)
+        streamCopy(source, sourcePath, target, staged, hasher, sizeBytes, chunkSize)
     } catch (e: Exception) {
         try {
             target.delete(staged, recursive = false)

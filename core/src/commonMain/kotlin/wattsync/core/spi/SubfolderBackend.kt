@@ -1,5 +1,6 @@
 package wattsync.core.spi
 
+import wattsync.core.hash.Hasher
 import wattsync.core.paths.Paths
 
 class SubfolderBackend(private val inner: Backend, private val subfolder: String) : Backend {
@@ -13,8 +14,11 @@ class SubfolderBackend(private val inner: Backend, private val subfolder: String
 
     override suspend fun list(path: String): List<FileEntry> {
         val resolved = resolve(path)
-        return inner.list(resolved).mapNotNull { entry ->
-            val rel = relativize(entry.path) ?: return@mapNotNull null
+        return inner.list(resolved).map { entry ->
+            val rel = relativize(entry.path)
+                ?: throw BackendException(
+                    "backend listed '${entry.path}', which is outside the configured subfolder '$prefix'",
+                )
             entry.copy(path = rel)
         }
     }
@@ -42,8 +46,15 @@ class SubfolderBackend(private val inner: Backend, private val subfolder: String
     override suspend fun openInputStream(path: String): BackendInputStream =
         inner.openInputStream(resolve(path))
 
-    override suspend fun openOutputStream(path: String): BackendOutputStream =
-        inner.openOutputStream(resolve(path))
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream =
+        inner.openOutputStream(resolve(path), sizeBytes)
+
+    override suspend fun duplicate(
+        sourcePath: String,
+        targetPath: String,
+        hasher: Hasher,
+        sizeBytes: Long?,
+    ): StreamCopyResult = inner.duplicate(resolve(sourcePath), resolve(targetPath), hasher, sizeBytes)
 
     private fun resolve(path: String): String {
         val normalized = Paths.normalize(path)

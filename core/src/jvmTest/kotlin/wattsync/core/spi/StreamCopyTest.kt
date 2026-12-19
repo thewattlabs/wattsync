@@ -5,6 +5,7 @@ import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.test.FakeBackend
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class StreamCopyTest {
@@ -102,5 +103,64 @@ class StreamCopyTest {
         val hex = incremental.hex()
 
         assertEquals(oneShot, hex)
+    }
+
+    @Test
+    fun theSourceStreamIsClosedWhenTheTargetCannotBeOpened() = runTest {
+        val source = FakeBackend()
+        source.files["big.bin"] = ByteArray(4096) { 1 }
+        var opened = 0
+        var closed = 0
+        val tracked = object : wattsync.core.spi.Backend by source {
+            override suspend fun openInputStream(path: String): wattsync.core.spi.BackendInputStream {
+                opened++
+                val inner = source.openInputStream(path)
+                return object : wattsync.core.spi.BackendInputStream {
+                    override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                        inner.read(buffer, offset, length)
+
+                    override suspend fun close() {
+                        closed++
+                        inner.close()
+                    }
+                }
+            }
+        }
+        val brokenTarget = object : wattsync.core.spi.Backend by FakeBackend() {
+            override suspend fun openOutputStream(
+                path: String,
+                sizeBytes: Long?,
+            ): wattsync.core.spi.BackendOutputStream =
+                throw wattsync.core.spi.BackendException("cannot open the target")
+        }
+
+        assertFailsWith<wattsync.core.spi.BackendException> {
+            streamCopy(tracked, "big.bin", brokenTarget, "out.bin", hasher)
+        }
+
+        assertEquals(1, opened)
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun streamCopyPassesTheExpectedSizeToTheTarget() = runTest {
+        val source = FakeBackend()
+        val target = FakeBackend()
+        source.files["file.bin"] = ByteArray(1000) { 3 }
+        var reportedSize: Long? = -1
+
+        val measuring = object : wattsync.core.spi.Backend by target {
+            override suspend fun openOutputStream(
+                path: String,
+                sizeBytes: Long?,
+            ): wattsync.core.spi.BackendOutputStream {
+                reportedSize = sizeBytes
+                return target.openOutputStream(path, sizeBytes)
+            }
+        }
+
+        streamCopy(source, "file.bin", measuring, "file.bin", hasher, sizeBytes = 1000)
+
+        assertEquals(1000L, reportedSize)
     }
 }

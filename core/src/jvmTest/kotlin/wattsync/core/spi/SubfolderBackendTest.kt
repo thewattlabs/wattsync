@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import wattsync.core.test.FakeBackend
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -115,5 +116,45 @@ class SubfolderBackendTest {
 
         assertEquals(8, read)
         assertTrue(buffer.copyOf(8).contentEquals("streamed".encodeToByteArray()))
+    }
+
+    @Test
+    fun aListingOutsideTheSubfolderFailsInsteadOfDisappearing() = runTest {
+        val inner = FakeBackend()
+        inner.files["other/c.txt"] = "c".encodeToByteArray()
+        val leaky = object : wattsync.core.spi.Backend by inner {
+            override suspend fun list(path: String) =
+                inner.list(path) + wattsync.core.spi.FileEntry("unexpected.txt", false, 1, 1, null)
+        }
+
+        val backend = SubfolderBackend(leaky, "other")
+
+        val failure = assertFailsWith<wattsync.core.spi.BackendException> { backend.list("") }
+        assertTrue(failure.message!!.contains("outside the configured subfolder"))
+    }
+
+    @Test
+    fun duplicateResolvesBothPathsWithinTheSubfolder() = runTest {
+        val inner = FakeBackend()
+        inner.files["sub/a.txt"] = "payload".encodeToByteArray()
+        val backend = SubfolderBackend(inner, "sub")
+        var seen: List<String>? = null
+        val spy = object : wattsync.core.spi.Backend by inner {
+            override suspend fun duplicate(
+                sourcePath: String,
+                targetPath: String,
+                hasher: wattsync.core.hash.Hasher,
+                sizeBytes: Long?,
+            ): wattsync.core.spi.StreamCopyResult {
+                seen = listOf(sourcePath, targetPath)
+                return inner.duplicate(sourcePath, targetPath, hasher, sizeBytes)
+            }
+        }
+        val scoped = SubfolderBackend(spy, "sub")
+
+        scoped.duplicate("a.txt", "b.txt", wattsync.core.hash.MessageDigestHasher())
+
+        assertEquals(listOf("sub/a.txt", "sub/b.txt"), seen)
+        assertTrue(inner.files.containsKey("sub/b.txt"))
     }
 }

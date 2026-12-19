@@ -103,7 +103,7 @@ class NioLocalBackend(private val root: File) : Backend {
         return InputStreamBackendInputStream(FileInputStream(file))
     }
 
-    override suspend fun openOutputStream(path: String): BackendOutputStream {
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream {
         val file = resolve(path)
         file.parentFile?.mkdirs()
         return OutputStreamBackendOutputStream(FileOutputStream(file))

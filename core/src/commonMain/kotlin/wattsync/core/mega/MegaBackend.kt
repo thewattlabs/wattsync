@@ -25,7 +25,7 @@ import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
 
-private const val API_BASE = "https://g.api.mega.co.nz"
+private const val DEFAULT_API_BASE = "https://g.api.mega.co.nz"
 
 class MegaBackend private constructor(
     private val client: HttpClient,
@@ -33,6 +33,7 @@ class MegaBackend private constructor(
     private val sessionId: String,
     private val masterKey: ByteArray,
     private val rootPath: String,
+    private val apiBase: String,
 ) : Backend {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -304,7 +305,7 @@ class MegaBackend private constructor(
     }
 
     private suspend fun apiRequest(body: JsonElement): JsonElement {
-        val response = client.request("$API_BASE/cs?id=${sessionId}") {
+        val response = client.request("$apiBase/cs?id=${sessionId}") {
             method = HttpMethod.Post
             header(HttpHeaders.ContentType, "application/json")
             setBody("[${body}]")
@@ -331,10 +332,11 @@ class MegaBackend private constructor(
             email: String,
             password: String,
             rootPath: String = "/",
+            apiBase: String = DEFAULT_API_BASE,
         ): MegaBackend {
             val masterKey = crypto.deriveMasterKey(email, password)
             val loginHash = crypto.deriveLoginHash(masterKey, email)
-            val response = client.request("$API_BASE/cs") {
+            val response = client.request("$apiBase/cs") {
                 method = HttpMethod.Post
                 header(HttpHeaders.ContentType, "application/json")
                 setBody("[{\"a\":\"us\",\"user\":\"${email}\",\"uh\":\"$loginHash\"}]")
@@ -352,7 +354,7 @@ class MegaBackend private constructor(
             }
             val sessionId = result["k"]?.jsonPrimitive?.content
                 ?: throw BackendException("No session ID returned")
-            return MegaBackend(client, crypto, sessionId, masterKey, rootPath)
+            return MegaBackend(client, crypto, sessionId, masterKey, rootPath, apiBase)
         }
     }
 }

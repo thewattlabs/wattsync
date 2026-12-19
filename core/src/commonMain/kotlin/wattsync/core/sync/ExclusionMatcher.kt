@@ -26,11 +26,6 @@ object ExclusionMatcher {
             return path == normalized || path.startsWith("$normalized/")
         }
 
-        if (normalized.endsWith("/**")) {
-            val prefix = normalized.removeSuffix("/**")
-            return path == prefix || path.startsWith("$prefix/")
-        }
-
         if (normalized.startsWith("**/")) {
             val rest = normalized.removePrefix("**/")
             if (rest.endsWith("/**")) {
@@ -40,6 +35,11 @@ object ExclusionMatcher {
                 }
             }
             return path == rest || path.endsWith("/$rest") || matchGlob(path, normalized)
+        }
+
+        if (normalized.endsWith("/**")) {
+            val prefix = normalized.removeSuffix("/**")
+            return path == prefix || path.startsWith("$prefix/")
         }
 
         if (!normalized.contains('/')) {

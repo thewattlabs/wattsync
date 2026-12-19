@@ -45,3 +45,5 @@ described:
 - WebDAV refuses Basic credentials over plain `http://`, and vault KDF parameters from untrusted masterkey files are
   clamped
 - `cargo deny`, `cargo clippy -D warnings`, `cargo fmt --check` and Android lint run in CI
+- CodeQL code scanning (`.github/workflows/codeql.yml`) analyzes the Kotlin, Rust and GitHub Actions code on
+every push, pull request and a weekly schedule

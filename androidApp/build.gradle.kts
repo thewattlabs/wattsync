@@ -42,7 +42,9 @@ val cryptoJniLibs = rootDir.toPath().resolve("crypto-core/jniLibs").toFile()
 
 android {
     namespace = "wattsync.app"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "wattsync.app"

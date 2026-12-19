@@ -29,6 +29,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,11 +40,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import wattsync.core.browse.BrowseFolder
+import wattsync.core.browse.FolderBrowser
 import wattsync.core.model.BackendType
 import wattsync.core.model.ConflictPolicy
 import wattsync.core.model.DeletionPolicy
 import wattsync.core.model.Schedule
 import wattsync.core.model.SyncMode
+import wattsync.core.paths.Paths
+import wattsync.core.spi.Backend
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -233,12 +239,20 @@ fun AddPairDialog(
     val sourceCredentials = remember { CredentialState() }
     val targetCredentials = remember { CredentialState() }
     val context = LocalContext.current
+    var pickerWarning by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
+            pickerWarning = try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                null
+            } catch (e: SecurityException) {
+                "This provider does not let wattsync keep access to the folder after a restart. " +
+                    "The pair will work until the app is restarted; pick a local folder or a " +
+                    "provider that supports persisted access."
+            }
             if (pickingSource) {
                 source = source.copy(location = uri.toString())
             } else {
@@ -246,6 +260,7 @@ fun AddPairDialog(
             }
         }
     }
+    var browsing by remember { mutableStateOf<String?>(null) }
     val schedule = if (scheduleEnabled) {
         Schedule(
             intervalMinutes = (intervalText.toLongOrNull() ?: 60L).coerceAtLeast(15L),
@@ -290,7 +305,11 @@ fun AddPairDialog(
                         pickingSource = true
                         picker.launch(null)
                     },
+                    onBrowse = { browsing = PairRunner.SOURCE_SIDE },
                 )
+                pickerWarning?.let {
+                    Text(it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                }
                 sourceEndpointError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 VaultSection(
                     "Source folder is a Cryptomator vault",
@@ -311,6 +330,7 @@ fun AddPairDialog(
                         pickingSource = false
                         picker.launch(null)
                     },
+                    onBrowse = { browsing = PairRunner.TARGET_SIDE },
                 )
                 targetEndpointError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 VaultSection(
@@ -329,6 +349,23 @@ fun AddPairDialog(
                         Checkbox(checked = saveCredentials, onCheckedChange = { saveCredentials = it })
                         Text("Save credentials in Android Keystore")
                     }
+                }
+                browsing?.let { side ->
+                    val endpoint = if (side == PairRunner.SOURCE_SIDE) source else target
+                    FolderTreeDialog(
+                        endpoint = endpoint,
+                        side = side,
+                        credentials = runCredentials(sourceCredentials, targetCredentials),
+                        onDismiss = { browsing = null },
+                        onPick = { picked ->
+                            if (side == PairRunner.SOURCE_SIDE) {
+                                source = source.copy(rootPath = picked)
+                            } else {
+                                target = target.copy(rootPath = picked)
+                            }
+                            browsing = null
+                        },
+                    )
                 }
                 if (scheduledCredentialsRequired && !saveCredentials) {
                     Text(
@@ -486,6 +523,7 @@ private fun EndpointEditor(
     endpoint: StoredEndpoint,
     onChange: (StoredEndpoint) -> Unit,
     onPickLocal: () -> Unit,
+    onBrowse: () -> Unit,
 ) {
     Column {
         Text(label, style = MaterialTheme.typography.titleMedium)
@@ -506,11 +544,11 @@ private fun EndpointEditor(
                     Text(if (endpoint.location.isBlank()) "Pick local folder" else "Local folder selected")
                 }
                 if (endpoint.location.isNotBlank()) {
-                    OutlinedTextField(
-                        value = endpoint.rootPath,
-                        onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                        label = { Text("Subfolder within picked folder (optional)") },
-                        modifier = Modifier.fillMaxWidth(),
+                    SubfolderField(
+                        endpoint = endpoint,
+                        label = "Subfolder within the picked folder (optional)",
+                        onChange = onChange,
+                        onBrowse = onBrowse,
                     )
                 }
             }
@@ -527,11 +565,11 @@ private fun EndpointEditor(
                     label = { Text("WebDAV username (optional)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = endpoint.rootPath,
-                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                    label = { Text("Subfolder on server (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
+                SubfolderField(
+                    endpoint = endpoint,
+                    label = "Subfolder on the server (optional)",
+                    onChange = onChange,
+                    onBrowse = onBrowse,
                 )
             }
             BackendType.FILEN_IO -> {
@@ -545,11 +583,11 @@ private fun EndpointEditor(
                     label = { Text("filen.io email") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = endpoint.rootPath,
-                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                    label = { Text("Root path (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
+                SubfolderField(
+                    endpoint = endpoint,
+                    label = "Root folder (optional)",
+                    onChange = onChange,
+                    onBrowse = onBrowse,
                 )
             }
             BackendType.SFTP -> {
@@ -573,11 +611,11 @@ private fun EndpointEditor(
                     label = { Text("SFTP username") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = endpoint.rootPath,
-                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                    label = { Text("Remote root path") },
-                    modifier = Modifier.fillMaxWidth(),
+                SubfolderField(
+                    endpoint = endpoint,
+                    label = "Remote root folder",
+                    onChange = onChange,
+                    onBrowse = onBrowse,
                 )
                 OutlinedTextField(
                     value = endpoint.hostKeyFingerprint.orEmpty(),
@@ -599,6 +637,108 @@ private fun EndpointEditor(
             }
         }
     }
+}
+
+@Composable
+private fun SubfolderField(
+    endpoint: StoredEndpoint,
+    label: String,
+    onChange: (StoredEndpoint) -> Unit,
+    onBrowse: () -> Unit,
+) {
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = endpoint.rootPath,
+            onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onBrowse, enabled = endpoint.canBrowse()) {
+            Text("Browse…")
+        }
+    }
+}
+
+@Composable
+private fun FolderTreeDialog(
+    endpoint: StoredEndpoint,
+    side: String,
+    credentials: RunCredentials,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val runner = remember { PairRunner(context) }
+    DisposableEffect(runner) {
+        onDispose { runner.close() }
+    }
+    var directory by remember { mutableStateOf("") }
+    var folders by remember { mutableStateOf<List<BrowseFolder>>(emptyList()) }
+    var status by remember { mutableStateOf<String?>("Connecting…") }
+    var backend by remember { mutableStateOf<Backend?>(null) }
+
+    LaunchedEffect(endpoint, side) {
+        status = "Connecting…"
+        try {
+            backend = runner.openBackend(endpoint, side, credentials)
+            status = null
+        } catch (e: Exception) {
+            status = e.message ?: "Could not open the folder"
+        }
+    }
+    LaunchedEffect(backend, directory) {
+        val opened = backend ?: return@LaunchedEffect
+        status = "Loading…"
+        folders = try {
+            FolderBrowser.folders(opened, directory).also { status = null }
+        } catch (e: Exception) {
+            status = e.message ?: "Could not list the folder"
+            emptyList()
+        }
+        if (status == null && folders.isEmpty()) status = "No subfolders here."
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose a folder") },
+        text = {
+            Column {
+                Text(
+                    "Current: ${if (directory.isEmpty()) FolderBrowser.ROOT_LABEL else directory}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (directory.isNotEmpty()) {
+                    TextButton(onClick = { directory = Paths.parent(directory) }) {
+                        Text("Up one level")
+                    }
+                }
+                status?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                }
+                LazyColumn(modifier = Modifier.height(240.dp)) {
+                    items(folders, key = { it.path }) { folder ->
+                        TextButton(
+                            onClick = { directory = folder.path },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(folder.name)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onPick(directory) }) {
+                Text("Sync this folder")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable
@@ -717,6 +857,14 @@ private fun BackendType.label(): String = when (this) {
     BackendType.WEBDAV -> "WebDAV"
     BackendType.FILEN_IO -> "filen.io"
     BackendType.SFTP -> "SFTP"
+}
+
+private fun StoredEndpoint.canBrowse(): Boolean = when (type) {
+    BackendType.LOCAL -> location.isNotBlank()
+    BackendType.WEBDAV -> location.startsWith("https://")
+    BackendType.FILEN_IO -> !username.isNullOrBlank()
+    BackendType.SFTP -> location.isNotBlank() && !username.isNullOrBlank() &&
+        hostKeyFingerprint?.replace(":", "")?.replace(" ", "")?.length == 64
 }
 
 private fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {

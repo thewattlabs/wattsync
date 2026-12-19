@@ -241,7 +241,6 @@ class MockProtonServer {
         val nodeId = path.split("/").let { it[it.size - 2] }
         val content = exchange.requestBody.readBytes()
         val node = nodes[nodeId]
-        println("DEBUG mock upload: nodeId=$nodeId, content=${content.size}B, nodeFound=${node != null}")
         if (node != null) {
             node.content = content
         }
@@ -251,7 +250,6 @@ class MockProtonServer {
     private fun handleDownload(exchange: HttpExchange, path: String) {
         val nodeId = path.split("/").let { it[it.size - 2] }
         val node = nodes[nodeId]
-        println("DEBUG mock download: nodeId=$nodeId, nodeFound=${node != null}, contentSize=${node?.content?.size}")
         if (node != null) {
             exchange.sendResponseHeaders(200, node.content.size.toLong())
             exchange.responseBody.use { it.write(node.content) }

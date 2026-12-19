@@ -7,6 +7,7 @@ import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpMethod
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
@@ -238,13 +239,13 @@ fun DavEntry.toFileEntry(path: String): FileEntry = FileEntry(
 )
 
 private class KtorChannelInputStream(private val response: HttpResponse) : BackendInputStream {
-    private val channel: ByteReadChannel = response.body()
+    private val channel: ByteReadChannel = response.bodyAsChannel()
 
     override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (channel.isClosedForRead) return -1
         val read = channel.readAvailable(buffer, offset, length)
-        if (read == 0 && channel.isClosedForRead) return -1
-        return if (read == 0) -1 else read
+        if (read <= 0 && channel.isClosedForRead) return -1
+        return read
     }
 
     override suspend fun close() {

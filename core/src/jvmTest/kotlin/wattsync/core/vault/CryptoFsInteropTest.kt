@@ -12,6 +12,7 @@ import java.net.URI
 import java.nio.file.Files
 import java.security.SecureRandom
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -146,6 +147,72 @@ class CryptoFsInteropTest {
                 cryptoFsFailed = true
             }
             assertTrue(cryptoFsFailed, "cryptofs should reject wrong passphrase")
+        } finally {
+            vaultDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aStreamedVaultFileIsReadableByCryptoFs() = runTest {
+        val vaultDir = newVaultDir()
+        try {
+            val backend = NioLocalBackend(vaultDir)
+            val vault = VaultManager.create(backend, crypto, passphrase)
+            val vaultBackend = VaultBackend(backend, vault)
+            val content = ByteArray(300_000) { (it % 251).toByte() }
+
+            val stream = vaultBackend.openOutputStream("streamed.bin", content.size.toLong())
+            var offset = 0
+            while (offset < content.size) {
+                val chunk = minOf(64 * 1024, content.size - offset)
+                stream.write(content, offset, chunk)
+                offset += chunk
+            }
+            stream.close()
+
+            assertContentEquals(content, vaultBackend.read("streamed.bin"))
+
+            val fs = CryptoFileSystemProvider.newFileSystem(vaultDir.toPath(), cryptoFsProperties(vaultDir))
+            try {
+                assertContentEquals(content, Files.readAllBytes(fs.getPath("/streamed.bin")))
+            } finally {
+                fs.close()
+            }
+        } finally {
+            vaultDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aMultiChunkCryptoFsFileStreamsBackThroughOurReader() = runTest {
+        val vaultDir = newVaultDir()
+        try {
+            createCryptoFsVault(vaultDir)
+            val content = ByteArray(300_000) { (it % 251).toByte() }
+            val fs = CryptoFileSystemProvider.newFileSystem(vaultDir.toPath(), cryptoFsProperties(vaultDir))
+            try {
+                Files.write(fs.getPath("/fromCryptofs.bin"), content)
+            } finally {
+                fs.close()
+            }
+
+            val backend = NioLocalBackend(vaultDir)
+            val vault = VaultManager.unlock(backend, crypto, passphrase)
+            val vaultBackend = VaultBackend(backend, vault)
+            val input = vaultBackend.openInputStream("fromCryptofs.bin")
+            val collected = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(5 * 1024)
+            try {
+                while (true) {
+                    val read = input.read(buffer, 0, buffer.size)
+                    if (read < 0) break
+                    collected.write(buffer, 0, read)
+                }
+            } finally {
+                input.close()
+            }
+
+            assertContentEquals(content, collected.toByteArray())
         } finally {
             vaultDir.deleteRecursively()
         }

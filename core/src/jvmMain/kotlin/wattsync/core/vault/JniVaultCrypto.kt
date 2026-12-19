@@ -53,6 +53,23 @@ class JniVaultCrypto : VaultCrypto {
     override fun decryptFileContent(rawKey: ByteArray, ciphertext: ByteArray): ByteArray =
         call { VaultCryptoNative.decryptFileContent(rawKey, ciphertext) }
 
+    override fun newFileContentHeader(rawKey: ByteArray): ByteArray =
+        call { VaultCryptoNative.newFileContentHeader(rawKey) }
+
+    override fun encryptFileContentChunk(
+        rawKey: ByteArray,
+        header: ByteArray,
+        index: Long,
+        plaintext: ByteArray,
+    ): ByteArray = call { VaultCryptoNative.encryptFileContentChunk(rawKey, header, index, plaintext) }
+
+    override fun decryptFileContentChunk(
+        rawKey: ByteArray,
+        header: ByteArray,
+        index: Long,
+        chunk: ByteArray,
+    ): ByteArray = call { VaultCryptoNative.decryptFileContentChunk(rawKey, header, index, chunk) }
+
     override fun randomBytes(length: Int): ByteArray =
         call { VaultCryptoNative.randomBytes(length) }
 }

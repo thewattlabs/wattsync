@@ -35,5 +35,21 @@ interface VaultCrypto {
 
     fun decryptFileContent(rawKey: ByteArray, ciphertext: ByteArray): ByteArray
 
+    fun newFileContentHeader(rawKey: ByteArray): ByteArray
+
+    fun encryptFileContentChunk(
+        rawKey: ByteArray,
+        header: ByteArray,
+        index: Long,
+        plaintext: ByteArray,
+    ): ByteArray
+
+    fun decryptFileContentChunk(
+        rawKey: ByteArray,
+        header: ByteArray,
+        index: Long,
+        chunk: ByteArray,
+    ): ByteArray
+
     fun randomBytes(length: Int): ByteArray
 }

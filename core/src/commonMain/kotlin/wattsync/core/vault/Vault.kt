@@ -25,6 +25,14 @@ class Vault(
 
     fun decryptContent(ciphertext: ByteArray): ByteArray = crypto.decryptFileContent(rawKey, ciphertext)
 
+    fun newContentHeader(): ByteArray = crypto.newFileContentHeader(rawKey)
+
+    fun encryptContentChunk(header: ByteArray, index: Long, plaintext: ByteArray): ByteArray =
+        crypto.encryptFileContentChunk(rawKey, header, index, plaintext)
+
+    fun decryptContentChunk(header: ByteArray, index: Long, chunk: ByteArray): ByteArray =
+        crypto.decryptFileContentChunk(rawKey, header, index, chunk)
+
     fun newDirId(): String {
         val bytes = crypto.randomBytes(16)
         bytes[6] = ((bytes[6].toInt() and 0x0f) or 0x40).toByte()
@@ -55,8 +63,9 @@ class Vault(
         const val MASTERKEY_FILE_NAME = "masterkey.cryptomator"
         const val VAULT_CONFIG_FILE_NAME = "vault.cryptomator"
 
-        private const val HEADER_LEN = 68L
-        private const val CHUNK_CIPHERTEXT_LEN = 32 * 1024 + 28L
+        const val HEADER_LEN = 68L
+        const val CHUNK_CLEARTEXT_LEN = 32L * 1024
+        const val CHUNK_CIPHERTEXT_LEN = CHUNK_CLEARTEXT_LEN + 28L
         private const val CHUNK_OVERHEAD = 28L
 
         val TYPE_FILES = setOf(

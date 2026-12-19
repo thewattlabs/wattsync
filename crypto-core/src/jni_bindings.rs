@@ -1,7 +1,8 @@
 use jni::objects::{JByteArray, JClass};
-use jni::sys::{jbyteArray, jint};
+use jni::sys::{jbyteArray, jint, jlong};
 use jni::JNIEnv;
 
+use crate::bitlocker;
 use crate::filen;
 use crate::vault;
 use crate::vault::names;
@@ -468,4 +469,138 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
     _class: JClass,
 ) -> jbyteArray {
     to_jbyte_array(&mut env, vault::new_uuid().as_bytes())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_parseRecoveryKey(
+    mut env: JNIEnv,
+    _class: JClass,
+    recovery_key: &JByteArray,
+) -> jbyteArray {
+    let key = match get_string(&mut env, recovery_key) {
+        Ok(s) => s,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, bitlocker::parse_recovery_key(&key))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_deriveFvek(
+    mut env: JNIEnv,
+    _class: JClass,
+    recovery_key: &JByteArray,
+    salt: &JByteArray,
+    iterations: jint,
+) -> jbyteArray {
+    let recovery_key = match get_bytes(&mut env, recovery_key) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let salt = match get_bytes(&mut env, salt) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    if iterations <= 0 {
+        return missing_argument(&mut env);
+    }
+    respond(&mut env, bitlocker::derive_fvek(&recovery_key, &salt, iterations as u32))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_derivePasswordKey(
+    mut env: JNIEnv,
+    _class: JClass,
+    password: &JByteArray,
+    salt: &JByteArray,
+    iterations: jint,
+) -> jbyteArray {
+    let password = match get_string(&mut env, password) {
+        Ok(s) => s,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let salt = match get_bytes(&mut env, salt) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    if iterations <= 0 {
+        return missing_argument(&mut env);
+    }
+    respond(&mut env, bitlocker::derive_password_key(&password, &salt, iterations as u32))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_decryptSector(
+    mut env: JNIEnv,
+    _class: JClass,
+    fvek: &JByteArray,
+    sector_data: &JByteArray,
+    sector_number: jlong,
+) -> jbyteArray {
+    let fvek = match get_bytes(&mut env, fvek) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let sector_data = match get_bytes(&mut env, sector_data) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, bitlocker::aes_cbc_decrypt_sector(&fvek, &sector_data, sector_number as u64))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_encryptSector(
+    mut env: JNIEnv,
+    _class: JClass,
+    fvek: &JByteArray,
+    sector_data: &JByteArray,
+    sector_number: jlong,
+) -> jbyteArray {
+    let fvek = match get_bytes(&mut env, fvek) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let sector_data = match get_bytes(&mut env, sector_data) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, bitlocker::aes_cbc_encrypt_sector(&fvek, &sector_data, sector_number as u64))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_hmacSha256(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: &JByteArray,
+    data: &JByteArray,
+) -> jbyteArray {
+    let key = match get_bytes(&mut env, key) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let data = match get_bytes(&mut env, data) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, bitlocker::hmac_sha256(&key, &data))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_sha256(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: &JByteArray,
+) -> jbyteArray {
+    let data = match get_bytes(&mut env, data) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    to_jbyte_array(&mut env, &bitlocker::sha256(&data))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_generateSalt(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jbyteArray {
+    respond(&mut env, bitlocker::generate_salt())
 }

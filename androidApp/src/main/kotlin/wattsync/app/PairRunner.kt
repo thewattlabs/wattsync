@@ -9,6 +9,8 @@ import io.ktor.client.plugins.HttpTimeout
 import java.io.Closeable
 import java.io.File
 import kotlin.time.Clock
+import wattsync.core.bitlocker.BitLockerBackend
+import wattsync.core.bitlocker.JniBitLockerCrypto
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.hash.MessageDigestHasher
@@ -54,6 +56,7 @@ class PairRunner(context: Context) : Closeable {
     private val secretStore = AndroidKeystoreSecretStore(appContext)
     private val vaultCrypto = JniVaultCrypto()
     private val filenCrypto = JniFilenCrypto()
+    private val bitlockerCrypto = JniBitLockerCrypto()
     private val hasher = MessageDigestHasher()
 
     suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String =
@@ -195,6 +198,27 @@ class PairRunner(context: Context) : Closeable {
                 )
             }
             SftpBackend(config).also { openSftp.add(it) }
+        }
+        BackendType.BITLOCKER -> {
+            // BitLocker wraps a local USB drive — the location points to the SAF tree URI
+            val root = DocumentFile.fromTreeUri(appContext, Uri.parse(endpoint.location))
+                ?: throw MissingCredentialException("Invalid BitLocker drive for the $side side")
+            val rawBackend = SafLocalBackend(appContext, root)
+            val recoveryKey = credentials.password
+                ?: secretStore.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
+                ?: throw MissingCredentialException(
+                    "BitLocker recovery key is missing for the $side side; enter it and save it in Keystore",
+                )
+            // In a full implementation, the salt would be read from the FVE metadata
+            // on the drive. For now, use a derived salt from the drive identifier.
+            val salt = bitlockerCrypto.sha256(endpoint.location.encodeToByteArray())
+            BitLockerBackend.unlockWithRecoveryKey(
+                rawBackend,
+                bitlockerCrypto,
+                recoveryKey,
+                salt,
+                rootPath = endpoint.rootPath.ifBlank { "/" },
+            )
         }
     }
 

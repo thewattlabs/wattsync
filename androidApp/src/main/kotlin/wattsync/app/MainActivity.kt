@@ -491,6 +491,21 @@ private fun EndpointEditor(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            BackendType.BITLOCKER -> {
+                Text(
+                    "BitLocker-protected USB drive. Pick the drive and enter the recovery key.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Button(onClick = onPickLocal) {
+                    Text(if (endpoint.location.isBlank()) "Pick BitLocker drive" else "Drive selected")
+                }
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Root path (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             BackendType.SFTP -> {
                 OutlinedTextField(
                     value = endpoint.location,
@@ -568,6 +583,9 @@ private fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, s
             SecretField(state.password, "$side filen.io password")
             SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
         }
+        BackendType.BITLOCKER -> {
+            SecretField(state.password, "$side BitLocker recovery key (48 digits)")
+        }
         BackendType.SFTP -> when (endpoint.authMode) {
             SftpAuthMode.PASSWORD -> SecretField(state.password, "$side SFTP password")
             SftpAuthMode.PRIVATE_KEY -> {
@@ -620,12 +638,13 @@ private fun BackendType.label(): String = when (this) {
     BackendType.WEBDAV -> "WebDAV"
     BackendType.FILEN_IO -> "filen.io"
     BackendType.SFTP -> "SFTP"
+    BackendType.BITLOCKER -> "BitLocker"
 }
 
 private fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {
     BackendType.LOCAL -> false
     BackendType.WEBDAV -> username != null
-    BackendType.FILEN_IO, BackendType.SFTP -> true
+    BackendType.FILEN_IO, BackendType.SFTP, BackendType.BITLOCKER -> true
 }
 
 private fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput()
@@ -644,6 +663,11 @@ private fun endpointError(endpoint: StoredEndpoint): String? {
         }
         BackendType.FILEN_IO -> if (endpoint.username.isNullOrBlank()) {
             "Enter the filen.io account email."
+        } else {
+            null
+        }
+        BackendType.BITLOCKER -> if (endpoint.location.isBlank()) {
+            "Pick the BitLocker-protected USB drive."
         } else {
             null
         }
@@ -674,6 +698,11 @@ private fun credentialsError(
         BackendType.LOCAL, BackendType.WEBDAV -> null
         BackendType.FILEN_IO -> if (state.password.text.isBlank()) {
             "$side filen.io password is required."
+        } else {
+            null
+        }
+        BackendType.BITLOCKER -> if (state.password.text.isBlank()) {
+            "$side BitLocker recovery key is required."
         } else {
             null
         }

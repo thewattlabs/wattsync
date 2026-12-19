@@ -28,6 +28,9 @@ kotlin {
             implementation("androidx.work:work-runtime-ktx:2.10.0")
             implementation("io.ktor:ktor-client-okhttp:3.0.3")
         }
+        androidUnitTest.dependencies {
+            implementation(kotlin("test"))
+        }
     }
 }
 

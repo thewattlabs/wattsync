@@ -34,6 +34,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: dtolnay/rust-toolchain@stable
+      - name: Test Rust crypto-core
+        run: cd crypto-core && cargo test --all-features
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses > /dev/null
@@ -48,4 +50,4 @@ jobs:
             echo "ANDROID_NDK_ROOT not set, skipping native library build"
           fi
       - name: Test core (JVM, incl. cryptofs interop) and build Android app
-        run: ./gradlew --console=plain :core:jvmTest :core:compileDebugKotlinAndroid :androidApp:assembleDebug
+        run: ./gradlew --console=plain :core:jvmTest :core:compileDebugKotlinAndroid :androidApp:testDebugUnitTest :androidApp:assembleDebug

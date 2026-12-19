@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -36,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import wattsync.core.model.BackendType
 import wattsync.core.model.ConflictPolicy
 import wattsync.core.model.DeletionPolicy
 import wattsync.core.model.Schedule
@@ -88,12 +91,8 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
     if (showAddDialog) {
         AddPairDialog(
             onDismiss = { showAddDialog = false },
-            onAdd = { name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule,
-                sourceVault, targetVault, vaultMode, sourceVaultPassphrase, targetVaultPassphrase ->
-                appViewModel.addPair(
-                    name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule,
-                    sourceVault, targetVault, vaultMode, sourceVaultPassphrase, targetVaultPassphrase,
-                )
+            onAdd = {
+                appViewModel.addPair(it)
                 showAddDialog = false
             },
         )
@@ -102,12 +101,18 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
 
 @Composable
 fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
-    var password by remember { mutableStateOf("") }
-    var savePassword by remember { mutableStateOf(false) }
+    val source = pair.sourceConfig()
+    val target = pair.targetConfig()
+    val sourceCredentials = remember { CredentialState() }
+    val targetCredentials = remember { CredentialState() }
+    var saveCredentials by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text(pair.name, style = MaterialTheme.typography.titleMedium)
-            Text("→ ${pair.targetUrl}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "${source.type.label()} ${source.location} → ${target.type.label()} ${target.location}",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Text(
                 "mode: ${pair.mode}, conflicts: ${pair.conflictPolicy}, on delete: ${pair.deletionPolicy}",
                 style = MaterialTheme.typography.bodySmall,
@@ -131,22 +136,23 @@ fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (pair.username != null) {
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("WebDAV password") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            CredentialFields(source, sourceCredentials, "Source")
+            CredentialFields(target, targetCredentials, "Target")
+            if (source.requiresCredentialInput() || target.requiresCredentialInput()) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Checkbox(checked = savePassword, onCheckedChange = { savePassword = it })
-                    Text("Save WebDAV password in Android Keystore (needed for scheduled runs)")
+                    Checkbox(checked = saveCredentials, onCheckedChange = { saveCredentials = it })
+                    Text("Save entered credentials in Android Keystore")
                 }
             }
             Row {
                 Button(
-                    onClick = { appViewModel.runPair(pair, password.ifBlank { null }, savePassword) },
+                    onClick = {
+                        appViewModel.runPair(
+                            pair,
+                            runCredentials(sourceCredentials, targetCredentials),
+                            saveCredentials,
+                        )
+                    },
                     enabled = appViewModel.runningPairId.value == null,
                 ) {
                     Text(
@@ -164,15 +170,11 @@ fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
 @Composable
 fun AddPairDialog(
     onDismiss: () -> Unit,
-    onAdd: (
-        String, String, String, String?, DeletionPolicy, SyncMode, ConflictPolicy, Schedule?,
-        Boolean, Boolean, VaultMode, String?, String?,
-    ) -> Unit,
+    onAdd: (AddPairRequest) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
-    var treeUri by remember { mutableStateOf<String?>(null) }
-    var url by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf(StoredEndpoint()) }
+    var target by remember { mutableStateOf(defaultEndpoint(BackendType.WEBDAV)) }
     var deletionPolicy by remember { mutableStateOf(DeletionPolicy.KEEP_ON_TARGET) }
     var mode by remember { mutableStateOf(SyncMode.BACKUP) }
     var conflictPolicy by remember { mutableStateOf(ConflictPolicy.SOURCE_WINS) }
@@ -184,6 +186,10 @@ fun AddPairDialog(
     var vaultMode by remember { mutableStateOf(VaultMode.EXISTING) }
     var sourceVaultPassphrase by remember { mutableStateOf("") }
     var targetVaultPassphrase by remember { mutableStateOf("") }
+    var saveCredentials by remember { mutableStateOf(false) }
+    var pickingSource by remember { mutableStateOf(true) }
+    val sourceCredentials = remember { CredentialState() }
+    val targetCredentials = remember { CredentialState() }
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -191,71 +197,117 @@ fun AddPairDialog(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-            treeUri = uri.toString()
+            if (pickingSource) {
+                source = source.copy(location = uri.toString())
+            } else {
+                target = target.copy(location = uri.toString())
+            }
         }
     }
+    val schedule = if (scheduleEnabled) {
+        Schedule(
+            intervalMinutes = (intervalText.toLongOrNull() ?: 60L).coerceAtLeast(15L),
+            requireUnmeteredNetwork = unmeteredOnly,
+        )
+    } else {
+        null
+    }
+    val scheduledCredentialsRequired = schedule != null &&
+        (source.requiresSavedCredentials() || target.requiresSavedCredentials())
+    val sourceEndpointError = endpointError(source)
+    val targetEndpointError = endpointError(target)
+    val sourceCredentialsError = credentialsError(
+        source,
+        sourceCredentials,
+        saveCredentials || scheduledCredentialsRequired,
+        "Source",
+    )
+    val targetCredentialsError = credentialsError(
+        target,
+        targetCredentials,
+        saveCredentials || scheduledCredentialsRequired,
+        "Target",
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add sync pair") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Name") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Button(onClick = { picker.launch(null) }) {
-                    Text(if (treeUri == null) "Pick local folder" else "Local folder picked")
-                }
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Checkbox(checked = sourceVault, onCheckedChange = { sourceVault = it })
-                    Text("Local folder is a Cryptomator vault")
-                }
-                if (sourceVault) {
-                    OutlinedTextField(
-                        value = sourceVaultPassphrase,
-                        onValueChange = { sourceVaultPassphrase = it },
-                        label = { Text("Source vault passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("WebDAV URL") },
-                    modifier = Modifier.fillMaxWidth(),
+                EndpointEditor(
+                    "Source",
+                    source,
+                    onChange = { source = it },
+                    onPickLocal = {
+                        pickingSource = true
+                        picker.launch(null)
+                    },
                 )
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("WebDAV username (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
+                sourceEndpointError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                VaultSection(
+                    "Source folder is a Cryptomator vault",
+                    sourceVault,
+                    { sourceVault = it },
+                    sourceVaultPassphrase,
+                    { sourceVaultPassphrase = it },
+                    "Source vault passphrase",
                 )
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Checkbox(checked = targetVault, onCheckedChange = { targetVault = it })
-                    Text("Store target as a Cryptomator vault")
+                CredentialFields(source, sourceCredentials, "Source")
+                sourceCredentialsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+                EndpointEditor(
+                    "Target",
+                    target,
+                    onChange = { target = it },
+                    onPickLocal = {
+                        pickingSource = false
+                        picker.launch(null)
+                    },
+                )
+                targetEndpointError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                VaultSection(
+                    "Target is a Cryptomator vault",
+                    targetVault,
+                    { targetVault = it },
+                    targetVaultPassphrase,
+                    { targetVaultPassphrase = it },
+                    "Target vault passphrase",
+                )
+                CredentialFields(target, targetCredentials, "Target")
+                targetCredentialsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+                if (source.requiresCredentialInput() || target.requiresCredentialInput()) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = saveCredentials, onCheckedChange = { saveCredentials = it })
+                        Text("Save credentials in Android Keystore")
+                    }
                 }
-                if (targetVault) {
-                    OutlinedTextField(
-                        value = targetVaultPassphrase,
-                        onValueChange = { targetVaultPassphrase = it },
-                        label = { Text("Target vault passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
+                if (scheduledCredentialsRequired && !saveCredentials) {
+                    Text(
+                        "Scheduled runs require saved credentials.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 if (sourceVault || targetVault) {
-                    Text("Vault passphrases are stored in Android Keystore.", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Vault passphrases are stored in Android Keystore.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     Text("Vault mode:", style = MaterialTheme.typography.bodySmall)
                     Row {
-                        VaultMode.entries.forEach { m ->
+                        VaultMode.entries.forEach { item ->
                             FilterChip(
-                                selected = vaultMode == m,
-                                onClick = { vaultMode = m },
+                                selected = vaultMode == item,
+                                onClick = { vaultMode = item },
                                 label = {
-                                    Text(if (m == VaultMode.EXISTING) "Existing vault" else "Create new vault")
+                                    Text(if (item == VaultMode.EXISTING) "Existing vault" else "Create new vault")
                                 },
                             )
                         }
@@ -263,29 +315,35 @@ fun AddPairDialog(
                 }
                 Text("Mode:", style = MaterialTheme.typography.bodySmall)
                 Row {
-                    SyncMode.entries.forEach { m ->
-                        FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.name) })
+                    SyncMode.entries.forEach { item ->
+                        FilterChip(
+                            selected = mode == item,
+                            onClick = { mode = item },
+                            label = { Text(item.name) },
+                        )
                     }
                 }
                 if (mode == SyncMode.TWO_WAY) {
                     Text("On conflict:", style = MaterialTheme.typography.bodySmall)
-                    Row {
-                        ConflictPolicy.entries.forEach { p ->
-                            FilterChip(
-                                selected = conflictPolicy == p,
-                                onClick = { conflictPolicy = p },
-                                label = { Text(p.name) },
-                            )
+                    ConflictPolicy.entries.chunked(3).forEach { policies ->
+                        Row {
+                            policies.forEach { policy ->
+                                FilterChip(
+                                    selected = conflictPolicy == policy,
+                                    onClick = { conflictPolicy = policy },
+                                    label = { Text(policy.name) },
+                                )
+                            }
                         }
                     }
                 }
                 Text("On delete:", style = MaterialTheme.typography.bodySmall)
                 Row {
-                    DeletionPolicy.entries.forEach { p ->
+                    DeletionPolicy.entries.forEach { policy ->
                         FilterChip(
-                            selected = deletionPolicy == p,
-                            onClick = { deletionPolicy = p },
-                            label = { Text(p.name) },
+                            selected = deletionPolicy == policy,
+                            onClick = { deletionPolicy = policy },
+                            label = { Text(policy.name) },
                         )
                     }
                 }
@@ -296,7 +354,7 @@ fun AddPairDialog(
                 if (scheduleEnabled) {
                     OutlinedTextField(
                         value = intervalText,
-                        onValueChange = { intervalText = it.filter { c -> c.isDigit() } },
+                        onValueChange = { intervalText = it.filter { char -> char.isDigit() } },
                         label = { Text("Interval minutes (min 15)") },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -310,33 +368,33 @@ fun AddPairDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    val schedule = if (scheduleEnabled) {
-                        Schedule(
-                            intervalMinutes = (intervalText.toLongOrNull() ?: 60L).coerceAtLeast(15L),
-                            requireUnmeteredNetwork = unmeteredOnly,
-                        )
-                    } else {
-                        null
-                    }
                     onAdd(
-                        name,
-                        treeUri!!,
-                        url,
-                        username.ifBlank { null },
-                        deletionPolicy,
-                        mode,
-                        conflictPolicy,
-                        schedule,
-                        sourceVault,
-                        targetVault,
-                        vaultMode,
-                        sourceVaultPassphrase.ifBlank { null },
-                        targetVaultPassphrase.ifBlank { null },
+                        AddPairRequest(
+                            name,
+                            source,
+                            target,
+                            deletionPolicy,
+                            mode,
+                            conflictPolicy,
+                            schedule,
+                            sourceVault,
+                            targetVault,
+                            vaultMode,
+                            sourceVaultPassphrase.ifBlank { null },
+                            targetVaultPassphrase.ifBlank { null },
+                            runCredentials(sourceCredentials, targetCredentials),
+                            saveCredentials,
+                        ),
                     )
                 },
-                enabled = name.isNotBlank() && treeUri != null && url.isNotBlank() &&
+                enabled = name.isNotBlank() &&
+                    sourceEndpointError == null &&
+                    targetEndpointError == null &&
+                    sourceCredentialsError == null &&
+                    targetCredentialsError == null &&
                     (!sourceVault || sourceVaultPassphrase.isNotBlank()) &&
-                    (!targetVault || targetVaultPassphrase.isNotBlank()),
+                    (!targetVault || targetVaultPassphrase.isNotBlank()) &&
+                    (!scheduledCredentialsRequired || saveCredentials),
             ) {
                 Text("Add")
             }
@@ -347,4 +405,298 @@ fun AddPairDialog(
             }
         },
     )
+}
+
+@Composable
+private fun EndpointEditor(
+    label: String,
+    endpoint: StoredEndpoint,
+    onChange: (StoredEndpoint) -> Unit,
+    onPickLocal: () -> Unit,
+) {
+    Column {
+        Text(label, style = MaterialTheme.typography.titleMedium)
+        BackendType.entries.chunked(2).forEach { types ->
+            Row {
+                types.forEach { type ->
+                    FilterChip(
+                        selected = endpoint.type == type,
+                        onClick = { onChange(defaultEndpoint(type)) },
+                        label = { Text(type.label()) },
+                    )
+                }
+            }
+        }
+        when (endpoint.type) {
+            BackendType.LOCAL -> Button(onClick = onPickLocal) {
+                Text(if (endpoint.location.isBlank()) "Pick local folder" else "Local folder selected")
+            }
+            BackendType.WEBDAV -> {
+                OutlinedTextField(
+                    value = endpoint.location,
+                    onValueChange = { onChange(endpoint.copy(location = it)) },
+                    label = { Text("WebDAV URL") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                    label = { Text("WebDAV username (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            BackendType.FILEN_IO -> {
+                Text(
+                    "Native filen.io API with end-to-end encryption (auth v2/v3).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                    label = { Text("filen.io email") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Root path (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            BackendType.SFTP -> {
+                OutlinedTextField(
+                    value = endpoint.location,
+                    onValueChange = { onChange(endpoint.copy(location = it)) },
+                    label = { Text("SFTP host") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.port.toString(),
+                    onValueChange = {
+                        onChange(endpoint.copy(port = it.toIntOrNull()?.coerceIn(1, 65535) ?: 22))
+                    },
+                    label = { Text("SFTP port") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                    label = { Text("SFTP username") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Remote root path") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.hostKeyFingerprint.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(hostKeyFingerprint = it.ifBlank { null })) },
+                    label = { Text("SHA-256 host key fingerprint (hex)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row {
+                    SftpAuthMode.entries.forEach { authMode ->
+                        FilterChip(
+                            selected = endpoint.authMode == authMode,
+                            onClick = { onChange(endpoint.copy(authMode = authMode)) },
+                            label = {
+                                Text(if (authMode == SftpAuthMode.PASSWORD) "Password" else "Private key")
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultSection(
+    label: String,
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    passphrase: String,
+    onPassphraseChange: (String) -> Unit,
+    passphraseLabel: String,
+) {
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Checkbox(checked = enabled, onCheckedChange = onEnabledChange)
+        Text(label)
+    }
+    if (enabled) {
+        OutlinedTextField(
+            value = passphrase,
+            onValueChange = onPassphraseChange,
+            label = { Text(passphraseLabel) },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, side: String) {
+    when (endpoint.type) {
+        BackendType.LOCAL -> Unit
+        BackendType.WEBDAV -> if (endpoint.username != null) {
+            OutlinedTextField(
+                value = state.password,
+                onValueChange = { state.password = it },
+                label = { Text("$side WebDAV password") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        BackendType.FILEN_IO -> {
+            OutlinedTextField(
+                value = state.password,
+                onValueChange = { state.password = it },
+                label = { Text("$side filen.io password") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = state.twoFactorCode,
+                onValueChange = { state.twoFactorCode = it },
+                label = { Text("$side 2FA code (manual runs only, not saved)") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        BackendType.SFTP -> when (endpoint.authMode) {
+            SftpAuthMode.PASSWORD -> OutlinedTextField(
+                value = state.password,
+                onValueChange = { state.password = it },
+                label = { Text("$side SFTP password") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            SftpAuthMode.PRIVATE_KEY -> {
+                OutlinedTextField(
+                    value = state.privateKey,
+                    onValueChange = { state.privateKey = it },
+                    label = { Text("$side SFTP private key (PEM)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = false,
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = state.privateKeyPassphrase,
+                    onValueChange = { state.privateKeyPassphrase = it },
+                    label = { Text("$side private key passphrase (optional)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+private class CredentialState {
+    var password by mutableStateOf("")
+    var privateKey by mutableStateOf("")
+    var privateKeyPassphrase by mutableStateOf("")
+    var twoFactorCode by mutableStateOf("")
+}
+
+private fun runCredentials(source: CredentialState, target: CredentialState) = RunCredentials(
+    sourcePassword = source.password.ifBlank { null },
+    targetPassword = target.password.ifBlank { null },
+    sourcePrivateKey = source.privateKey.ifBlank { null },
+    targetPrivateKey = target.privateKey.ifBlank { null },
+    sourcePrivateKeyPassphrase = source.privateKeyPassphrase.ifBlank { null },
+    targetPrivateKeyPassphrase = target.privateKeyPassphrase.ifBlank { null },
+    sourceTwoFactorCode = source.twoFactorCode.ifBlank { null },
+    targetTwoFactorCode = target.twoFactorCode.ifBlank { null },
+)
+
+private fun defaultEndpoint(type: BackendType) = StoredEndpoint(
+    type = type,
+    location = when (type) {
+        BackendType.WEBDAV -> "https://"
+        BackendType.FILEN_IO -> "filen.io"
+        else -> ""
+    },
+    rootPath = if (type == BackendType.FILEN_IO || type == BackendType.SFTP) "/" else "",
+)
+
+private fun BackendType.label(): String = when (this) {
+    BackendType.LOCAL -> "Local"
+    BackendType.WEBDAV -> "WebDAV"
+    BackendType.FILEN_IO -> "filen.io"
+    BackendType.SFTP -> "SFTP"
+}
+
+private fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {
+    BackendType.LOCAL -> false
+    BackendType.WEBDAV -> username != null
+    BackendType.FILEN_IO, BackendType.SFTP -> true
+}
+
+private fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput()
+
+private fun endpointError(endpoint: StoredEndpoint): String? {
+    if (endpoint.rootPath.split('/').any { it == ".." }) {
+        return "Root path must not contain '..'."
+    }
+    return when (endpoint.type) {
+        BackendType.LOCAL -> if (endpoint.location.isBlank()) "Pick a local folder." else null
+        BackendType.WEBDAV -> if (!endpoint.location.startsWith("http://") &&
+            !endpoint.location.startsWith("https://")
+        ) {
+            "Enter a valid WebDAV HTTP(S) URL."
+        } else {
+            null
+        }
+        BackendType.FILEN_IO -> if (endpoint.username.isNullOrBlank()) {
+            "Enter the filen.io account email."
+        } else {
+            null
+        }
+        BackendType.SFTP -> {
+            val fingerprint = endpoint.hostKeyFingerprint
+                ?.replace(":", "")
+                ?.replace(" ", "")
+            when {
+                endpoint.location.isBlank() -> "Enter the SFTP host."
+                endpoint.username.isNullOrBlank() -> "Enter the SFTP username."
+                fingerprint == null || fingerprint.length != 64 ||
+                    fingerprint.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' } ->
+                    "Enter the 64-character SHA-256 host key fingerprint."
+                else -> null
+            }
+        }
+    }
+}
+
+private fun credentialsError(
+    endpoint: StoredEndpoint,
+    state: CredentialState,
+    required: Boolean,
+    side: String,
+): String? {
+    if (!required) return null
+    return when (endpoint.type) {
+        BackendType.LOCAL, BackendType.WEBDAV -> null
+        BackendType.FILEN_IO -> if (state.password.isBlank()) {
+            "$side filen.io password is required."
+        } else {
+            null
+        }
+        BackendType.SFTP -> when (endpoint.authMode) {
+            SftpAuthMode.PASSWORD -> if (state.password.isBlank()) {
+                "$side SFTP password is required."
+            } else {
+                null
+            }
+            SftpAuthMode.PRIVATE_KEY -> if (state.privateKey.isBlank()) {
+                "$side SFTP private key is required."
+            } else {
+                null
+            }
+        }
+    }
 }

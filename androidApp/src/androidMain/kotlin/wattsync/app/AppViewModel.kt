@@ -11,10 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import wattsync.core.log.FileTransferLogStore
 import wattsync.core.log.TransferLogEntry
-import wattsync.core.model.ConflictPolicy
-import wattsync.core.model.DeletionPolicy
-import wattsync.core.model.Schedule
-import wattsync.core.model.SyncMode
+import wattsync.core.model.BackendType
 import wattsync.core.secrets.AndroidKeystoreSecretStore
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -36,44 +33,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshLog()
     }
 
-    fun addPair(
-        name: String,
-        sourceTreeUri: String,
-        targetUrl: String,
-        username: String?,
-        deletionPolicy: DeletionPolicy,
-        mode: SyncMode,
-        conflictPolicy: ConflictPolicy,
-        schedule: Schedule?,
-        sourceVault: Boolean,
-        targetVault: Boolean,
-        vaultMode: VaultMode,
-        sourceVaultPassphrase: String?,
-        targetVaultPassphrase: String?,
-    ) {
+    fun addPair(request: AddPairRequest) {
         val pair = StoredPair(
             id = UUID.randomUUID().toString(),
-            name = name,
-            sourceTreeUri = sourceTreeUri,
-            targetUrl = targetUrl,
-            username = username,
-            deletionPolicy = deletionPolicy,
-            mode = mode,
-            conflictPolicy = conflictPolicy,
-            schedule = schedule,
-            sourceVault = sourceVault,
-            targetVault = targetVault,
-            vaultMode = vaultMode,
+            name = request.name,
+            sourceTreeUri = request.source.location,
+            targetUrl = request.target.location,
+            username = request.target.username,
+            deletionPolicy = request.deletionPolicy,
+            mode = request.mode,
+            conflictPolicy = request.conflictPolicy,
+            schedule = request.schedule,
+            sourceVault = request.sourceVault,
+            targetVault = request.targetVault,
+            vaultMode = request.vaultMode,
+            sourceEndpoint = request.source,
+            targetEndpoint = request.target,
         )
         pairs.add(pair)
         pairStore.save(pairs.toList())
         viewModelScope.launch(Dispatchers.IO) {
-            if (sourceVault && sourceVaultPassphrase != null) {
-                secretStore.put(vaultSecretKey(pair.id, PairRunner.SOURCE_SIDE), sourceVaultPassphrase)
+            if (request.sourceVault && request.sourceVaultPassphrase != null) {
+                secretStore.put(
+                    vaultSecretKey(pair.id, PairRunner.SOURCE_SIDE),
+                    request.sourceVaultPassphrase,
+                )
             }
-            if (targetVault && targetVaultPassphrase != null) {
-                secretStore.put(vaultSecretKey(pair.id, PairRunner.TARGET_SIDE), targetVaultPassphrase)
+            if (request.targetVault && request.targetVaultPassphrase != null) {
+                secretStore.put(
+                    vaultSecretKey(pair.id, PairRunner.TARGET_SIDE),
+                    request.targetVaultPassphrase,
+                )
             }
+            storeCredentials(pair.id, request.source, PairRunner.SOURCE_SIDE, request.credentials, true, request.saveCredentials)
+            storeCredentials(pair.id, request.target, PairRunner.TARGET_SIDE, request.credentials, false, request.saveCredentials)
         }
         PairScheduler.schedule(context, pair)
     }
@@ -86,20 +79,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             secretStore.remove(secretKey(id))
             secretStore.remove(vaultSecretKey(id, PairRunner.SOURCE_SIDE))
             secretStore.remove(vaultSecretKey(id, PairRunner.TARGET_SIDE))
+            for (side in listOf(PairRunner.SOURCE_SIDE, PairRunner.TARGET_SIDE)) {
+                for (kind in CredentialKind.entries) {
+                    secretStore.remove(credentialSecretKey(id, side, kind))
+                }
+            }
         }
     }
 
-    fun runPair(pair: StoredPair, password: String?, savePassword: Boolean) {
+    fun runPair(pair: StoredPair, credentials: RunCredentials, saveCredentials: Boolean) {
         if (runningPairId.value != null) return
         runningPairId.value = pair.id
         errorMessage.value = null
         lastSummary.value = null
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                if (savePassword && password != null && pair.username != null) {
-                    secretStore.put(secretKey(pair.id), password)
-                }
-                lastSummary.value = pairRunner.run(pair, password)
+                storeCredentials(pair.id, pair.sourceConfig(), PairRunner.SOURCE_SIDE, credentials, true, saveCredentials)
+                storeCredentials(pair.id, pair.targetConfig(), PairRunner.TARGET_SIDE, credentials, false, saveCredentials)
+                lastSummary.value = pairRunner.run(pair, credentials)
             } catch (e: Exception) {
                 errorMessage.value = e.message ?: "Run failed"
             } finally {
@@ -114,6 +111,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val entries = logStore.allEntries().sortedByDescending { it.timestamp }.take(200)
             logEntries.clear()
             logEntries.addAll(entries)
+        }
+    }
+
+    private suspend fun storeCredentials(
+        pairId: String,
+        endpoint: StoredEndpoint,
+        side: String,
+        credentials: RunCredentials,
+        source: Boolean,
+        save: Boolean,
+    ) {
+        if (!save) return
+        val password = if (source) credentials.sourcePassword else credentials.targetPassword
+        val privateKey = if (source) credentials.sourcePrivateKey else credentials.targetPrivateKey
+        val passphrase = if (source) {
+            credentials.sourcePrivateKeyPassphrase
+        } else {
+            credentials.targetPrivateKeyPassphrase
+        }
+        when (endpoint.type) {
+            BackendType.LOCAL -> Unit
+            BackendType.WEBDAV -> if (endpoint.username != null && password != null) {
+                secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
+            }
+            BackendType.FILEN_IO -> if (password != null) {
+                secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
+            }
+            BackendType.SFTP -> when (endpoint.authMode) {
+                SftpAuthMode.PASSWORD -> if (password != null) {
+                    secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
+                }
+                SftpAuthMode.PRIVATE_KEY -> {
+                    if (privateKey != null) {
+                        secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PRIVATE_KEY), privateKey)
+                    }
+                    if (passphrase != null) {
+                        secretStore.put(
+                            credentialSecretKey(pairId, side, CredentialKind.PRIVATE_KEY_PASSPHRASE),
+                            passphrase,
+                        )
+                    }
+                }
+            }
         }
     }
 }

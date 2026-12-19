@@ -475,9 +475,9 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
 pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_parseRecoveryKey(
     mut env: JNIEnv,
     _class: JClass,
-    recovery_key: &JByteArray,
+    recovery_key: JByteArray,
 ) -> jbyteArray {
-    let key = match get_string(&mut env, recovery_key) {
+    let key = match get_string(&mut env, &recovery_key) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
@@ -488,15 +488,15 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_parseRecoveryK
 pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_deriveFvek(
     mut env: JNIEnv,
     _class: JClass,
-    recovery_key: &JByteArray,
-    salt: &JByteArray,
+    recovery_key: JByteArray,
+    salt: JByteArray,
     iterations: jint,
 ) -> jbyteArray {
-    let recovery_key = match get_bytes(&mut env, recovery_key) {
+    let recovery_key = match get_bytes(&mut env, &recovery_key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let salt = match get_bytes(&mut env, salt) {
+    let salt = match get_bytes(&mut env, &salt) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -513,15 +513,15 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_deriveFvek(
 pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_derivePasswordKey(
     mut env: JNIEnv,
     _class: JClass,
-    password: &JByteArray,
-    salt: &JByteArray,
+    password: JByteArray,
+    salt: JByteArray,
     iterations: jint,
 ) -> jbyteArray {
-    let password = match get_string(&mut env, password) {
+    let password = match get_string(&mut env, &password) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
-    let salt = match get_bytes(&mut env, salt) {
+    let salt = match get_bytes(&mut env, &salt) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -538,15 +538,15 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_derivePassword
 pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_decryptSector(
     mut env: JNIEnv,
     _class: JClass,
-    fvek: &JByteArray,
-    sector_data: &JByteArray,
+    fvek: JByteArray,
+    sector_data: JByteArray,
     sector_number: jlong,
 ) -> jbyteArray {
-    let fvek = match get_bytes(&mut env, fvek) {
+    let fvek = match get_bytes(&mut env, &fvek) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let sector_data = match get_bytes(&mut env, sector_data) {
+    let sector_data = match get_bytes(&mut env, &sector_data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -560,15 +560,15 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_decryptSector(
 pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_encryptSector(
     mut env: JNIEnv,
     _class: JClass,
-    fvek: &JByteArray,
-    sector_data: &JByteArray,
+    fvek: JByteArray,
+    sector_data: JByteArray,
     sector_number: jlong,
 ) -> jbyteArray {
-    let fvek = match get_bytes(&mut env, fvek) {
+    let fvek = match get_bytes(&mut env, &fvek) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let sector_data = match get_bytes(&mut env, sector_data) {
+    let sector_data = match get_bytes(&mut env, &sector_data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -582,14 +582,14 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_encryptSector(
 pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_hmacSha256(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    data: &JByteArray,
+    key: JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -600,9 +600,9 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_hmacSha256(
 pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_sha256(
     mut env: JNIEnv,
     _class: JClass,
-    data: &JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };

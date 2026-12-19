@@ -1,39 +1,13 @@
 plugins {
-    kotlin("multiplatform")
-    kotlin("plugin.serialization")
     id("com.android.application")
+    kotlin("plugin.serialization")
     id("org.jetbrains.compose")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 kotlin {
-    androidTarget()
-    jvmToolchain(21)
-
     compilerOptions {
         freeCompilerArgs.add("-opt-in=kotlin.time.ExperimentalTime")
-    }
-
-    sourceSets {
-        commonMain.dependencies {
-            implementation(project(":core"))
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.material3)
-            implementation(compose.ui)
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-        }
-        androidMain.dependencies {
-            implementation("androidx.activity:activity-compose:1.13.1")
-            implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
-            implementation("androidx.documentfile:documentfile:1.1.0")
-            implementation("androidx.work:work-runtime-ktx:2.12.0")
-            implementation("io.ktor:ktor-client-okhttp:3.6.3")
-        }
-        androidUnitTest.dependencies {
-            implementation(kotlin("test"))
-        }
     }
 }
 
@@ -62,6 +36,22 @@ android {
     sourceSets.getByName("main") {
         jniLibs.srcDir(cryptoJniLibs)
     }
+}
+
+dependencies {
+    implementation(project(":core"))
+    implementation(compose.runtime)
+    implementation(compose.foundation)
+    implementation(compose.material3)
+    implementation(compose.ui)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.documentfile:documentfile:1.1.0")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
+    implementation("io.ktor:ktor-client-okhttp:3.6.3")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
 }
 
 val skipNativeCrypto = providers.gradleProperty("skipNativeCrypto")

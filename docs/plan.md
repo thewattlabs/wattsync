@@ -128,9 +128,14 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
   - **Verification**: 150 Kotlin JVM tests (including the new `DeletionSafetyTest`, `LogRobustnessTest`, `VaultSafetyTest` and `WebDavHardeningTest`), 48 Rust unit tests plus 3 integration tests, 3 Android unit tests, `cargo clippy -D warnings`, `cargo deny check`, `:androidApp:lintDebug` and a debug APK with all four native ABIs.
 - **Phase 5.1 — AGP 9 / Gradle 9 migration**: done.
   - Gradle 8.14.9 → 9.9.4, AGP 8.13.2 → 9.5.3.
-  - Temporary KMP bypass flags (`android.builtInKotlin=false`, `android.newDsl=false`) added to `gradle.properties`.
 - **Phase 5.2 — compileSdk 37 migration**: done.
-  - `compileSdk`/`targetSdk` 36 → 37 (using `platforms;android-37.0` on CI).
+  - `compileSdk`/`targetSdk` 36 → 37.1 (using `platforms;android-37.1` on CI, expanded `compileSdk` syntax).
   - Unlocked pinned ceilings: Compose Multiplatform 1.10.0 → 1.13.0, ktor 3.5.3 → 3.6.3, lifecycle-viewmodel-compose 2.10.0 → 2.11.1.
   - Dependabot ignores for Compose/ktor/lifecycle removed.
-- **Next**: full KMP Android plugin migration (replace bypass flags with `com.android.kotlin.multiplatform.library`), then phase 6 (desktop shell) and phase 7 (web/Wasm shell)
+- **Phase 5.3 — KMP Android plugin migration**: done.
+  - `core/`: migrated to `com.android.kotlin.multiplatform.library` with `androidLibrary {}` block.
+  - `androidApp/`: extracted as pure Android module (no KMP plugin); `androidMain/` → `main/`, `androidUnitTest/` → `test/`.
+  - Removed bypass flags (`android.builtInKotlin=false`, `android.newDsl=false`) from `gradle.properties`.
+  - Removed `com.android.library` from root plugins; AGP 9 built-in Kotlin support used for `androidApp/`.
+  - Design doc: `docs/kmp-plugin-migration-design.md`.
+- **Next**: phase 6 (desktop shell) and phase 7 (web/Wasm shell)

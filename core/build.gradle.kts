@@ -1,11 +1,18 @@
 plugins {
     kotlin("multiplatform")
     kotlin("plugin.serialization")
-    id("com.android.library")
+    id("com.android.kotlin.multiplatform.library")
 }
 
 kotlin {
-    androidTarget()
+    androidLibrary {
+        namespace = "wattsync.core"
+        compileSdk = 37
+        minSdk = 26
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
     jvm()
     jvmToolchain(21)
 
@@ -44,22 +51,6 @@ kotlin {
             implementation("io.ktor:ktor-client-okhttp:3.6.3")
             implementation("androidx.documentfile:documentfile:1.1.0")
         }
-    }
-}
-
-android {
-    namespace = "wattsync.core"
-    compileSdk {
-        version = release(37) { minorApiLevel = 1 }
-    }
-
-    defaultConfig {
-        minSdk = 26
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
     }
 }
 

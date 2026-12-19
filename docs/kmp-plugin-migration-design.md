@@ -2,7 +2,7 @@
 
 ## Status
 
-**Draft** — Created 2026-12-19. Not yet scheduled.
+**Implemented** — Completed 2026-12-19 in PR #25. All three phases done, CI green.
 
 ## Problem Statement
 

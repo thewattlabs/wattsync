@@ -6,6 +6,8 @@ import java.net.InetSocketAddress
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 class MockProtonServer {
@@ -140,10 +142,10 @@ class MockProtonServer {
     private fun handleCreateNode(exchange: HttpExchange) {
         val requestBody = exchange.requestBody.readBytes().decodeToString()
         val json = Json { ignoreUnknownKeys = true }
-        val obj = json.parseToJsonElement(requestBody).kotlinx.serialization.json.jsonObject
-        val parentId = obj["ParentNodeID"]?.kotlinx.serialization.json.jsonPrimitive?.content ?: rootNodeId
-        val name = obj["Name"]?.kotlinx.serialization.json.jsonPrimitive?.content ?: "unnamed"
-        val type = obj["Type"]?.kotlinx.serialization.json.jsonPrimitive?.content?.toIntOrNull() ?: 0
+        val obj = json.parseToJsonElement(requestBody).jsonObject
+        val parentId = obj["ParentNodeID"]?.jsonPrimitive?.content ?: rootNodeId
+        val name = obj["Name"]?.jsonPrimitive?.content ?: "unnamed"
+        val type = obj["Type"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
         val nodeId = "node-${nodeCounter.incrementAndGet()}"
         val decodedName = try {
             String(Base64.getDecoder().decode(name))
@@ -188,8 +190,8 @@ class MockProtonServer {
         val nodeId = path.split("/").let { it[it.size - 2] }
         val requestBody = exchange.requestBody.readBytes().decodeToString()
         val json = Json { ignoreUnknownKeys = true }
-        val obj = json.parseToJsonElement(requestBody).kotlinx.serialization.json.jsonObject
-        val newParentId: String? = obj["ParentNodeID"]?.kotlinx.serialization.json.jsonPrimitive?.content
+        val obj = json.parseToJsonElement(requestBody).jsonObject
+        val newParentId: String? = obj["ParentNodeID"]?.jsonPrimitive?.content
         val node = nodes[nodeId]
         if (node != null && newParentId != null) {
             node.parentNodeId = newParentId

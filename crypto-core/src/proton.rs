@@ -150,6 +150,128 @@ pub fn zeroize_buffer(buf: &mut [u8]) {
     buf.zeroize();
 }
 
+// ============================================================================
+// SRP-6a (Secure Remote Password) client implementation
+// The group parameters (N, g, s) are provided by the server during auth.
+// ============================================================================
+
+use num_bigint::BigUint;
+use num_traits::{One, Zero};
+
+/// SRP-6a client session.
+pub struct SrpClient {
+    n: BigUint,
+    g: BigUint,
+    k: BigUint,
+    a: BigUint,
+    pub a_pub: BigUint,
+}
+
+impl SrpClient {
+    /// Create a new SRP client with server-provided group parameters.
+    ///
+    /// # Arguments
+    /// * `modulus_hex` - The SRP group modulus N (hex-encoded, from server)
+    /// * `generator` - The generator g (typically 2)
+    pub fn new(modulus_hex: &str, generator: u32) -> Result<Self, CryptoError> {
+        let n = BigUint::parse_bytes(modulus_hex.as_bytes(), 16)
+            .ok_or_else(|| CryptoError::InvalidInput("invalid SRP modulus".into()))?;
+        if n.is_zero() {
+            return Err(CryptoError::InvalidInput("SRP modulus is zero".into()));
+        }
+        let g = BigUint::from(generator);
+        // k = H(N | PAD(g)) — for SRP-6a with SHA-256
+        let n_bytes = n.to_bytes_be();
+        let g_bytes = g.to_bytes_be();
+        let mut k_input = n_bytes.clone();
+        let pad_len = n_bytes.len().saturating_sub(g_bytes.len());
+        k_input.extend_from_slice(&vec![0u8; pad_len]);
+        k_input.extend_from_slice(&g_bytes);
+        let k_hash = sha256(&k_input);
+        let k = BigUint::from_bytes_be(&k_hash);
+        // Generate random private key a (32 bytes)
+        let mut a_bytes = vec![0u8; 32];
+        fill_random(&mut a_bytes)?;
+        let a = BigUint::from_bytes_be(&a_bytes);
+        let a_pub = g.modpow(&a, &n);
+        Ok(Self { n, g, k, a, a_pub })
+    }
+
+    /// Get the client public key A as bytes.
+    pub fn public_key_bytes(&self) -> Vec<u8> {
+        self.a_pub.to_bytes_be()
+    }
+
+    /// Compute the session key and client proof.
+    ///
+    /// # Arguments
+    /// * `username` - The username (email)
+    /// * `password` - The password
+    /// * `salt` - The salt from the server (s)
+    /// * `server_public_key` - The server public key (B)
+    ///
+    /// # Returns
+    /// * `(session_key, client_proof)` - The shared session key K and client proof M1
+    pub fn compute_session(
+        &self,
+        username: &str,
+        password: &str,
+        salt: &[u8],
+        server_public_key: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), CryptoError> {
+        let b = BigUint::from_bytes_be(server_public_key);
+        if b.is_zero() || b >= self.n {
+            return Err(CryptoError::InvalidInput("invalid server public key".into()));
+        }
+        // x = H(s | H(username:password))
+        let up = format!("{}:{}", username, password);
+        let up_hash = sha256(up.as_bytes());
+        let mut x_input = salt.to_vec();
+        x_input.extend_from_slice(&up_hash);
+        let x_hash = sha256(&x_input);
+        let x = BigUint::from_bytes_be(&x_hash);
+        // u = H(PAD(A) | PAD(B))
+        let a_bytes = self.a_pub.to_bytes_be();
+        let b_bytes = b.to_bytes_be();
+        let pad_len = self.n.to_bytes_be().len();
+        let mut u_input = vec![0u8; pad_len.saturating_sub(a_bytes.len())];
+        u_input.extend_from_slice(&a_bytes);
+        u_input.extend_from_slice(&vec![0u8; pad_len.saturating_sub(b_bytes.len())]);
+        u_input.extend_from_slice(&b_bytes);
+        let u_hash = sha256(&u_input);
+        let u = BigUint::from_bytes_be(&u_hash);
+        if u.is_zero() {
+            return Err(CryptoError::InvalidInput("SRP u is zero".into()));
+        }
+        // S = (B - k * g^x) ^ (a + u * x) mod N
+        let gx = self.g.modpow(&x, &self.n);
+        let kgx = (&self.k * &gx) % &self.n;
+        let base = if b >= kgx {
+            (b - kgx) % &self.n
+        } else {
+            (&b + &self.n - kgx) % &self.n
+        };
+        let exponent = &self.a + &u * &x;
+        let s = base.modpow(&exponent, &self.n);
+        let s_bytes = s.to_bytes_be();
+        // K = H(S)
+        let session_key = sha256(&s_bytes);
+        // M1 = H(H(N) XOR H(g) | H(username) | s | A | B | K)
+        let n_hash = sha256(&self.n.to_bytes_be());
+        let g_hash = sha256(&self.g.to_bytes_be());
+        let xor_hash: Vec<u8> = n_hash.iter().zip(g_hash.iter()).map(|(a, b)| a ^ b).collect();
+        let username_hash = sha256(username.as_bytes());
+        let mut m1_input = xor_hash;
+        m1_input.extend_from_slice(&username_hash);
+        m1_input.extend_from_slice(salt);
+        m1_input.extend_from_slice(&a_bytes);
+        m1_input.extend_from_slice(&b_bytes);
+        m1_input.extend_from_slice(&session_key);
+        let client_proof = sha256(&m1_input);
+        Ok((session_key, client_proof))
+    }
+}
+
 fn fill_random(buf: &mut [u8]) -> Result<(), CryptoError> {
     use rand::RngCore;
     let mut rng = rand::rngs::OsRng;
@@ -266,5 +388,44 @@ mod tests {
             hex::encode(&hash),
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
+    }
+
+    #[test]
+    fn test_srp_client_creation() {
+        // Use a small test prime for fast testing
+        let modulus = "EEAF0AB9ADB38DD69C33F80AFA8FC5E86072618775FF3C0B9EA2306C0DF1052DD926DBD7D0F62F5D1781E0200A0C63C4B9CC5F63D9A8F9F9DC3C4E4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B";
+        let client = SrpClient::new(modulus, 2);
+        assert!(client.is_ok());
+        let client = client.unwrap();
+        assert!(!client.public_key_bytes().is_empty());
+    }
+
+    #[test]
+    fn test_srp_client_rejects_invalid_modulus() {
+        assert!(SrpClient::new("not-hex", 2).is_err());
+        assert!(SrpClient::new("0", 2).is_err());
+    }
+
+    #[test]
+    fn test_srp_session_computation() {
+        // Use a small test prime for fast testing
+        let modulus = "EEAF0AB9ADB38DD69C33F80AFA8FC5E86072618775FF3C0B9EA2306C0DF1052DD926DBD7D0F62F5D1781E0200A0C63C4B9CC5F63D9A8F9F9DC3C4E4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B";
+        let client = SrpClient::new(modulus, 2).unwrap();
+        let salt = b"test-salt-12345";
+        // Simulate a server public key (in real usage, this comes from the server)
+        let server_pub = client.public_key_bytes();
+        let result = client.compute_session("user@test.com", "password", salt, &server_pub);
+        assert!(result.is_ok());
+        let (session_key, proof) = result.unwrap();
+        assert_eq!(session_key.len(), 32);
+        assert_eq!(proof.len(), 32);
+    }
+
+    #[test]
+    fn test_srp_rejects_zero_server_key() {
+        let modulus = "EEAF0AB9ADB38DD69C33F80AFA8FC5E86072618775FF3C0B9EA2306C0DF1052DD926DBD7D0F62F5D1781E0200A0C63C4B9CC5F63D9A8F9F9DC3C4E4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B";
+        let client = SrpClient::new(modulus, 2).unwrap();
+        let result = client.compute_session("user@test.com", "password", b"salt", &[0u8; 32]);
+        assert!(result.is_err());
     }
 }

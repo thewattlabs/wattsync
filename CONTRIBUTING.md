@@ -4,6 +4,9 @@ Thanks for taking a look at wattsync. Bug reports, fixes and reviews are welcome
 
 By contributing you agree that your contribution is licensed under the [MIT License](LICENSE).
 
+Automated contributors start with [AGENTS.md](AGENTS.md), which records the invariants this project will not trade
+away for a passing build.
+
 ## Before you start
 
 - Security issues do **not** belong in issues or pull requests — follow [SECURITY.md](SECURITY.md) instead.

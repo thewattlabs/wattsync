@@ -16,13 +16,16 @@ impl AesKey {
     fn new(key: &[u8]) -> Result<Self, CryptoError> {
         match key.len() {
             16 => Ok(Self::A128(
-                Aes128::new_from_slice(key).map_err(|e| CryptoError::Kdf(format!("aes key: {e}")))?,
+                Aes128::new_from_slice(key)
+                    .map_err(|e| CryptoError::Kdf(format!("aes key: {e}")))?,
             )),
             24 => Ok(Self::A192(
-                Aes192::new_from_slice(key).map_err(|e| CryptoError::Kdf(format!("aes key: {e}")))?,
+                Aes192::new_from_slice(key)
+                    .map_err(|e| CryptoError::Kdf(format!("aes key: {e}")))?,
             )),
             32 => Ok(Self::A256(
-                Aes256::new_from_slice(key).map_err(|e| CryptoError::Kdf(format!("aes key: {e}")))?,
+                Aes256::new_from_slice(key)
+                    .map_err(|e| CryptoError::Kdf(format!("aes key: {e}")))?,
             )),
             actual => Err(CryptoError::InvalidKeyLength {
                 expected: 32,
@@ -65,7 +68,7 @@ fn cmac(key: &AesKey, data: &[u8]) -> [u8; BLOCK] {
     } else {
         data.len().div_ceil(BLOCK)
     };
-    let last_complete = !data.is_empty() && data.len() % BLOCK == 0;
+    let last_complete = !data.is_empty() && data.len().is_multiple_of(BLOCK);
 
     let mut state = [0u8; BLOCK];
     for i in 0..block_count.saturating_sub(1) {
@@ -119,9 +122,15 @@ fn apply_ctr(key: &AesKey, iv: &[u8; BLOCK], data: &mut [u8]) {
     }
 }
 
-fn s2v(mac_key: &AesKey, plaintext: &[u8], associated_data: &[&[u8]]) -> Result<[u8; BLOCK], CryptoError> {
+fn s2v(
+    mac_key: &AesKey,
+    plaintext: &[u8],
+    associated_data: &[&[u8]],
+) -> Result<[u8; BLOCK], CryptoError> {
     if associated_data.len() > 126 {
-        return Err(CryptoError::InvalidInput("too many associated data fields".into()));
+        return Err(CryptoError::InvalidInput(
+            "too many associated data fields".into(),
+        ));
     }
     let mut d = cmac(mac_key, &[0u8; BLOCK]);
     for ad in associated_data {
@@ -183,7 +192,9 @@ pub fn siv_decrypt(
     associated_data: &[&[u8]],
 ) -> Result<Vec<u8>, CryptoError> {
     if ciphertext.len() < BLOCK {
-        return Err(CryptoError::InvalidCiphertext("siv ciphertext too short".into()));
+        return Err(CryptoError::InvalidCiphertext(
+            "siv ciphertext too short".into(),
+        ));
     }
     let mac_key = AesKey::new(mac_key)?;
     let enc_key = AesKey::new(enc_key)?;
@@ -238,10 +249,20 @@ mod tests {
             let expected = hex(fields[4 + ad_count]);
 
             let encrypted = siv_encrypt(&mac_key, &ctr_key, &plaintext, &ad_refs).unwrap();
-            assert_eq!(encrypted, expected, "line {} encryption mismatch", line_no + 1);
+            assert_eq!(
+                encrypted,
+                expected,
+                "line {} encryption mismatch",
+                line_no + 1
+            );
 
             let decrypted = siv_decrypt(&mac_key, &ctr_key, &expected, &ad_refs).unwrap();
-            assert_eq!(decrypted, plaintext, "line {} decryption mismatch", line_no + 1);
+            assert_eq!(
+                decrypted,
+                plaintext,
+                "line {} decryption mismatch",
+                line_no + 1
+            );
             count += 1;
         }
         assert!(count > 50, "expected many vectors, ran {count}");

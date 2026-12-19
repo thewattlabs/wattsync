@@ -12,6 +12,14 @@ pub const SCRYPT_LOG_N: u8 = 15;
 pub const SCRYPT_R: u32 = 8;
 const SALT_LEN: usize = 8;
 
+/// Bounds for KDF parameters read from a masterkey file. The file arrives from remote storage and
+/// is therefore untrusted: unbounded cost parameters would let a hostile vault exhaust memory
+/// (`128 * r * N` bytes) before the passphrase is even checked.
+const MIN_SCRYPT_LOG_N: u32 = 12;
+const MAX_SCRYPT_LOG_N: u32 = 20;
+const MAX_SCRYPT_R: u32 = 16;
+const MAX_SCRYPT_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+
 #[derive(Serialize, Deserialize)]
 pub struct MasterkeyFile {
     pub version: u32,
@@ -69,12 +77,32 @@ pub fn unlock_masterkey_file(
 ) -> Result<[u8; RAW_KEY_LEN], CryptoError> {
     let file: MasterkeyFile = serde_json::from_str(json)
         .map_err(|e| CryptoError::InvalidInput(format!("masterkey json: {e}")))?;
-    if !file.scrypt_cost_param.is_power_of_two() || file.scrypt_cost_param < 2 {
-        return Err(CryptoError::Kdf("invalid scryptCostParam".into()));
+    if !file.scrypt_cost_param.is_power_of_two() {
+        return Err(CryptoError::Kdf(
+            "invalid scryptCostParam: must be a power of two".into(),
+        ));
+    }
+    let log_n = file.scrypt_cost_param.trailing_zeros();
+    if !(MIN_SCRYPT_LOG_N..=MAX_SCRYPT_LOG_N).contains(&log_n) {
+        return Err(CryptoError::Kdf(format!(
+            "refusing scryptCostParam of 2^{log_n}: supported range is 2^{MIN_SCRYPT_LOG_N}..2^{MAX_SCRYPT_LOG_N}"
+        )));
+    }
+    if file.scrypt_block_size == 0 || file.scrypt_block_size > MAX_SCRYPT_R {
+        return Err(CryptoError::Kdf(format!(
+            "refusing scryptBlockSize {}: supported range is 1..{MAX_SCRYPT_R}",
+            file.scrypt_block_size
+        )));
+    }
+    let memory_bytes = 128u64 * file.scrypt_block_size as u64 * file.scrypt_cost_param as u64;
+    if memory_bytes > MAX_SCRYPT_MEMORY_BYTES {
+        return Err(CryptoError::Kdf(format!(
+            "refusing scrypt parameters that would need {memory_bytes} bytes of memory"
+        )));
     }
     let salt = decode_base64("scryptSalt", &file.scrypt_salt)?;
     let config = ScryptConfig {
-        log_n: file.scrypt_cost_param.trailing_zeros() as u8,
+        log_n: log_n as u8,
         r: file.scrypt_block_size,
         p: 1,
     };
@@ -117,6 +145,25 @@ mod tests {
         let raw_key = random_raw_key();
         let json = create_masterkey_file("right", &raw_key).unwrap();
         assert!(unlock_masterkey_file(&json, "wrong").is_err());
+    }
+
+    #[test]
+    fn hostile_scrypt_parameters_are_refused() {
+        let raw_key = random_raw_key();
+        let json = create_masterkey_file("pw", &raw_key).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        let mut huge_cost = parsed.clone();
+        huge_cost["scryptCostParam"] = serde_json::json!(u32::MAX / 2 + 1);
+        assert!(unlock_masterkey_file(&huge_cost.to_string(), "pw").is_err());
+
+        let mut huge_block = parsed.clone();
+        huge_block["scryptBlockSize"] = serde_json::json!(4_000_000_000u32);
+        assert!(unlock_masterkey_file(&huge_block.to_string(), "pw").is_err());
+
+        let mut tiny_cost = parsed;
+        tiny_cost["scryptCostParam"] = serde_json::json!(2);
+        assert!(unlock_masterkey_file(&tiny_cost.to_string(), "pw").is_err());
     }
 
     #[test]

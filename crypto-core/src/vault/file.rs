@@ -16,10 +16,16 @@ fn gcm_encrypt(
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| CryptoError::Kdf(format!("gcm key: {e}")))?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key).map_err(|e| CryptoError::Kdf(format!("gcm key: {e}")))?;
     cipher
-        .encrypt(Nonce::from_slice(nonce), Payload { msg: plaintext, aad })
+        .encrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|e| CryptoError::Encryption(format!("{e}")))
 }
 
@@ -29,10 +35,16 @@ fn gcm_decrypt(
     ciphertext: &[u8],
     aad: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| CryptoError::Kdf(format!("gcm key: {e}")))?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key).map_err(|e| CryptoError::Kdf(format!("gcm key: {e}")))?;
     cipher
-        .decrypt(Nonce::from_slice(nonce), Payload { msg: ciphertext, aad })
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .map_err(|e| CryptoError::Decryption(format!("{e}")))
 }
 
@@ -72,9 +84,16 @@ pub fn decrypt_file_content(enc_key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>
         )));
     }
     let header_nonce: &[u8; NONCE_LEN] = ciphertext[0..NONCE_LEN].try_into().unwrap();
-    let payload = gcm_decrypt(enc_key, header_nonce, &ciphertext[NONCE_LEN..HEADER_LEN], &[])?;
+    let payload = gcm_decrypt(
+        enc_key,
+        header_nonce,
+        &ciphertext[NONCE_LEN..HEADER_LEN],
+        &[],
+    )?;
     if payload.len() != 40 || payload[0..8] != [0xFF; 8] {
-        return Err(CryptoError::InvalidCiphertext("invalid header payload".into()));
+        return Err(CryptoError::InvalidCiphertext(
+            "invalid header payload".into(),
+        ));
     }
     let content_key = &payload[8..40];
 
@@ -105,7 +124,9 @@ pub fn decrypt_file_content(enc_key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>
 
 pub fn plaintext_size(ciphertext_len: usize) -> Result<usize, CryptoError> {
     if ciphertext_len < HEADER_LEN {
-        return Err(CryptoError::InvalidCiphertext("file shorter than header".into()));
+        return Err(CryptoError::InvalidCiphertext(
+            "file shorter than header".into(),
+        ));
     }
     let content_len = ciphertext_len - HEADER_LEN;
     if content_len == 0 {

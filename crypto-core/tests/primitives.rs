@@ -9,7 +9,12 @@ fn passphrase_to_raw_key_pipeline() {
         r: 8,
         p: 1,
     };
-    let kek = derive_scrypt(b"correct horse battery staple", b"vault-salt", &scrypt_config).unwrap();
+    let kek = derive_scrypt(
+        b"correct horse battery staple",
+        b"vault-salt",
+        &scrypt_config,
+    )
+    .unwrap();
 
     let raw_key = vault::random_raw_key();
     let (enc_key, mac_key) = vault::split_raw_key(&raw_key);

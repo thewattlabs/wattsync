@@ -48,10 +48,10 @@ pub fn create_vault_config(
         shortening_threshold: SHORTENING_THRESHOLD,
         jti: vault_id.to_string(),
     };
-    let header_json =
-        serde_json::to_string(&header).map_err(|e| CryptoError::InvalidInput(format!("json: {e}")))?;
-    let claims_json =
-        serde_json::to_string(&claims).map_err(|e| CryptoError::InvalidInput(format!("json: {e}")))?;
+    let header_json = serde_json::to_string(&header)
+        .map_err(|e| CryptoError::InvalidInput(format!("json: {e}")))?;
+    let claims_json = serde_json::to_string(&claims)
+        .map_err(|e| CryptoError::InvalidInput(format!("json: {e}")))?;
     let signing_input = format!(
         "{}.{}",
         BASE64URL_NOPAD.encode(header_json.as_bytes()),
@@ -71,7 +71,9 @@ pub fn verify_vault_config(
 ) -> Result<VerifiedConfig, CryptoError> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
-        return Err(CryptoError::InvalidInput("malformed vault config token".into()));
+        return Err(CryptoError::InvalidInput(
+            "malformed vault config token".into(),
+        ));
     }
     let header_json = BASE64URL_NOPAD
         .decode(parts[0].as_bytes())
@@ -90,7 +92,9 @@ pub fn verify_vault_config(
         .decode(parts[2].as_bytes())
         .map_err(|e| CryptoError::InvalidInput(format!("signature: {e}")))?;
     if !constant_time_eq(&expected_signature, &actual_signature) {
-        return Err(CryptoError::Decryption("vault config signature mismatch".into()));
+        return Err(CryptoError::Decryption(
+            "vault config signature mismatch".into(),
+        ));
     }
     let claims_json = BASE64URL_NOPAD
         .decode(parts[1].as_bytes())
@@ -135,6 +139,8 @@ mod tests {
         let token = create_vault_config(&raw_key, "id").unwrap();
         let parts: Vec<&str> = token.split('.').collect();
         assert_eq!(parts.len(), 3);
-        assert!(parts.iter().all(|p| !p.contains('=') && !p.contains('+') && !p.contains('/')));
+        assert!(parts
+            .iter()
+            .all(|p| !p.contains('=') && !p.contains('+') && !p.contains('/')));
     }
 }

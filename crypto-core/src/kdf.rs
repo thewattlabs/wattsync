@@ -52,8 +52,7 @@ pub fn derive_subkey(
 ) -> Result<Vec<u8>, CryptoError> {
     let hkdf = hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), ikm);
     let mut okm = vec![0u8; length];
-    hkdf
-        .expand(info, &mut okm)
+    hkdf.expand(info, &mut okm)
         .map_err(|e| CryptoError::Kdf(format!("hkdf expand failed: {e:?}")))?;
     Ok(okm)
 }

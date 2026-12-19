@@ -6,13 +6,11 @@ use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
-use rsa::pkcs8::DecodePrivateKey;
-use rsa::traits::PrivateKeyParts;
-use rsa::RsaPrivateKey;
 use serde::Serialize;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 
+use crate::der::rsa_private_exponent;
 use crate::error::CryptoError;
 use crate::kdf::derive_subkey;
 
@@ -231,9 +229,9 @@ pub fn derive_hmac_key(private_key_base64: &str) -> Result<Vec<u8>, CryptoError>
     let der = BASE64
         .decode(private_key_base64.trim())
         .map_err(|e| CryptoError::InvalidInput(format!("private key base64: {e}")))?;
-    let private_key = RsaPrivateKey::from_pkcs8_der(&der)
-        .map_err(|e| CryptoError::InvalidInput(format!("private key PKCS8: {e}")))?;
-    derive_subkey(&private_key.d().to_bytes_be(), &[], b"hmac-sha256-key", 32)
+    let exponent = rsa_private_exponent(&der)
+        .map_err(|e| CryptoError::InvalidInput(format!("private key DER: {e}")))?;
+    derive_subkey(&exponent, &[], b"hmac-sha256-key", 32)
 }
 
 pub fn sha512_hex(data: &[u8]) -> String {
@@ -328,7 +326,6 @@ fn gcm_decrypt(key: &[u8], nonce: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsa::pkcs8::EncodePrivateKey;
     use serde_json::Value;
 
     fn vectors() -> Value {
@@ -437,16 +434,69 @@ mod tests {
         );
     }
 
+    // Synthetic PKCS#8 fixture: a structurally valid PrivateKeyInfo whose RSA private exponent is
+    // the byte sequence 0x01..0x20. No real private key is stored in this repository; the expected
+    // HKDF-SHA256(salt = empty, info = "hmac-sha256-key", L = 32) output over those bytes was
+    // computed independently in Python.
+    const FAKE_PRIVATE_EXPONENT: [u8; 32] = [
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+        0x1f, 0x20,
+    ];
+    const EXPECTED_HMAC_KEY_HEX: &str =
+        "221e2a93b269ab4e06142ca3da624004fb4afcb6d3faa9feb3ae67c1a8e937d6";
+
+    fn der_integer(value: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x02, value.len() as u8];
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn der_sequence(body: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x30, body.len() as u8];
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn synthetic_pkcs1(exponent: &[u8]) -> Vec<u8> {
+        let mut body = der_integer(&[0x00]);
+        body.extend(der_integer(&[0x00, 0xc0, 0xff, 0xee]));
+        body.extend(der_integer(&[0x01, 0x00, 0x01]));
+        body.extend(der_integer(exponent));
+        der_sequence(&body)
+    }
+
+    fn synthetic_pkcs8(exponent: &[u8]) -> Vec<u8> {
+        let private_key = synthetic_pkcs1(exponent);
+        let mut info = der_integer(&[0x00]);
+        info.extend(der_sequence(&[
+            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+        ]));
+        info.push(0x04);
+        info.push(private_key.len() as u8);
+        info.extend(private_key);
+        der_sequence(&info)
+    }
+
     #[test]
     fn hmac_key_derivation_reads_pkcs8_and_matches_hkdf() {
-        let mut rng = rand::rngs::OsRng;
-        let private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let der = private_key.to_pkcs8_der().unwrap();
-        let encoded = BASE64.encode(der.as_bytes());
-        let derived = derive_hmac_key(&encoded).unwrap();
-        let expected =
-            derive_subkey(&private_key.d().to_bytes_be(), &[], b"hmac-sha256-key", 32).unwrap();
-        assert_eq!(derived, expected);
+        let der = synthetic_pkcs8(&FAKE_PRIVATE_EXPONENT);
+        let derived = derive_hmac_key(&BASE64.encode(&der)).unwrap();
+        assert_eq!(hex::encode(&derived), EXPECTED_HMAC_KEY_HEX);
+        assert_eq!(derived.len(), 32);
+    }
+
+    #[test]
+    fn hmac_key_derivation_accepts_pkcs1() {
+        let der = synthetic_pkcs1(&FAKE_PRIVATE_EXPONENT);
+        let derived = derive_hmac_key(&BASE64.encode(&der)).unwrap();
+        assert_eq!(hex::encode(&derived), EXPECTED_HMAC_KEY_HEX);
+    }
+
+    #[test]
+    fn hmac_key_derivation_rejects_malformed_keys() {
+        assert!(derive_hmac_key("not base64!!").is_err());
+        assert!(derive_hmac_key(&BASE64.encode(b"not a key")).is_err());
     }
 
     #[test]

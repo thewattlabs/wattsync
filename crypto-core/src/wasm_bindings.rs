@@ -52,7 +52,11 @@ pub fn hash_directory_id(raw_key: &[u8], dir_id: &[u8]) -> Result<Vec<u8>, JsErr
 }
 
 #[wasm_bindgen]
-pub fn encrypt_name(raw_key: &[u8], dir_id: &[u8], cleartext_name: &[u8]) -> Result<Vec<u8>, JsError> {
+pub fn encrypt_name(
+    raw_key: &[u8],
+    dir_id: &[u8],
+    cleartext_name: &[u8],
+) -> Result<Vec<u8>, JsError> {
     let raw_key = to_raw_key(raw_key)?;
     let dir_id = to_string(dir_id)?;
     let cleartext_name = to_string(cleartext_name)?;
@@ -62,7 +66,11 @@ pub fn encrypt_name(raw_key: &[u8], dir_id: &[u8], cleartext_name: &[u8]) -> Res
 }
 
 #[wasm_bindgen]
-pub fn decrypt_name(raw_key: &[u8], dir_id: &[u8], ciphertext_name: &[u8]) -> Result<Vec<u8>, JsError> {
+pub fn decrypt_name(
+    raw_key: &[u8],
+    dir_id: &[u8],
+    ciphertext_name: &[u8],
+) -> Result<Vec<u8>, JsError> {
     let raw_key = to_raw_key(raw_key)?;
     let dir_id = to_string(dir_id)?;
     let ciphertext_name = to_string(ciphertext_name)?;

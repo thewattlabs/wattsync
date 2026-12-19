@@ -21,7 +21,12 @@ pub fn encrypt_name(
     cleartext_name: &str,
 ) -> Result<String, CryptoError> {
     let (enc_key, mac_key) = split_raw_key(raw_key);
-    let encrypted = siv_encrypt(mac_key, enc_key, cleartext_name.as_bytes(), &[dir_id.as_bytes()])?;
+    let encrypted = siv_encrypt(
+        mac_key,
+        enc_key,
+        cleartext_name.as_bytes(),
+        &[dir_id.as_bytes()],
+    )?;
     Ok(BASE64URL.encode(&encrypted))
 }
 
@@ -91,14 +96,17 @@ mod tests {
         let raw_key = random_raw_key();
         let hash = hash_directory_id(&raw_key, "").unwrap();
         assert_eq!(hash.len(), 32);
-        assert!(hash.chars().all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c)));
+        assert!(hash
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c)));
         let hash2 = hash_directory_id(&raw_key, "").unwrap();
         assert_eq!(hash, hash2);
     }
 
     #[test]
     fn shorten_name_produces_c9s_suffix() {
-        let short = shorten_name("averylongciphertextnamethatwouldotherwisesurpassthethreshold.c9r");
+        let short =
+            shorten_name("averylongciphertextnamethatwouldotherwisesurpassthethreshold.c9r");
         assert!(short.ends_with(DEFLATED_SUFFIX));
         assert_eq!(short.len(), 28 + DEFLATED_SUFFIX.len());
     }

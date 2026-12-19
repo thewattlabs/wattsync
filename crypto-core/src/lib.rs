@@ -1,3 +1,4 @@
+pub mod der;
 pub mod error;
 pub mod filen;
 pub mod kdf;

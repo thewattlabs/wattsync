@@ -122,12 +122,20 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&created).unwrap();
         let masterkey_file = parsed["masterkeyFile"].as_str().unwrap();
         let vault_config_file = parsed["vaultConfigFile"].as_str().unwrap();
-        let unlocked = unlock_vault(masterkey_file, vault_config_file, "correct horse battery staple").unwrap();
+        let unlocked = unlock_vault(
+            masterkey_file,
+            vault_config_file,
+            "correct horse battery staple",
+        )
+        .unwrap();
         let unlocked_json: serde_json::Value = serde_json::from_str(&unlocked).unwrap();
         assert_eq!(unlocked_json["format"].as_u64().unwrap(), 8);
         assert_eq!(unlocked_json["cipherCombo"].as_str().unwrap(), "SIV_GCM");
         assert_eq!(unlocked_json["shorteningThreshold"].as_u64().unwrap(), 220);
-        assert_eq!(unlocked_json["rawKey"].as_str().unwrap(), parsed["rawKey"].as_str().unwrap());
+        assert_eq!(
+            unlocked_json["rawKey"].as_str().unwrap(),
+            parsed["rawKey"].as_str().unwrap()
+        );
     }
 
     #[test]

@@ -14,7 +14,10 @@ impl fmt::Display for CryptoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CryptoError::InvalidKeyLength { expected, actual } => {
-                write!(f, "invalid key length: expected {expected} bytes, got {actual}")
+                write!(
+                    f,
+                    "invalid key length: expected {expected} bytes, got {actual}"
+                )
             }
             CryptoError::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             CryptoError::Kdf(msg) => write!(f, "key derivation failed: {msg}"),

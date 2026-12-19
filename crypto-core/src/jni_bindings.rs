@@ -18,6 +18,11 @@ fn get_bytes(env: &mut JNIEnv, array: &JByteArray) -> Result<Vec<u8>, ()> {
     env.convert_byte_array(array).map_err(|_| ())
 }
 
+fn missing_argument(env: &mut JNIEnv) -> jbyteArray {
+    let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
+    std::ptr::null_mut()
+}
+
 fn get_string(env: &mut JNIEnv, array: &JByteArray) -> Result<String, ()> {
     let bytes = get_bytes(env, array)?;
     String::from_utf8(bytes).map_err(|_| ())
@@ -31,7 +36,7 @@ fn get_raw_key(env: &mut JNIEnv, array: &JByteArray) -> Result<[u8; RAW_KEY_LEN]
 fn respond(env: &mut JNIEnv, result: Result<Vec<u8>, crate::error::CryptoError>) -> jbyteArray {
     match result {
         Ok(bytes) => to_jbyte_array(env, &bytes),
-        Err(_) => std::ptr::null_mut(),
+        Err(e) => fail(env, e),
     }
 }
 
@@ -41,8 +46,15 @@ fn respond_string(
 ) -> jbyteArray {
     match result {
         Ok(s) => to_jbyte_array(env, s.as_bytes()),
-        Err(_) => std::ptr::null_mut(),
+        Err(e) => fail(env, e),
     }
+}
+
+/// Surfaces the concrete crypto error to Kotlin instead of returning a bare `null`, so callers can
+/// tell a wrong passphrase from a corrupt file or an unsupported format.
+fn fail(env: &mut JNIEnv, error: crate::error::CryptoError) -> jbyteArray {
+    let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
+    std::ptr::null_mut()
 }
 
 #[no_mangle]
@@ -53,7 +65,7 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_createVault(
 ) -> jbyteArray {
     let passphrase = match get_string(&mut env, &passphrase) {
         Ok(p) => p,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(&mut env, vault::create_vault(&passphrase))
 }
@@ -68,15 +80,15 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_unlockVault(
 ) -> jbyteArray {
     let masterkey_file = match get_string(&mut env, &masterkey_file) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let vault_config_file = match get_string(&mut env, &vault_config_file) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let passphrase = match get_string(&mut env, &passphrase) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(
         &mut env,
@@ -93,11 +105,11 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_hashDirectoryId(
 ) -> jbyteArray {
     let raw_key = match get_raw_key(&mut env, &raw_key) {
         Ok(k) => k,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let dir_id = match get_string(&mut env, &dir_id) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(&mut env, names::hash_directory_id(&raw_key, &dir_id))
 }
@@ -112,15 +124,15 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptName(
 ) -> jbyteArray {
     let raw_key = match get_raw_key(&mut env, &raw_key) {
         Ok(k) => k,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let dir_id = match get_string(&mut env, &dir_id) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let cleartext_name = match get_string(&mut env, &cleartext_name) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(
         &mut env,
@@ -138,15 +150,15 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptName(
 ) -> jbyteArray {
     let raw_key = match get_raw_key(&mut env, &raw_key) {
         Ok(k) => k,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let dir_id = match get_string(&mut env, &dir_id) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let ciphertext_name = match get_string(&mut env, &ciphertext_name) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(
         &mut env,
@@ -162,7 +174,7 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_shortenName(
 ) -> jbyteArray {
     let ciphertext_name = match get_string(&mut env, &ciphertext_name) {
         Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     to_jbyte_array(&mut env, names::shorten_name(&ciphertext_name).as_bytes())
 }
@@ -176,11 +188,11 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptFileContent
 ) -> jbyteArray {
     let raw_key = match get_raw_key(&mut env, &raw_key) {
         Ok(k) => k,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let plaintext = match get_bytes(&mut env, &plaintext) {
         Ok(b) => b,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let (enc_key, _) = vault::split_raw_key(&raw_key);
     respond(
@@ -198,11 +210,11 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptFileContent
 ) -> jbyteArray {
     let raw_key = match get_raw_key(&mut env, &raw_key) {
         Ok(k) => k,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let ciphertext = match get_bytes(&mut env, &ciphertext) {
         Ok(b) => b,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let (enc_key, _) = vault::split_raw_key(&raw_key);
     respond(
@@ -217,7 +229,7 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_randomBytes(
     _class: JClass,
     length: jint,
 ) -> jbyteArray {
-    if length < 0 || length > 1024 {
+    if !(0..=1024).contains(&length) {
         return std::ptr::null_mut();
     }
     to_jbyte_array(&mut env, &vault::random_bytes(length as usize))
@@ -233,7 +245,7 @@ fn optional_bytes(env: &mut JNIEnv, array: &JByteArray) -> Result<Option<Vec<u8>
 }
 
 fn valid_random_length(length: jint) -> bool {
-    length >= 0 && length <= 1024
+    (0..=1024).contains(&length)
 }
 
 #[no_mangle]
@@ -246,11 +258,11 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_deriveAuth(
 ) -> jbyteArray {
     let password = match get_string(&mut env, &password) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let salt = match get_string(&mut env, &salt) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let result = filen::derive_auth(&password, &salt, auth_version as u32).and_then(|auth| {
         serde_json::to_string(&auth)
@@ -270,15 +282,15 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_encryptMetadata(
 ) -> jbyteArray {
     let plaintext = match get_string(&mut env, &plaintext) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let key = match get_string(&mut env, &key) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let nonce = match optional_bytes(&mut env, &nonce) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(
         &mut env,
@@ -295,11 +307,11 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_decryptMetadata(
 ) -> jbyteArray {
     let encrypted = match get_string(&mut env, &encrypted) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let key = match get_string(&mut env, &key) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(&mut env, filen::decrypt_metadata(&encrypted, &key))
 }
@@ -315,15 +327,15 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_encryptData(
 ) -> jbyteArray {
     let plaintext = match get_bytes(&mut env, &plaintext) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let key = match get_string(&mut env, &key) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let nonce = match optional_bytes(&mut env, &nonce) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond(
         &mut env,
@@ -341,11 +353,11 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_decryptData(
 ) -> jbyteArray {
     let ciphertext = match get_bytes(&mut env, &ciphertext) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let key = match get_string(&mut env, &key) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond(
         &mut env,
@@ -363,11 +375,11 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_hashName(
 ) -> jbyteArray {
     let name = match get_string(&mut env, &name) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     let hmac_key = match optional_bytes(&mut env, &hmac_key) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond_string(
         &mut env,
@@ -383,7 +395,7 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_deriveHmacKey(
 ) -> jbyteArray {
     let private_key = match get_string(&mut env, &private_key) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     respond(&mut env, filen::derive_hmac_key(&private_key))
 }
@@ -396,7 +408,7 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_sha512Hex(
 ) -> jbyteArray {
     let data = match get_bytes(&mut env, &data) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     to_jbyte_array(&mut env, filen::sha512_hex(&data).as_bytes())
 }
@@ -409,7 +421,7 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_blake3Hex(
 ) -> jbyteArray {
     let data = match get_bytes(&mut env, &data) {
         Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
+        Err(_) => return missing_argument(&mut env),
     };
     to_jbyte_array(&mut env, filen::blake3_hex(&data).as_bytes())
 }

@@ -1,0 +1,40 @@
+[graph]
+targets = [
+  { triple = "x86_64-unknown-linux-gnu" },
+  { triple = "aarch64-linux-android" },
+  { triple = "armv7-linux-androideabi" },
+  { triple = "i686-linux-android" },
+  { triple = "x86_64-linux-android" },
+  { triple = "wasm32-unknown-unknown" },
+]
+all-features = true
+
+[advisories]
+# Deny any known vulnerability, unmaintained crate or unsound dependency.
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Permissive licences only; the crate ships inside an Android application.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CC0-1.0"]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+  # Unmaintained / archived implementations. The maintained fork is used on the JVM side.
+  { name = "rust-crypto" },
+  # The `rsa` crate carries RUSTSEC-2023-0071 (Marvin timing side channel) with no fix
+  # available. We only need the private exponent, which `src/der.rs` parses directly.
+  { name = "rsa" },
+  # Precursor crates of the RustCrypto AES/GCM/HMAC APIs we depend on.
+  { name = "aes", version = "<0.8" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

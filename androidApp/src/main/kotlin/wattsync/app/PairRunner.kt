@@ -20,8 +20,6 @@ import wattsync.core.model.PassphraseHandling
 import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
-import wattsync.core.proton.JniProtonCrypto
-import wattsync.core.proton.ProtonBackend
 import wattsync.core.secrets.AndroidKeystoreSecretStore
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
@@ -56,7 +54,6 @@ class PairRunner(context: Context) : Closeable {
     private val secretStore = AndroidKeystoreSecretStore(appContext)
     private val vaultCrypto = JniVaultCrypto()
     private val filenCrypto = JniFilenCrypto()
-    private val protonCrypto = JniProtonCrypto()
     private val hasher = MessageDigestHasher()
 
     suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String =
@@ -198,25 +195,6 @@ class PairRunner(context: Context) : Closeable {
                 )
             }
             SftpBackend(config).also { openSftp.add(it) }
-        }
-        BackendType.PROTON_DRIVE -> {
-            val username = endpoint.username?.takeIf { it.isNotBlank() }
-                ?: throw MissingCredentialException("Proton Drive email is missing for the $side side")
-            val password = credentials.password
-                ?: secretStore.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
-                ?: throw MissingCredentialException(
-                    "Proton Drive password is missing for the $side side; enter it and save it in Keystore",
-                )
-            ProtonBackend.connect(
-                client,
-                protonCrypto,
-                username,
-                password,
-                rootPath = endpoint.rootPath.ifBlank { "/" },
-            )
-        }
-        BackendType.MEGA_IO -> {
-            throw MissingCredentialException("Mega.io backend is not yet implemented")
         }
     }
 

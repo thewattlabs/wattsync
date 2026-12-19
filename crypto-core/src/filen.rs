@@ -242,6 +242,42 @@ pub fn blake3_hex(data: &[u8]) -> String {
     blake3::hash(data).to_hex().to_string()
 }
 
+/// Hashes a file while it is being uploaded, so the metadata digests are the same as the ones the
+/// buffered writer produced without holding the whole file.
+pub struct DataHasher {
+    sha512: Sha512,
+    blake3: blake3::Hasher,
+}
+
+impl Default for DataHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DataHasher {
+    pub fn new() -> Self {
+        Self {
+            sha512: Sha512::new(),
+            blake3: blake3::Hasher::new(),
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.sha512.update(data);
+        self.blake3.update(data);
+    }
+
+    /// Returns the digests as `sha512hex:blake3hex`.
+    pub fn finish(self) -> String {
+        format!(
+            "{}:{}",
+            hex::encode(self.sha512.finalize()),
+            self.blake3.finalize().to_hex()
+        )
+    }
+}
+
 pub fn random_bytes(length: usize) -> Vec<u8> {
     let mut out = vec![0u8; length];
     rand::rngs::OsRng.fill_bytes(&mut out);
@@ -438,6 +474,30 @@ mod tests {
     // the byte sequence 0x01..0x20. No real private key is stored in this repository; the expected
     // HKDF-SHA256(salt = empty, info = "hmac-sha256-key", L = 32) output over those bytes was
     // computed independently in Python.
+    #[test]
+    fn data_hasher_matches_the_one_shot_digests() {
+        let data: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+
+        let mut hasher = DataHasher::new();
+        for chunk in data.chunks(1000) {
+            hasher.update(chunk);
+        }
+        let finished = hasher.finish();
+
+        assert_eq!(
+            finished,
+            format!("{}:{}", sha512_hex(&data), blake3_hex(&data))
+        );
+    }
+
+    #[test]
+    fn an_empty_data_hasher_matches_the_empty_digests() {
+        assert_eq!(
+            DataHasher::new().finish(),
+            format!("{}:{}", sha512_hex(b""), blake3_hex(b""))
+        );
+    }
+
     const FAKE_PRIVATE_EXPONENT: [u8; 32] = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
         0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,

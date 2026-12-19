@@ -1,5 +1,9 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
 use jni::objects::{JByteArray, JClass};
-use jni::sys::{jbyteArray, jint};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::filen;
@@ -220,6 +224,82 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptFileContent
     respond(
         &mut env,
         vault::file::decrypt_file_content(enc_key, &ciphertext),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_newFileContentHeader(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_key: JByteArray,
+) -> jbyteArray {
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let (enc_key, _) = vault::split_raw_key(&raw_key);
+    respond(&mut env, vault::file::new_content_header(enc_key))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptFileContentChunk(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_key: JByteArray,
+    header: JByteArray,
+    index: jlong,
+    plaintext: JByteArray,
+) -> jbyteArray {
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let header = match get_bytes(&mut env, &header) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let plaintext = match get_bytes(&mut env, &plaintext) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    if index < 0 {
+        return missing_argument(&mut env);
+    }
+    let (enc_key, _) = vault::split_raw_key(&raw_key);
+    respond(
+        &mut env,
+        vault::file::encrypt_content_chunk(enc_key, &header, index as u64, &plaintext),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptFileContentChunk(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_key: JByteArray,
+    header: JByteArray,
+    index: jlong,
+    chunk: JByteArray,
+) -> jbyteArray {
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let header = match get_bytes(&mut env, &header) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let chunk = match get_bytes(&mut env, &chunk) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    if index < 0 {
+        return missing_argument(&mut env);
+    }
+    let (enc_key, _) = vault::split_raw_key(&raw_key);
+    respond(
+        &mut env,
+        vault::file::decrypt_content_chunk(enc_key, &header, index as u64, &chunk),
     )
 }
 
@@ -468,4 +548,103 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
     _class: JClass,
 ) -> jbyteArray {
     to_jbyte_array(&mut env, vault::new_uuid().as_bytes())
+}
+
+type HasherHandle = jlong;
+
+fn hashers() -> &'static Mutex<HashMap<HasherHandle, filen::DataHasher>> {
+    static HASHERS: OnceLock<Mutex<HashMap<HasherHandle, filen::DataHasher>>> = OnceLock::new();
+    HASHERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_handle() -> HasherHandle {
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    NEXT.fetch_add(1, Ordering::SeqCst)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newDataHasher(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    let handle = next_handle();
+    let mut guard = match hashers().lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                "the data hasher registry is poisoned",
+            );
+            return 0;
+        }
+    };
+    guard.insert(handle, filen::DataHasher::new());
+    handle
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_dataHasherUpdate(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    data: JByteArray,
+) -> jboolean {
+    let bytes = match get_bytes(&mut env, &data) {
+        Ok(b) => b,
+        Err(_) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
+            return JNI_FALSE;
+        }
+    };
+    let mut guard = match hashers().lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                "the data hasher registry is poisoned",
+            );
+            return JNI_FALSE;
+        }
+    };
+    match guard.get_mut(&handle) {
+        Some(hasher) => {
+            hasher.update(&bytes);
+            JNI_TRUE
+        }
+        None => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                "this data hasher is unknown or already finished",
+            );
+            JNI_FALSE
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_dataHasherFinish(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jbyteArray {
+    let mut guard = match hashers().lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                "the data hasher registry is poisoned",
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    match guard.remove(&handle) {
+        Some(hasher) => to_jbyte_array(&mut env, hasher.finish().as_bytes()),
+        None => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                "this data hasher is unknown or already finished",
+            );
+            std::ptr::null_mut()
+        }
+    }
 }

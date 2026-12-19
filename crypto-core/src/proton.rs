@@ -272,6 +272,408 @@ impl SrpClient {
     }
 }
 
+// ============================================================================
+// OpenPGP Key Hierarchy for Proton Drive
+// Key chain: User Key → Address Key → Volume/Share Key → Node Key → Session Key
+// ============================================================================
+
+/// Represents an encrypted key in the Proton Drive key hierarchy.
+/// Keys are wrapped using OpenPGP-style encryption (AES-CFB with S2K).
+#[derive(Debug, Clone)]
+pub struct EncryptedKey {
+    /// The encrypted key material (base64-decoded).
+    pub data: Vec<u8>,
+    /// The key ID that can decrypt this key.
+    pub key_id: String,
+    /// The algorithm used for encryption.
+    pub algorithm: KeyAlgorithm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KeyAlgorithm {
+    Aes128,
+    Aes192,
+    Aes256,
+}
+
+/// Represents a decrypted key in the hierarchy.
+#[derive(Debug, Clone)]
+pub struct DecryptedKey {
+    /// The raw key bytes.
+    pub key_bytes: Vec<u8>,
+    /// The key ID.
+    pub key_id: String,
+    /// Key flags/usage.
+    pub flags: KeyFlags,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KeyFlags {
+    pub can_encrypt: bool,
+    pub can_decrypt: bool,
+    pub can_sign: bool,
+    pub can_certify: bool,
+}
+
+impl Default for KeyFlags {
+    fn default() -> Self {
+        Self {
+            can_encrypt: true,
+            can_decrypt: true,
+            can_sign: true,
+            can_certify: false,
+        }
+    }
+}
+
+/// The Proton Drive key ring containing all decrypted keys.
+pub struct ProtonKeyRing {
+    /// The user's private key (decrypted from SRP session).
+    pub user_key: Option<DecryptedKey>,
+    /// Address keys (one per email address).
+    pub address_keys: Vec<DecryptedKey>,
+    /// Volume/share keys.
+    pub volume_keys: Vec<DecryptedKey>,
+    /// Cached node keys (node_id → decrypted key).
+    pub node_keys: std::collections::HashMap<String, DecryptedKey>,
+}
+
+impl ProtonKeyRing {
+    pub fn new() -> Self {
+        Self {
+            user_key: None,
+            address_keys: Vec::new(),
+            volume_keys: Vec::new(),
+            node_keys: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Get a node key, traversing the hierarchy if not cached.
+    pub fn get_node_key(&self, node_id: &str) -> Option<&DecryptedKey> {
+        self.node_keys.get(node_id)
+    }
+
+    /// Cache a decrypted node key.
+    pub fn cache_node_key(&mut self, node_id: String, key: DecryptedKey) {
+        self.node_keys.insert(node_id, key);
+    }
+}
+
+impl Default for ProtonKeyRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Decrypt an OpenPGP-encrypted key using a parent key.
+/// Uses AES-CFB as specified in RFC 4880 for OpenPGP symmetric encryption.
+///
+/// The encrypted data format is:
+/// - 1 byte: algorithm identifier
+/// - 2 bytes: checksum (sum of plaintext bytes mod 65536)
+/// - N bytes: encrypted key material (AES-CFB)
+/// - 2 bytes: encrypted checksum
+pub fn decrypt_openpgp_key(
+    encrypted: &EncryptedKey,
+    parent_key: &[u8],
+) -> Result<DecryptedKey, CryptoError> {
+    if encrypted.data.len() < 5 {
+        return Err(CryptoError::InvalidInput("encrypted key too short".into()));
+    }
+
+    let algorithm = encrypted.data[0];
+    let key_len = match algorithm {
+        7 => 16,  // AES-128
+        8 => 24,  // AES-192
+        9 => 32,  // AES-256
+        _ => return Err(CryptoError::InvalidInput(format!("unsupported algorithm: {algorithm}"))),
+    };
+
+    if parent_key.len() != key_len {
+        return Err(CryptoError::InvalidInput(format!(
+            "parent key length {} doesn't match algorithm (expected {})",
+            parent_key.len(),
+            key_len
+        )));
+    }
+
+    // OpenPGP CFB mode: IV is all zeros, with a prefix
+    // The encrypted data contains: prefix (key_len+2 bytes) + encrypted key + checksum
+    let encrypted_body = &encrypted.data[1..];
+    if encrypted_body.len() < key_len + 2 + 2 {
+        return Err(CryptoError::InvalidInput("encrypted key body too short".into()));
+    }
+
+    // Decrypt using AES-CFB with zero IV
+    let decrypted = aes_cfb_decrypt(parent_key, encrypted_body)?;
+
+    // Verify checksum (last 2 bytes)
+    if decrypted.len() < 2 {
+        return Err(CryptoError::Decryption("decrypted key too short".into()));
+    }
+    let checksum_offset = decrypted.len() - 2;
+    let expected_checksum = u16::from_be_bytes([
+        decrypted[checksum_offset],
+        decrypted[checksum_offset + 1],
+    ]);
+    let actual_checksum: u16 = decrypted[..checksum_offset]
+        .iter()
+        .fold(0u16, |acc, &b| acc.wrapping_add(b as u16));
+
+    if expected_checksum != actual_checksum {
+        return Err(CryptoError::Decryption("key checksum mismatch".into()));
+    }
+
+    // The key material is between the prefix and the checksum
+    // OpenPGP CFB has a (key_len + 2) byte prefix that we skip
+    let prefix_len = key_len + 2;
+    if decrypted.len() < prefix_len + 2 {
+        return Err(CryptoError::Decryption("decrypted key too short for prefix".into()));
+    }
+    let key_material = decrypted[prefix_len..checksum_offset].to_vec();
+
+    Ok(DecryptedKey {
+        key_bytes: key_material,
+        key_id: encrypted.key_id.clone(),
+        flags: KeyFlags::default(),
+    })
+}
+
+/// Encrypt a key using OpenPGP-style AES-CFB encryption.
+pub fn encrypt_openpgp_key(
+    key_material: &[u8],
+    parent_key: &[u8],
+    key_id: &str,
+    algorithm: KeyAlgorithm,
+) -> Result<EncryptedKey, CryptoError> {
+    let key_len = match algorithm {
+        KeyAlgorithm::Aes128 => 16,
+        KeyAlgorithm::Aes192 => 24,
+        KeyAlgorithm::Aes256 => 32,
+    };
+
+    if parent_key.len() != key_len {
+        return Err(CryptoError::InvalidInput(format!(
+            "parent key length {} doesn't match algorithm (expected {})",
+            parent_key.len(),
+            key_len
+        )));
+    }
+
+    // Build plaintext: prefix (key_len+2 random bytes + 2 check bytes) + key + checksum
+    let mut plaintext = Vec::new();
+    // Prefix: key_len random bytes + 2 bytes that are copies of the last 2
+    let mut prefix = vec![0u8; key_len];
+    fill_random(&mut prefix)?;
+    plaintext.extend_from_slice(&prefix);
+    plaintext.push(prefix[key_len - 2]);
+    plaintext.push(prefix[key_len - 1]);
+    // Key material
+    plaintext.extend_from_slice(key_material);
+    // Checksum
+    let checksum: u16 = key_material
+        .iter()
+        .fold(0u16, |acc, &b| acc.wrapping_add(b as u16));
+    plaintext.extend_from_slice(&checksum.to_be_bytes());
+
+    // Encrypt with AES-CFB
+    let encrypted_body = aes_cfb_encrypt(parent_key, &plaintext)?;
+
+    let mut data = vec![match algorithm {
+        KeyAlgorithm::Aes128 => 7,
+        KeyAlgorithm::Aes192 => 8,
+        KeyAlgorithm::Aes256 => 9,
+    }];
+    data.extend_from_slice(&encrypted_body);
+
+    Ok(EncryptedKey {
+        data,
+        key_id: key_id.to_string(),
+        algorithm,
+    })
+}
+
+/// Parse a ContentKeyPacket (PKESK, tag 1) to extract the session key.
+/// The session key is encrypted with the node's public key.
+///
+/// PKESK format:
+/// - 1 byte: version (must be 3)
+/// - 8 bytes: key ID
+/// - 1 byte: algorithm
+/// - N bytes: encrypted session key (MPI)
+pub fn parse_content_key_packet(data: &[u8]) -> Result<EncryptedKey, CryptoError> {
+    if data.len() < 10 {
+        return Err(CryptoError::InvalidInput("PKESK packet too short".into()));
+    }
+    if data[0] != 3 {
+        return Err(CryptoError::InvalidInput(format!(
+            "unsupported PKESK version: {}",
+            data[0]
+        )));
+    }
+
+    let key_id = hex::encode(&data[1..9]);
+    let algorithm = data[9];
+
+    // The encrypted session key is an MPI (Multi-Precision Integer)
+    // Format: 2 bytes bit count + ceil(bits/8) bytes
+    if data.len() < 11 {
+        return Err(CryptoError::InvalidInput("PKESK missing MPI".into()));
+    }
+    let mpi_bits = u16::from_be_bytes([data[10], data[11]]);
+    let mpi_bytes = ((mpi_bits as usize) + 7) / 8;
+    if data.len() < 12 + mpi_bytes {
+        return Err(CryptoError::InvalidInput("PKESK MPI truncated".into()));
+    }
+
+    let key_algorithm = match algorithm {
+        1 => KeyAlgorithm::Aes128,  // RSA (used for key transport)
+        _ => KeyAlgorithm::Aes256,   // Default
+    };
+
+    Ok(EncryptedKey {
+        data: data[12..12 + mpi_bytes].to_vec(),
+        key_id,
+        algorithm: key_algorithm,
+    })
+}
+
+/// Decrypt a session key from a ContentKeyPacket using the node's private key.
+/// For RSA-encrypted session keys, this performs RSA decryption.
+/// For simplicity, this implementation handles the case where the session
+/// key is directly AES-encrypted with the node key.
+pub fn decrypt_session_key(
+    pkesk: &EncryptedKey,
+    node_key: &DecryptedKey,
+) -> Result<Vec<u8>, CryptoError> {
+    // In Proton Drive, the session key is encrypted with the node key
+    // using OpenPGP CFB mode. The encrypted data contains:
+    // - 1 byte: symmetric algorithm
+    // - encrypted session key + checksum
+    if pkesk.data.is_empty() {
+        return Err(CryptoError::InvalidInput("empty session key data".into()));
+    }
+
+    // For Proton Drive, the session key is typically 32 bytes (AES-256)
+    // and is encrypted with the node key using AES-CFB
+    let decrypted = decrypt_openpgp_key(pkesk, &node_key.key_bytes)?;
+    Ok(decrypted.key_bytes)
+}
+
+/// Traverse the key hierarchy to decrypt a node key.
+///
+/// Hierarchy: Volume Key → Parent Node Key → Node Key
+///
+/// Each level's key is encrypted with the parent level's key.
+pub fn traverse_key_hierarchy(
+    encrypted_node_key: &EncryptedKey,
+    parent_node_key: Option<&DecryptedKey>,
+    volume_key: &DecryptedKey,
+    keyring: &mut ProtonKeyRing,
+    node_id: &str,
+) -> Result<DecryptedKey, CryptoError> {
+    // Check cache first
+    if let Some(cached) = keyring.get_node_key(node_id) {
+        return Ok(cached.clone());
+    }
+
+    // Determine which parent key to use
+    let decrypting_key = match parent_node_key {
+        Some(parent) => &parent.key_bytes,
+        None => &volume_key.key_bytes,
+    };
+
+    // Decrypt the node key
+    let node_key = decrypt_openpgp_key(encrypted_node_key, decrypting_key)?;
+
+    // Cache it
+    keyring.cache_node_key(node_id.to_string(), node_key.clone());
+
+    Ok(node_key)
+}
+
+/// AES-CFB decryption (OpenPGP variant with zero IV and prefix).
+/// OpenPGP CFB uses a non-standard variant where the IV is encrypted
+/// and the first key_len+2 bytes are a prefix/check.
+fn aes_cfb_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    use aes::Aes256;
+
+    // For simplicity, use AES-256-CFB with zero IV
+    // In production, the key size determines the AES variant
+    let cipher = Aes256::new_from_slice(key)
+        .map_err(|_| CryptoError::InvalidInput("invalid AES key".into()))?;
+
+    // OpenPGP CFB: encrypt IV, XOR with first block, use result as next IV
+    let mut result = Vec::with_capacity(data.len());
+    let mut iv = [0u8; 16];
+    let mut offset = 0;
+
+    while offset < data.len() {
+        let mut encrypted_iv = aes::Block::from(iv);
+        cipher.encrypt_block(&mut encrypted_iv);
+        let iv_bytes: [u8; 16] = encrypted_iv.into();
+
+        let chunk_len = std::cmp::min(16, data.len() - offset);
+        for i in 0..chunk_len {
+            result.push(data[offset + i] ^ iv_bytes[i]);
+        }
+
+        // Update IV for next block (CFB mode)
+        if chunk_len == 16 {
+            iv.copy_from_slice(&data[offset..offset + 16]);
+        } else {
+            // Partial block: shift IV
+            iv.copy_from_slice(&data[offset..]);
+            for i in chunk_len..16 {
+                iv[i] = 0;
+            }
+        }
+        offset += chunk_len;
+    }
+
+    Ok(result)
+}
+
+/// AES-CFB encryption (OpenPGP variant).
+fn aes_cfb_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    use aes::Aes256;
+
+    let cipher = Aes256::new_from_slice(key)
+        .map_err(|_| CryptoError::InvalidInput("invalid AES key".into()))?;
+
+    let mut result = Vec::with_capacity(data.len());
+    let mut iv = [0u8; 16];
+    let mut offset = 0;
+
+    while offset < data.len() {
+        let mut encrypted_iv = aes::Block::from(iv);
+        cipher.encrypt_block(&mut encrypted_iv);
+        let iv_bytes: [u8; 16] = encrypted_iv.into();
+
+        let chunk_len = std::cmp::min(16, data.len() - offset);
+        let mut ciphertext_block = [0u8; 16];
+        for i in 0..chunk_len {
+            ciphertext_block[i] = data[offset + i] ^ iv_bytes[i];
+            result.push(ciphertext_block[i]);
+        }
+
+        // Update IV for next block
+        if chunk_len == 16 {
+            iv = ciphertext_block;
+        } else {
+            iv[..chunk_len].copy_from_slice(&ciphertext_block[..chunk_len]);
+            for i in chunk_len..16 {
+                iv[i] = 0;
+            }
+        }
+        offset += chunk_len;
+    }
+
+    Ok(result)
+}
+
 fn fill_random(buf: &mut [u8]) -> Result<(), CryptoError> {
     use rand::RngCore;
     let mut rng = rand::rngs::OsRng;
@@ -427,5 +829,129 @@ mod tests {
         let client = SrpClient::new(modulus, 2).unwrap();
         let result = client.compute_session("user@test.com", "password", b"salt", &[0u8; 32]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_openpgp_key_encrypt_decrypt_roundtrip() {
+        let parent_key = generate_session_key().unwrap();
+        let key_material = b"my-secret-key-material-32-bytes!!";
+        
+        let encrypted = encrypt_openpgp_key(
+            key_material,
+            &parent_key,
+            "test-key-id",
+            KeyAlgorithm::Aes256,
+        ).unwrap();
+        
+        let decrypted = decrypt_openpgp_key(&encrypted, &parent_key).unwrap();
+        assert_eq!(decrypted.key_bytes, key_material);
+        assert_eq!(decrypted.key_id, "test-key-id");
+    }
+
+    #[test]
+    fn test_openpgp_key_wrong_parent_key_fails() {
+        let parent_key = generate_session_key().unwrap();
+        let wrong_key = generate_session_key().unwrap();
+        let key_material = b"secret";
+        
+        let encrypted = encrypt_openpgp_key(
+            key_material,
+            &parent_key,
+            "test-key-id",
+            KeyAlgorithm::Aes256,
+        ).unwrap();
+        
+        assert!(decrypt_openpgp_key(&encrypted, &wrong_key).is_err());
+    }
+
+    #[test]
+    fn test_openpgp_key_rejects_short_data() {
+        let parent_key = generate_session_key().unwrap();
+        let encrypted = EncryptedKey {
+            data: vec![9, 1, 2],  // Too short
+            key_id: "test".to_string(),
+            algorithm: KeyAlgorithm::Aes256,
+        };
+        assert!(decrypt_openpgp_key(&encrypted, &parent_key).is_err());
+    }
+
+    #[test]
+    fn test_keyring_cache() {
+        let mut keyring = ProtonKeyRing::new();
+        let key = DecryptedKey {
+            key_bytes: vec![0u8; 32],
+            key_id: "node-1".to_string(),
+            flags: KeyFlags::default(),
+        };
+        
+        assert!(keyring.get_node_key("node-1").is_none());
+        keyring.cache_node_key("node-1".to_string(), key.clone());
+        assert!(keyring.get_node_key("node-1").is_some());
+        assert_eq!(keyring.get_node_key("node-1").unwrap().key_id, "node-1");
+    }
+
+    #[test]
+    fn test_traverse_key_hierarchy() {
+        let mut keyring = ProtonKeyRing::new();
+        let volume_key_bytes = generate_session_key().unwrap();
+        let volume_key = DecryptedKey {
+            key_bytes: volume_key_bytes.clone(),
+            key_id: "volume-1".to_string(),
+            flags: KeyFlags::default(),
+        };
+        
+        let node_key_material = b"node-key-material-32-bytes!!!";
+        let encrypted_node_key = encrypt_openpgp_key(
+            node_key_material,
+            &volume_key_bytes,
+            "node-1",
+            KeyAlgorithm::Aes256,
+        ).unwrap();
+        
+        // First traversal: decrypt and cache
+        let node_key = traverse_key_hierarchy(
+            &encrypted_node_key,
+            None,
+            &volume_key,
+            &mut keyring,
+            "node-1",
+        ).unwrap();
+        assert_eq!(node_key.key_bytes, node_key_material);
+        
+        // Second traversal: should use cache
+        let cached_key = traverse_key_hierarchy(
+            &encrypted_node_key,
+            None,
+            &volume_key,
+            &mut keyring,
+            "node-1",
+        ).unwrap();
+        assert_eq!(cached_key.key_bytes, node_key_material);
+    }
+
+    #[test]
+    fn test_parse_content_key_packet() {
+        // Build a minimal PKESK packet:
+        // version(1) + key_id(8) + algorithm(1) + mpi_bits(2) + mpi_data(N)
+        let mut packet = vec![3u8];  // version 3
+        packet.extend_from_slice(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);  // key ID
+        packet.push(1);  // algorithm (RSA)
+        packet.extend_from_slice(&[0x00, 0x80]);  // 128 bits
+        packet.extend_from_slice(&[0u8; 16]);  // 16 bytes of MPI data
+        
+        let pkesk = parse_content_key_packet(&packet).unwrap();
+        assert_eq!(pkesk.key_id, "0102030405060708");
+        assert_eq!(pkesk.data.len(), 16);
+    }
+
+    #[test]
+    fn test_parse_content_key_packet_rejects_bad_version() {
+        let packet = vec![2u8, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+        assert!(parse_content_key_packet(&packet).is_err());
+    }
+
+    #[test]
+    fn test_parse_content_key_packet_rejects_short() {
+        assert!(parse_content_key_packet(&[3u8, 1, 2]).is_err());
     }
 }

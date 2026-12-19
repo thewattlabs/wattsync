@@ -13,6 +13,9 @@ import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
+import wattsync.core.spi.hashFile
+import wattsync.core.spi.moveParkingExisting
+import wattsync.core.spi.streamCopy
 import kotlin.coroutines.cancellation.CancellationException
 import wattsync.core.state.FileState
 import wattsync.core.state.SyncStateStore
@@ -91,6 +94,7 @@ class TwoWaySyncEngine(
         val allPaths = (sourceNow.keys + targetNow.keys + previous.keys + unknown)
             .distinct()
             .filter { !SyncPaths.isSystemPath(it) }
+            .filter { pair.exclusions.isEmpty() || !ExclusionMatcher.isExcluded(it, pair.exclusions) }
             .sorted()
 
         val decisions = mutableMapOf<String, Decision>()
@@ -337,6 +341,7 @@ class TwoWaySyncEngine(
             }
             for (entry in entries) {
                 if (entry.isDirectory || SyncPaths.isSystemPath(entry.path)) continue
+                if (pair.exclusions.isNotEmpty() && ExclusionMatcher.isExcluded(entry.path, pair.exclusions)) continue
                 val base = baseline[entry.path]
                 val reusable = base != null && base.exists && base.sha256 != null &&
                     base.sizeBytes == (entry.sizeBytes ?: -1L) &&
@@ -346,7 +351,7 @@ class TwoWaySyncEngine(
                     base!!.sha256!!
                 } else {
                     try {
-                        hasher.sha256Hex(backend.read(entry.path))
+                        hashFile(backend, entry.path, hasher).sha256Hex
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -408,15 +413,15 @@ class TwoWaySyncEngine(
                 return
             }
             try {
-                val targetBytes = target.read(path)
                 val conflictPath = Paths.conflictPath(path, runId)
-                target.write(conflictPath, targetBytes)
-                val conflictHash = hasher.sha256Hex(targetBytes)
+                val conflictTempPath = SyncPaths.tempPath(conflictPath)
+                val result = streamCopy(target, path, target, conflictTempPath, hasher)
+                target.moveParkingExisting(conflictTempPath, conflictPath)
                 stateStore.put(
                     pair.id,
                     conflictPath,
                     FileState.Absent,
-                    FileState(true, conflictHash, targetBytes.size.toLong(), tNow.modifiedAtEpochMillis),
+                    FileState(true, result.sha256Hex, result.bytesCopied, tNow.modifiedAtEpochMillis),
                 )
                 logConflict(path, "resolved: kept both, target version saved as $conflictPath")
                 applySourceSide(path, sNow, tNow)
@@ -442,22 +447,21 @@ class TwoWaySyncEngine(
                 return
             }
             val actionStart = clock.now()
+            val tempPath = SyncPaths.tempPath(path)
             try {
-                val bytes = source.read(path)
-                val hash = hasher.sha256Hex(bytes)
-                val tempPath = SyncPaths.tempPath(path)
-                target.write(tempPath, bytes)
-                target.move(tempPath, path)
+                val result = streamCopy(source, path, target, tempPath, hasher)
+                val hash = result.sha256Hex
+                target.moveParkingExisting(tempPath, path)
                 stateStore.put(
                     pair.id,
                     path,
-                    FileState(true, hash, bytes.size.toLong(), sNow.modifiedAtEpochMillis),
-                    FileState(true, hash, bytes.size.toLong(), null),
+                    FileState(true, hash, result.bytesCopied, sNow.modifiedAtEpochMillis),
+                    FileState(true, hash, result.bytesCopied, null),
                 )
-                log(TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+                log(TransferDirection.UPLOAD, path, result.bytesCopied, hash, TransferResult.SUCCESS, null, actionStart)
                 summary = summary.copy(
                     uploadedFiles = summary.uploadedFiles + 1,
-                    uploadedBytes = summary.uploadedBytes + bytes.size,
+                    uploadedBytes = summary.uploadedBytes + result.bytesCopied,
                 )
             } catch (e: CancellationException) {
                 cleanupTemp(path, target)
@@ -483,22 +487,21 @@ class TwoWaySyncEngine(
                 return
             }
             val actionStart = clock.now()
+            val tempPath = SyncPaths.tempPath(path)
             try {
-                val bytes = target.read(path)
-                val hash = hasher.sha256Hex(bytes)
-                val tempPath = SyncPaths.tempPath(path)
-                source.write(tempPath, bytes)
-                source.move(tempPath, path)
+                val result = streamCopy(target, path, source, tempPath, hasher)
+                val hash = result.sha256Hex
+                source.moveParkingExisting(tempPath, path)
                 stateStore.put(
                     pair.id,
                     path,
-                    FileState(true, hash, bytes.size.toLong(), null),
-                    FileState(true, hash, bytes.size.toLong(), tNow.modifiedAtEpochMillis),
+                    FileState(true, hash, result.bytesCopied, null),
+                    FileState(true, hash, result.bytesCopied, tNow.modifiedAtEpochMillis),
                 )
-                log(TransferDirection.DOWNLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+                log(TransferDirection.DOWNLOAD, path, result.bytesCopied, hash, TransferResult.SUCCESS, null, actionStart)
                 summary = summary.copy(
                     downloadedFiles = summary.downloadedFiles + 1,
-                    downloadedBytes = summary.downloadedBytes + bytes.size,
+                    downloadedBytes = summary.downloadedBytes + result.bytesCopied,
                 )
             } catch (e: CancellationException) {
                 cleanupTemp(path, source)

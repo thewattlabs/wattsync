@@ -12,6 +12,8 @@ import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
+import wattsync.core.spi.moveParkingExisting
+import wattsync.core.spi.streamCopy
 import kotlin.coroutines.cancellation.CancellationException
 
 data class BackupRunSummary(
@@ -49,9 +51,11 @@ class BackupEngine(
 
         val sourceFiles = listOrFail(source, "source", pair, startedAt)
             .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
+            .filter { pair.exclusions.isEmpty() || !ExclusionMatcher.isExcluded(it.path, pair.exclusions) }
             .sortedBy { it.path }
         val targetFiles = listOrFail(target, "target", pair, startedAt)
             .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
+            .filter { pair.exclusions.isEmpty() || !ExclusionMatcher.isExcluded(it.path, pair.exclusions) }
             .associateBy { it.path }
         val sourcePaths = sourceFiles.map { it.path }.toSet()
 
@@ -71,27 +75,12 @@ class BackupEngine(
         for (file in sourceFiles) {
             val path = file.path
             val actionStart = clock.now()
-            val bytes = try {
-                source.read(path)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log(pair, TransferDirection.UPLOAD, path, 0, null, TransferResult.FAILED, e.describe(), actionStart)
-                summary = summary.copy(failedFiles = summary.failedFiles + 1)
-                continue
-            }
-            val hash = hasher.sha256Hex(bytes)
-            val last = lastUploads[path]
-            val targetEntry = targetFiles[path]
-            if (last != null &&
-                last.plaintextSha256 == hash &&
-                targetEntry != null &&
-                targetEntry.sizeBytes == bytes.size.toLong()
-            ) {
-                log(pair, TransferDirection.SKIP, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+            if (pair.exclusions.isNotEmpty() && ExclusionMatcher.isExcluded(path, pair.exclusions)) {
                 summary = summary.copy(skippedFiles = summary.skippedFiles + 1)
                 continue
             }
+            val last = lastUploads[path]
+            val targetEntry = targetFiles[path]
             val tempPath = SyncPaths.tempPath(path)
             try {
                 if (pair.deletionPolicy == DeletionPolicy.VERSIONED && targetEntry != null) {
@@ -99,19 +88,30 @@ class BackupEngine(
                     target.write(Paths.join(VERSIONS_DIR, runId, path), existing)
                     summary = summary.copy(versionedFiles = summary.versionedFiles + 1)
                 }
-                target.write(tempPath, bytes)
-                target.move(tempPath, path)
-                log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+                val result = streamCopy(source, path, target, tempPath, hasher)
+                val hash = result.sha256Hex
+                if (last != null &&
+                    last.plaintextSha256 == hash &&
+                    targetEntry != null &&
+                    targetEntry.sizeBytes == result.bytesCopied
+                ) {
+                    cleanupTemp(target, tempPath)
+                    log(pair, TransferDirection.SKIP, path, result.bytesCopied, hash, TransferResult.SUCCESS, null, actionStart)
+                    summary = summary.copy(skippedFiles = summary.skippedFiles + 1)
+                    continue
+                }
+                target.moveParkingExisting(tempPath, path)
+                log(pair, TransferDirection.UPLOAD, path, result.bytesCopied, hash, TransferResult.SUCCESS, null, actionStart)
                 summary = summary.copy(
                     uploadedFiles = summary.uploadedFiles + 1,
-                    uploadedBytes = summary.uploadedBytes + bytes.size,
+                    uploadedBytes = summary.uploadedBytes + result.bytesCopied,
                 )
             } catch (e: CancellationException) {
                 cleanupTemp(target, tempPath)
                 throw e
             } catch (e: Exception) {
                 cleanupTemp(target, tempPath)
-                log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.FAILED, e.describe(), actionStart)
+                log(pair, TransferDirection.UPLOAD, path, file.sizeBytes ?: 0, null, TransferResult.FAILED, e.describe(), actionStart)
                 summary = summary.copy(failedFiles = summary.failedFiles + 1)
             }
         }

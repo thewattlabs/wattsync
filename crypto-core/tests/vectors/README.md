@@ -9,3 +9,11 @@ Source license: MIT License, Copyright (c) 2015-2017 Cryptomator.
 
 Format per line: `ctrKey;macKey;plaintext;adCount;ad1;...;adN;ciphertext`,
 all hex-encoded (empty string = empty byte array).
+
+# filen v3 vectors
+
+`filen-official.json` holds the expected outputs of the filen v3 derivations
+exercised by `crypto-core/src/filen.rs`: the auth v2/v3 derived password and
+encryption key, the name HMAC and the blake3 hash. They are public algorithm
+outputs computed from dummy salts and passphrases; no account credentials,
+keys or personal data are involved.

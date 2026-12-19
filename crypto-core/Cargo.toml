@@ -19,7 +19,7 @@ wasm-bindings = ["dep:wasm-bindgen"]
 aes = "0.8"
 aes-gcm = "0.10"
 aes-kw = { version = "0.2", features = ["alloc"] }
-argon2 = "0.5"
+argon2 = "0.6"
 base64 = "0.22"
 blake3 = "1"
 data-encoding = "2"

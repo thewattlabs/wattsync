@@ -21,6 +21,18 @@ class NotFoundException(message: String, cause: Throwable? = null) : BackendExce
 
 class ValidationException(message: String) : BackendException(message)
 
+interface BackendInputStream {
+    suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int
+
+    suspend fun close()
+}
+
+interface BackendOutputStream {
+    suspend fun write(buffer: ByteArray, offset: Int, length: Int)
+
+    suspend fun close()
+}
+
 interface Backend {
     suspend fun list(path: String): List<FileEntry>
 
@@ -35,6 +47,44 @@ interface Backend {
     suspend fun move(sourcePath: String, targetPath: String)
 
     suspend fun createDirectory(path: String)
+
+    suspend fun openInputStream(path: String): BackendInputStream =
+        BufferingBackendInputStream(read(path))
+
+    suspend fun openOutputStream(path: String): BackendOutputStream =
+        BufferingBackendOutputStream { content -> write(path, content) }
+}
+
+class BufferingBackendInputStream(private val data: ByteArray) : BackendInputStream {
+    private var position = 0
+
+    override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (position >= data.size) return -1
+        val count = minOf(length, data.size - position)
+        data.copyInto(buffer, offset, position, position + count)
+        position += count
+        return count
+    }
+
+    override suspend fun close() = Unit
+}
+
+class BufferingBackendOutputStream(private val onClose: (ByteArray) -> Unit) : BackendOutputStream {
+    private var buffer = ByteArray(0)
+    private var size = 0
+
+    override suspend fun write(data: ByteArray, offset: Int, length: Int) {
+        val needed = size + length
+        if (needed > buffer.size) {
+            buffer = buffer.copyOf(maxOf(needed, buffer.size * 2, 8192))
+        }
+        data.copyInto(buffer, size, offset, offset + length)
+        size = needed
+    }
+
+    override suspend fun close() {
+        onClose(buffer.copyOf(size))
+    }
 }
 
 suspend fun Backend.exists(path: String): Boolean = try {

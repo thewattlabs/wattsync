@@ -16,9 +16,13 @@ import kotlinx.coroutines.withContext
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
+import wattsync.core.spi.BackendOutputStream
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.InputStreamBackendInputStream
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.OutputStreamBackendOutputStream
 
 class SftpConfig(
     val host: String,
@@ -235,6 +239,36 @@ class SftpBackend(private val config: SftpConfig) : Backend {
     override suspend fun createDirectory(path: String) {
         val normalized = Paths.normalize(path)
         withChannel { sftp -> mkdirs(sftp, resolve(normalized)) }
+    }
+
+    override suspend fun openInputStream(path: String): BackendInputStream {
+        val normalized = Paths.normalize(path)
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val sftp = connectedChannel()
+                val remote = resolve(normalized)
+                val attrs = try {
+                    sftp.lstat(remote)
+                } catch (e: SftpException) {
+                    if (e.isMissing()) throw NotFoundException("not found: $path", e) else throw e
+                }
+                if (attrs.isLink || attrs.isDir) throw BackendException("not a file: $path")
+                InputStreamBackendInputStream(sftp.get(remote))
+            }
+        }
+    }
+
+    override suspend fun openOutputStream(path: String): BackendOutputStream {
+        val normalized = Paths.normalize(path)
+        if (normalized.isEmpty()) throw BackendException("cannot write the backend root")
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val sftp = connectedChannel()
+                val remote = resolve(normalized)
+                mkdirs(sftp, remoteParent(remote))
+                OutputStreamBackendOutputStream(sftp.put(remote, ChannelSftp.OVERWRITE))
+            }
+        }
     }
 
     suspend fun close() {

@@ -6,11 +6,15 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpMethod
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
 import kotlin.time.Instant
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -144,6 +148,16 @@ class WebDavBackend(
         }
     }
 
+    override suspend fun openInputStream(path: String): BackendInputStream {
+        val normalized = Paths.normalize(path)
+        val response = client.request(urlFor(normalized)) {
+            method = HttpMethod.Get
+            applyAuth()
+        }
+        requireSuccess(response.status.value, "GET $normalized")
+        return KtorChannelInputStream(response)
+    }
+
     private suspend fun propfind(path: String, depth: Int): List<DavEntry> {
         val response = client.request(urlFor(path)) {
             method = HttpMethod.parse("PROPFIND")
@@ -222,3 +236,18 @@ fun DavEntry.toFileEntry(path: String): FileEntry = FileEntry(
     modifiedAtEpochMillis,
     etag,
 )
+
+private class KtorChannelInputStream(private val response: HttpResponse) : BackendInputStream {
+    private val channel: ByteReadChannel = response.body()
+
+    override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (channel.isClosedForRead) return -1
+        val read = channel.readAvailable(buffer, offset, length)
+        if (read == 0 && channel.isClosedForRead) return -1
+        return if (read == 0) -1 else read
+    }
+
+    override suspend fun close() {
+        channel.cancel()
+    }
+}

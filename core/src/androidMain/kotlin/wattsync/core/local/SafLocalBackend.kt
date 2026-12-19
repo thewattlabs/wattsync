@@ -5,9 +5,13 @@ import androidx.documentfile.provider.DocumentFile
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
+import wattsync.core.spi.BackendOutputStream
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.InputStreamBackendInputStream
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.OutputStreamBackendOutputStream
 import wattsync.core.spi.PARKED_SUFFIX
 
 class SafLocalBackend(private val context: Context, private val root: DocumentFile) : Backend {
@@ -114,6 +118,27 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
         if (ensureDirectory(Paths.normalize(path)) == null) {
             throw BackendException("mkdir failed: $path")
         }
+    }
+
+    override suspend fun openInputStream(path: String): BackendInputStream {
+        val file = navigate(Paths.normalize(path)) ?: throw NotFoundException("not found: $path")
+        if (!file.isFile) throw BackendException("not a file: $path")
+        val stream = context.contentResolver.openInputStream(file.uri)
+            ?: throw BackendException("cannot open: $path")
+        return InputStreamBackendInputStream(stream)
+    }
+
+    override suspend fun openOutputStream(path: String): BackendOutputStream {
+        val normalized = Paths.normalize(path)
+        val parent = ensureDirectory(Paths.parent(normalized))
+            ?: throw BackendException("cannot create parent for: $path")
+        val name = Paths.name(normalized)
+        val file = parent.findFile(name)
+            ?: parent.createFile("application/octet-stream", name)
+            ?: throw BackendException("cannot create: $path")
+        val stream = context.contentResolver.openOutputStream(file.uri, "wt")
+            ?: throw BackendException("cannot write: $path")
+        return OutputStreamBackendOutputStream(stream)
     }
 
     private fun navigate(path: String): DocumentFile? {

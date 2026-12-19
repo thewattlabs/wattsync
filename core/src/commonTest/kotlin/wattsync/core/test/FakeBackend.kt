@@ -32,8 +32,14 @@ class FakeBackend : Backend {
     }
 
     override suspend fun metadata(path: String): FileMetadata {
-        val bytes = files[path] ?: throw BackendException("not found: $path")
-        return FileMetadata(bytes.size.toLong(), mtimes[path], null)
+        val bytes = files[path]
+        if (bytes != null) {
+            return FileMetadata(bytes.size.toLong(), mtimes[path], null, isDirectory = false)
+        }
+        if (directories.contains(path)) {
+            return FileMetadata(0, null, null, isDirectory = true)
+        }
+        throw BackendException("not found: $path")
     }
 
     override suspend fun read(path: String): ByteArray {

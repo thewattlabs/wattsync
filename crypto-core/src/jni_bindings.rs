@@ -1,10 +1,10 @@
 use jni::objects::{JByteArray, JClass};
-use jni::sys::jbyteArray;
+use jni::sys::{jbyteArray, jint};
 use jni::JNIEnv;
-use zeroize::Zeroize;
 
-use crate::kdf::{derive_scrypt, ScryptConfig};
-use crate::names::NameCipher;
+use crate::vault;
+use crate::vault::names;
+use crate::vault::RAW_KEY_LEN;
 
 fn to_jbyte_array(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
     match env.byte_array_from_slice(bytes) {
@@ -13,77 +13,211 @@ fn to_jbyte_array(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
     }
 }
 
+fn get_bytes(env: &mut JNIEnv, array: &JByteArray) -> Result<Vec<u8>, ()> {
+    env.convert_byte_array(array).map_err(|_| ())
+}
+
+fn get_string(env: &mut JNIEnv, array: &JByteArray) -> Result<String, ()> {
+    let bytes = get_bytes(env, array)?;
+    String::from_utf8(bytes).map_err(|_| ())
+}
+
+fn get_raw_key(env: &mut JNIEnv, array: &JByteArray) -> Result<[u8; RAW_KEY_LEN], ()> {
+    let bytes = get_bytes(env, array)?;
+    bytes.try_into().map_err(|_| ())
+}
+
+fn respond(env: &mut JNIEnv, result: Result<Vec<u8>, crate::error::CryptoError>) -> jbyteArray {
+    match result {
+        Ok(bytes) => to_jbyte_array(env, &bytes),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+fn respond_string(
+    env: &mut JNIEnv,
+    result: Result<String, crate::error::CryptoError>,
+) -> jbyteArray {
+    match result {
+        Ok(s) => to_jbyte_array(env, s.as_bytes()),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_CryptoCore_deriveScrypt(
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_createVault(
     mut env: JNIEnv,
     _class: JClass,
     passphrase: JByteArray,
-    salt: JByteArray,
-    log_n: i32,
-    r: i32,
-    p: i32,
 ) -> jbyteArray {
-    let mut passphrase = match env.convert_byte_array(&passphrase) {
-        Ok(bytes) => bytes,
+    let passphrase = match get_string(&mut env, &passphrase) {
+        Ok(p) => p,
         Err(_) => return std::ptr::null_mut(),
     };
-    let salt = match env.convert_byte_array(&salt) {
-        Ok(bytes) => bytes,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let config = ScryptConfig {
-        log_n: log_n as u8,
-        r: r as u32,
-        p: p as u32,
-    };
-    let result = derive_scrypt(&passphrase, &salt, &config);
-    passphrase.zeroize();
-    match result {
-        Ok(kek) => to_jbyte_array(&mut env, &kek.0),
-        Err(_) => std::ptr::null_mut(),
-    }
+    respond_string(&mut env, vault::create_vault(&passphrase))
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_CryptoCore_encryptName(
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_unlockVault(
     mut env: JNIEnv,
     _class: JClass,
-    key: JByteArray,
+    masterkey_file: JByteArray,
+    vault_config_file: JByteArray,
+    passphrase: JByteArray,
+) -> jbyteArray {
+    let masterkey_file = match get_string(&mut env, &masterkey_file) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let vault_config_file = match get_string(&mut env, &vault_config_file) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let passphrase = match get_string(&mut env, &passphrase) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    respond_string(
+        &mut env,
+        vault::unlock_vault(&masterkey_file, &vault_config_file, &passphrase),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_hashDirectoryId(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_key: JByteArray,
+    dir_id: JByteArray,
+) -> jbyteArray {
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let dir_id = match get_string(&mut env, &dir_id) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    respond_string(&mut env, names::hash_directory_id(&raw_key, &dir_id))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptName(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_key: JByteArray,
+    dir_id: JByteArray,
+    cleartext_name: JByteArray,
+) -> jbyteArray {
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let dir_id = match get_string(&mut env, &dir_id) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let cleartext_name = match get_string(&mut env, &cleartext_name) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    respond_string(
+        &mut env,
+        names::encrypt_name(&raw_key, &dir_id, &cleartext_name),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptName(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_key: JByteArray,
+    dir_id: JByteArray,
+    ciphertext_name: JByteArray,
+) -> jbyteArray {
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let dir_id = match get_string(&mut env, &dir_id) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let ciphertext_name = match get_string(&mut env, &ciphertext_name) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    respond_string(
+        &mut env,
+        names::decrypt_name(&raw_key, &dir_id, &ciphertext_name),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_shortenName(
+    mut env: JNIEnv,
+    _class: JClass,
+    ciphertext_name: JByteArray,
+) -> jbyteArray {
+    let ciphertext_name = match get_string(&mut env, &ciphertext_name) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    to_jbyte_array(&mut env, names::shorten_name(&ciphertext_name).as_bytes())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptFileContent(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_key: JByteArray,
     plaintext: JByteArray,
 ) -> jbyteArray {
-    let key = match env.convert_byte_array(&key) {
-        Ok(bytes) => bytes,
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
         Err(_) => return std::ptr::null_mut(),
     };
-    let plaintext = match env.convert_byte_array(&plaintext) {
-        Ok(bytes) => bytes,
+    let plaintext = match get_bytes(&mut env, &plaintext) {
+        Ok(b) => b,
         Err(_) => return std::ptr::null_mut(),
     };
-    let result = NameCipher::new(&key).and_then(|cipher| cipher.encrypt_name(&plaintext));
-    match result {
-        Ok(ciphertext) => to_jbyte_array(&mut env, &ciphertext),
-        Err(_) => std::ptr::null_mut(),
-    }
+    let (enc_key, _) = vault::split_raw_key(&raw_key);
+    respond(
+        &mut env,
+        vault::file::encrypt_file_content(enc_key, &plaintext),
+    )
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_CryptoCore_decryptName(
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptFileContent(
     mut env: JNIEnv,
     _class: JClass,
-    key: JByteArray,
+    raw_key: JByteArray,
     ciphertext: JByteArray,
 ) -> jbyteArray {
-    let key = match env.convert_byte_array(&key) {
-        Ok(bytes) => bytes,
+    let raw_key = match get_raw_key(&mut env, &raw_key) {
+        Ok(k) => k,
         Err(_) => return std::ptr::null_mut(),
     };
-    let ciphertext = match env.convert_byte_array(&ciphertext) {
-        Ok(bytes) => bytes,
+    let ciphertext = match get_bytes(&mut env, &ciphertext) {
+        Ok(b) => b,
         Err(_) => return std::ptr::null_mut(),
     };
-    let result = NameCipher::new(&key).and_then(|cipher| cipher.decrypt_name(&ciphertext));
-    match result {
-        Ok(plaintext) => to_jbyte_array(&mut env, &plaintext),
-        Err(_) => std::ptr::null_mut(),
+    let (enc_key, _) = vault::split_raw_key(&raw_key);
+    respond(
+        &mut env,
+        vault::file::decrypt_file_content(enc_key, &ciphertext),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_randomBytes(
+    mut env: JNIEnv,
+    _class: JClass,
+    length: jint,
+) -> jbyteArray {
+    if length < 0 || length > 1024 {
+        return std::ptr::null_mut();
     }
+    to_jbyte_array(&mut env, &vault::random_bytes(length as usize))
 }

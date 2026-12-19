@@ -12,6 +12,7 @@ data class FileMetadata(
     val sizeBytes: Long,
     val modifiedAtEpochMillis: Long?,
     val etag: String?,
+    val isDirectory: Boolean,
 )
 
 open class BackendException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -30,4 +31,11 @@ interface Backend {
     suspend fun move(sourcePath: String, targetPath: String)
 
     suspend fun createDirectory(path: String)
+}
+
+suspend fun Backend.exists(path: String): Boolean = try {
+    metadata(path)
+    true
+} catch (e: BackendException) {
+    false
 }

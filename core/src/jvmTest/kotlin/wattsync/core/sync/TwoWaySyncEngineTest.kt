@@ -311,7 +311,7 @@ class TwoWaySyncEngineTest {
         source.files["a.txt"] = "v1".encodeToByteArray()
         engine.run(pair, source, target)
         source.files["a.txt"] = "v2".encodeToByteArray()
-        target.failWritesFor = ".wattsync-tmp/a.txt"
+        target.failWritesFor = ".wattsync-tmp-a.txt"
         val failed = engine.run(pair, source, target)
         assertEquals(1, failed.failedFiles)
         target.failWritesFor = null
@@ -329,12 +329,13 @@ class TwoWaySyncEngineTest {
     }
 
     @Test
-    fun vaultEncryptionIsRejected() = runTest {
+    fun vaultConfiguredPairsAreAccepted() = runTest {
         val encrypted = pair.copy(
             source = pair.source.copy(encryption = SideEncryption.CRYPTOMATOR_VAULT, vaultId = "v1"),
         )
-        assertFailsWith<IllegalArgumentException> {
-            engine.run(encrypted, source, target)
-        }
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        val summary = engine.run(encrypted, source, target)
+        assertEquals(1, summary.uploadedFiles)
+        assertTrue(target.files.containsKey("a.txt"))
     }
 }

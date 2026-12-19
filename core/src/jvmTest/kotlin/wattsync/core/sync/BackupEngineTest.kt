@@ -190,7 +190,7 @@ class BackupEngineTest {
     @Test
     fun failedUploadIsLoggedCountedAndCleanedUp() = runTest {
         source.files["a.txt"] = "hello".encodeToByteArray()
-        target.failWritesFor = ".wattsync-tmp/a.txt"
+        target.failWritesFor = ".wattsync-tmp-a.txt"
         val summary = engine.run(pair, source, target)
         assertEquals(1, summary.failedFiles)
         assertEquals(0, summary.uploadedFiles)
@@ -221,12 +221,13 @@ class BackupEngineTest {
     }
 
     @Test
-    fun vaultEncryptionIsRejected() = runTest {
+    fun vaultConfiguredPairsAreAccepted() = runTest {
         val encrypted = pair.copy(
             target = pair.target.copy(encryption = SideEncryption.CRYPTOMATOR_VAULT, vaultId = "v1"),
         )
-        assertFailsWith<IllegalArgumentException> {
-            engine.run(encrypted, source, target)
-        }
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        val summary = engine.run(encrypted, source, target)
+        assertEquals(1, summary.uploadedFiles)
+        assertTrue(target.files.containsKey("a.txt"))
     }
 }

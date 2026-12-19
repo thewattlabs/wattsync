@@ -47,4 +47,31 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    sourceSets.getByName("main") {
+        jniLibs.srcDir(rootDir.toPath().resolve("crypto-core/jniLibs").toFile())
+    }
+}
+
+val androidNdkRoot = System.getenv("ANDROID_NDK_ROOT") ?: System.getenv("ANDROID_NDK_HOME")
+
+val cargoNdkBuildCryptoCore = tasks.register<Exec>("cargoNdkBuildCryptoCore") {
+    group = "build"
+    description = "Builds the Rust crypto-core native libraries for Android ABIs"
+    workingDir = rootDir.toPath().resolve("crypto-core").toFile()
+    onlyIf("Android NDK not configured (set ANDROID_NDK_ROOT)") { androidNdkRoot != null }
+    commandLine(
+        "cargo", "ndk",
+        "-t", "arm64-v8a",
+        "-t", "armeabi-v7a",
+        "-t", "x86_64",
+        "-t", "x86",
+        "-o", "./jniLibs",
+        "build", "--release", "--features", "jni-bindings",
+    )
+    environment("ANDROID_NDK_ROOT", androidNdkRoot ?: "")
+}
+
+tasks.named("preBuild") {
+    dependsOn(cargoNdkBuildCryptoCore)
 }

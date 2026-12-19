@@ -48,7 +48,7 @@ class NioLocalBackend(private val root: File) : Backend {
     override suspend fun metadata(path: String): FileMetadata {
         val file = resolve(path)
         if (!file.exists()) throw BackendException("not found: $path")
-        return FileMetadata(if (file.isFile) file.length() else 0, file.lastModified(), null)
+        return FileMetadata(if (file.isFile) file.length() else 0, file.lastModified(), null, file.isDirectory)
     }
 
     override suspend fun read(path: String): ByteArray {

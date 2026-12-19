@@ -8,7 +8,6 @@ import wattsync.core.log.TransferLogEntry
 import wattsync.core.log.TransferLogStore
 import wattsync.core.log.TransferResult
 import wattsync.core.model.DeletionPolicy
-import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
@@ -31,10 +30,6 @@ class BackupEngine(
 ) {
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): BackupRunSummary {
         require(pair.mode == SyncMode.BACKUP) { "BackupEngine only supports BACKUP mode, got ${pair.mode}" }
-        require(
-            pair.source.encryption == SideEncryption.PLAIN &&
-                pair.target.encryption == SideEncryption.PLAIN,
-        ) { "Vault encryption is not supported yet" }
 
         val startedAt = clock.now()
         val runId = startedAt.toEpochMilliseconds().toString()
@@ -78,7 +73,7 @@ class BackupEngine(
                 summary = summary.copy(skippedFiles = summary.skippedFiles + 1)
                 continue
             }
-            val tempPath = Paths.join(TEMP_DIR, path)
+            val tempPath = SyncPaths.tempPath(path)
             try {
                 if (pair.deletionPolicy == DeletionPolicy.VERSIONED && targetEntry != null) {
                     val existing = target.read(path)
@@ -152,7 +147,6 @@ class BackupEngine(
     }
 
     companion object {
-        const val TEMP_DIR = SyncPaths.TEMP_DIR
         const val VERSIONS_DIR = SyncPaths.VERSIONS_DIR
     }
 }

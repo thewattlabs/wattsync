@@ -48,7 +48,7 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
 
     override suspend fun metadata(path: String): FileMetadata {
         val file = navigate(Paths.normalize(path)) ?: throw BackendException("not found: $path")
-        return FileMetadata(if (file.isFile) file.length() else 0, file.lastModified(), null)
+        return FileMetadata(if (file.isFile) file.length() else 0, file.lastModified(), null, !file.isFile)
     }
 
     override suspend fun read(path: String): ByteArray {

@@ -2,7 +2,7 @@
 name = "wattsync-crypto"
 version = "0.1.0"
 edition = "2021"
-description = "Cryptomator vault format crypto core for wattsync (JNI for Android/JVM, Wasm for Web)"
+description = "Cryptomator vault format 8 (SIV_GCM) crypto core for wattsync (JNI for Android/JVM, Wasm for Web)"
 license = "MIT"
 
 [lib]
@@ -15,13 +15,18 @@ jni-bindings = ["dep:jni"]
 wasm-bindings = ["dep:wasm-bindgen"]
 
 [dependencies]
-aes-siv = "0.7"
+aes = "0.8"
+aes-gcm = "0.10"
 aes-kw = { version = "0.2", features = ["alloc"] }
 argon2 = "0.5"
-chacha20poly1305 = "0.10"
+data-encoding = "2"
 hkdf = "0.12"
+hmac = "0.12"
 rand = "0.8"
 scrypt = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
 sha2 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 

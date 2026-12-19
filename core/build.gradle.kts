@@ -22,6 +22,7 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation("io.ktor:ktor-client-cio:3.0.3")
+            implementation("org.cryptomator:cryptofs:2.6.0")
         }
         androidMain.dependencies {
             implementation("io.ktor:ktor-client-okhttp:3.0.3")
@@ -42,4 +43,19 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+val cargoBuildCryptoCore = tasks.register<Exec>("cargoBuildCryptoCore") {
+    group = "build"
+    description = "Builds the Rust crypto-core cdylib for JNI tests"
+    workingDir = rootDir.toPath().resolve("crypto-core").toFile()
+    commandLine("cargo", "build", "--features", "jni-bindings")
+}
+
+tasks.named<Test>("jvmTest") {
+    dependsOn(cargoBuildCryptoCore)
+    systemProperty(
+        "java.library.path",
+        rootDir.toPath().resolve("crypto-core/target/debug").toString(),
+    )
 }

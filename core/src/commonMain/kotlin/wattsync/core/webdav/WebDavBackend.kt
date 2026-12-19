@@ -54,7 +54,7 @@ class WebDavBackend(
         val entry = entries.firstOrNull { relativePath(it.href) == normalized }
             ?: entries.firstOrNull()
             ?: throw BackendException("PROPFIND $normalized returned no entry")
-        return FileMetadata(entry.contentLength ?: 0, null, entry.etag)
+        return FileMetadata(entry.contentLength ?: 0, null, entry.etag, entry.isCollection)
     }
 
     override suspend fun read(path: String): ByteArray {

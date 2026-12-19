@@ -9,7 +9,6 @@ import wattsync.core.log.TransferLogStore
 import wattsync.core.log.TransferResult
 import wattsync.core.model.ConflictPolicy
 import wattsync.core.model.DeletionPolicy
-import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
@@ -49,10 +48,6 @@ class TwoWaySyncEngine(
 ) {
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): TwoWayRunSummary {
         require(pair.mode == SyncMode.TWO_WAY) { "TwoWaySyncEngine only supports TWO_WAY mode, got ${pair.mode}" }
-        require(
-            pair.source.encryption == SideEncryption.PLAIN &&
-                pair.target.encryption == SideEncryption.PLAIN,
-        ) { "Vault encryption is not supported yet" }
 
         val startedAt = clock.now()
         val run = Run(pair, source, target, startedAt.toEpochMilliseconds().toString(), startedAt)
@@ -176,7 +171,7 @@ class TwoWaySyncEngine(
             try {
                 val bytes = source.read(path)
                 val hash = hasher.sha256Hex(bytes)
-                val tempPath = Paths.join(SyncPaths.TEMP_DIR, path)
+                val tempPath = SyncPaths.tempPath(path)
                 target.write(tempPath, bytes)
                 target.move(tempPath, path)
                 stateStore.put(
@@ -205,7 +200,7 @@ class TwoWaySyncEngine(
             try {
                 val bytes = target.read(path)
                 val hash = hasher.sha256Hex(bytes)
-                val tempPath = Paths.join(SyncPaths.TEMP_DIR, path)
+                val tempPath = SyncPaths.tempPath(path)
                 source.write(tempPath, bytes)
                 source.move(tempPath, path)
                 stateStore.put(
@@ -358,7 +353,7 @@ class TwoWaySyncEngine(
 
         private suspend fun cleanupTemp(path: String, backend: Backend) {
             try {
-                backend.delete(Paths.join(SyncPaths.TEMP_DIR, path), recursive = false)
+                backend.delete(SyncPaths.tempPath(path), recursive = false)
             } catch (_: Exception) {
             }
         }

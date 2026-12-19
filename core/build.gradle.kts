@@ -71,4 +71,5 @@ tasks.named<Test>("jvmTest") {
         "java.library.path",
         rootDir.toPath().resolve("crypto-core/target/debug").toString(),
     )
+    systemProperty("wattsync.projectRoot", rootDir.absolutePath)
 }

@@ -1,4 +1,5 @@
 pub mod error;
+pub mod filen;
 pub mod kdf;
 pub mod keys;
 pub mod keywrap;

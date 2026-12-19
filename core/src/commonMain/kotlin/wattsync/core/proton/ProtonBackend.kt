@@ -29,8 +29,8 @@ import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
 
-private const val API_BASE = "https://drive-api.proton.me"
-private const val AUTH_BASE = "https://account.proton.me/api"
+private const val DEFAULT_API_BASE = "https://drive-api.proton.me"
+private const val DEFAULT_AUTH_BASE = "https://account.proton.me/api"
 
 @Serializable
 private data class ProtonAuthInfo(
@@ -71,6 +71,7 @@ class ProtonBackend private constructor(
     private val rootNodeId: String,
     private val rootPath: String,
     private val sessionKeys: MutableMap<String, ByteArray>,
+    private val apiBase: String,
 ) : Backend {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -114,7 +115,7 @@ class ProtonBackend private constructor(
         if (node.type == 1) {
             throw BackendException("Cannot read a directory: $path")
         }
-        val response = client.request("$API_BASE/volumes/$volumeId/nodes/$nodeId/download") {
+        val response = client.request("$apiBase/volumes/$volumeId/nodes/$nodeId/download") {
             method = HttpMethod.Get
             header(HttpHeaders.Authorization, "Bearer $accessToken")
             header("x-pm-appversion", "external-drive-wattsync@0.1.0")
@@ -143,7 +144,7 @@ class ProtonBackend private constructor(
         val response = apiRequest("/volumes/$volumeId/nodes", HttpMethod.Post, body)
         val nodeId = response.jsonObject["NodeID"]?.jsonPrimitive?.content
             ?: throw BackendException("Upload failed: no node ID returned")
-        val uploadResponse = client.request("$API_BASE/volumes/$volumeId/nodes/$nodeId/upload") {
+        val uploadResponse = client.request("$apiBase/volumes/$volumeId/nodes/$nodeId/upload") {
             method = HttpMethod.Post
             header(HttpHeaders.Authorization, "Bearer $accessToken")
             header("x-pm-appversion", "external-drive-wattsync@0.1.0")
@@ -205,7 +206,7 @@ class ProtonBackend private constructor(
         method: HttpMethod,
         body: JsonElement? = null,
     ): JsonElement {
-        val response = client.request("$API_BASE$path") {
+        val response = client.request("$apiBase$path") {
             this.method = method
             header(HttpHeaders.Authorization, "Bearer $accessToken")
             header("x-pm-appversion", "external-drive-wattsync@0.1.0")
@@ -229,12 +230,14 @@ class ProtonBackend private constructor(
             username: String,
             password: String,
             rootPath: String = "/",
+            apiBase: String = DEFAULT_API_BASE,
+            authBase: String = DEFAULT_AUTH_BASE,
         ): ProtonBackend {
-            val authResponse = authenticate(client, crypto, username, password)
+            val authResponse = authenticate(client, crypto, username, password, authBase)
             val accessToken = authResponse.accessToken
                 ?: throw BackendException("Authentication failed: no access token")
-            val volumeId = fetchVolumeId(client, accessToken)
-            val rootNodeId = fetchRootNodeId(client, accessToken, volumeId)
+            val volumeId = fetchVolumeId(client, accessToken, apiBase)
+            val rootNodeId = fetchRootNodeId(client, accessToken, volumeId, apiBase)
             return ProtonBackend(
                 client,
                 crypto,
@@ -243,6 +246,7 @@ class ProtonBackend private constructor(
                 rootNodeId,
                 rootPath,
                 mutableMapOf(),
+                apiBase,
             )
         }
 
@@ -251,9 +255,11 @@ class ProtonBackend private constructor(
             crypto: ProtonCrypto,
             username: String,
             password: String,
+            authBase: String,
         ): ProtonAuthResponse {
+            val json = Json { ignoreUnknownKeys = true }
             // Step 1: Get SRP parameters from server
-            val infoResponse = client.request("$AUTH_BASE/auth/info") {
+            val infoResponse = client.request("$authBase/auth/info") {
                 method = HttpMethod.Post
                 header(HttpHeaders.ContentType, "application/json")
                 header("x-pm-appversion", "external-drive-wattsync@0.1.0")
@@ -281,7 +287,7 @@ class ProtonBackend private constructor(
             )
 
             // Step 3: Send client proof to server
-            val authResponse = client.request("$AUTH_BASE/auth") {
+            val authResponse = client.request("$authBase/auth") {
                 method = HttpMethod.Post
                 header(HttpHeaders.ContentType, "application/json")
                 header("x-pm-appversion", "external-drive-wattsync@0.1.0")
@@ -297,8 +303,9 @@ class ProtonBackend private constructor(
             return json.decodeFromString<ProtonAuthResponse>(authResponse.body())
         }
 
-        private suspend fun fetchVolumeId(client: HttpClient, accessToken: String): String {
-            val response = client.request("$API_BASE/volumes") {
+        private suspend fun fetchVolumeId(client: HttpClient, accessToken: String, apiBase: String): String {
+            val json = Json { ignoreUnknownKeys = true }
+            val response = client.request("$apiBase/volumes") {
                 method = HttpMethod.Get
                 header(HttpHeaders.Authorization, "Bearer $accessToken")
                 header("x-pm-appversion", "external-drive-wattsync@0.1.0")
@@ -317,8 +324,10 @@ class ProtonBackend private constructor(
             client: HttpClient,
             accessToken: String,
             volumeId: String,
+            apiBase: String,
         ): String {
-            val response = client.request("$API_BASE/volumes/$volumeId/nodes") {
+            val json = Json { ignoreUnknownKeys = true }
+            val response = client.request("$apiBase/volumes/$volumeId/nodes") {
                 method = HttpMethod.Get
                 header(HttpHeaders.Authorization, "Bearer $accessToken")
                 header("x-pm-appversion", "external-drive-wattsync@0.1.0")
@@ -331,7 +340,5 @@ class ProtonBackend private constructor(
             return body.jsonObject["NodeID"]?.jsonPrimitive?.content
                 ?: throw BackendException("No root node ID found")
         }
-
-        private val json = Json { ignoreUnknownKeys = true }
     }
 }

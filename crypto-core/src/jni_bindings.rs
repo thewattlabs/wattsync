@@ -503,7 +503,10 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_deriveFvek(
     if iterations <= 0 {
         return missing_argument(&mut env);
     }
-    respond(&mut env, bitlocker::derive_fvek(&recovery_key, &salt, iterations as u32))
+    respond(
+        &mut env,
+        bitlocker::derive_fvek(&recovery_key, &salt, iterations as u32),
+    )
 }
 
 #[no_mangle]
@@ -525,7 +528,10 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_derivePassword
     if iterations <= 0 {
         return missing_argument(&mut env);
     }
-    respond(&mut env, bitlocker::derive_password_key(&password, &salt, iterations as u32))
+    respond(
+        &mut env,
+        bitlocker::derive_password_key(&password, &salt, iterations as u32),
+    )
 }
 
 #[no_mangle]
@@ -544,7 +550,10 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_decryptSector(
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    respond(&mut env, bitlocker::aes_cbc_decrypt_sector(&fvek, &sector_data, sector_number as u64))
+    respond(
+        &mut env,
+        bitlocker::aes_cbc_decrypt_sector(&fvek, &sector_data, sector_number as u64),
+    )
 }
 
 #[no_mangle]
@@ -563,7 +572,10 @@ pub extern "system" fn Java_wattsync_crypto_BitLockerCryptoNative_encryptSector(
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    respond(&mut env, bitlocker::aes_cbc_encrypt_sector(&fvek, &sector_data, sector_number as u64))
+    respond(
+        &mut env,
+        bitlocker::aes_cbc_encrypt_sector(&fvek, &sector_data, sector_number as u64),
+    )
 }
 
 #[no_mangle]

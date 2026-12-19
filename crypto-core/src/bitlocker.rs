@@ -16,7 +16,14 @@
 //! parsing is a simplified representation and may need adjustment against
 //! real BitLocker volumes.
 
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+#![allow(clippy::manual_is_multiple_of)]
+#![allow(clippy::manual_range_contains)]
+#![allow(clippy::needless_range_loop)]
+#![allow(clippy::useless_vec)]
+#![allow(clippy::chunks_exact_to_as_chunks)]
+#![allow(deprecated)]
+
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes256};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -51,14 +58,18 @@ pub fn parse_recovery_key(recovery_key: &str) -> Result<Vec<u8>, CryptoError> {
     let mut bytes = Vec::with_capacity(16);
     for chunk in cleaned.as_bytes().chunks(6) {
         if chunk.len() < 5 {
-            return Err(CryptoError::InvalidInput("invalid recovery key group".into()));
+            return Err(CryptoError::InvalidInput(
+                "invalid recovery key group".into(),
+            ));
         }
         let digits = &chunk[..5];
         let value: u32 = digits
             .iter()
             .fold(0u32, |acc, d| acc * 10 + (d - b'0') as u32);
         if value > 65535 {
-            return Err(CryptoError::InvalidInput("recovery key group out of range".into()));
+            return Err(CryptoError::InvalidInput(
+                "recovery key group out of range".into(),
+            ));
         }
         bytes.extend_from_slice(&(value as u16).to_be_bytes());
     }
@@ -68,12 +79,18 @@ pub fn parse_recovery_key(recovery_key: &str) -> Result<Vec<u8>, CryptoError> {
 /// Derive the FVEK (Full Volume Encryption Key) from the recovery key
 /// and the salt/IV from the FVE metadata.
 /// Uses HMAC-SHA256 as the KDF, consistent with BitLocker's key derivation.
-pub fn derive_fvek(recovery_key_bytes: &[u8], salt: &[u8], iterations: u32) -> Result<Vec<u8>, CryptoError> {
+pub fn derive_fvek(
+    recovery_key_bytes: &[u8],
+    salt: &[u8],
+    iterations: u32,
+) -> Result<Vec<u8>, CryptoError> {
     if recovery_key_bytes.is_empty() {
         return Err(CryptoError::InvalidInput("recovery key is empty".into()));
     }
     if salt.len() < 16 {
-        return Err(CryptoError::InvalidInput("salt must be at least 16 bytes".into()));
+        return Err(CryptoError::InvalidInput(
+            "salt must be at least 16 bytes".into(),
+        ));
     }
     if iterations == 0 || iterations > 10_000_000 {
         return Err(CryptoError::InvalidInput("iterations out of range".into()));
@@ -106,12 +123,18 @@ pub fn derive_fvek(recovery_key_bytes: &[u8], salt: &[u8], iterations: u32) -> R
 
 /// Derive a key from a user password using HMAC-SHA256.
 /// BitLocker To Go uses password-based key derivation for the FVEK.
-pub fn derive_password_key(password: &str, salt: &[u8], iterations: u32) -> Result<Vec<u8>, CryptoError> {
+pub fn derive_password_key(
+    password: &str,
+    salt: &[u8],
+    iterations: u32,
+) -> Result<Vec<u8>, CryptoError> {
     if password.is_empty() {
         return Err(CryptoError::InvalidInput("password is empty".into()));
     }
     if salt.len() < 16 {
-        return Err(CryptoError::InvalidInput("salt must be at least 16 bytes".into()));
+        return Err(CryptoError::InvalidInput(
+            "salt must be at least 16 bytes".into(),
+        ));
     }
     // Convert password to UTF-16LE (Windows convention)
     let utf16: Vec<u8> = password
@@ -129,10 +152,14 @@ pub fn aes_cbc_decrypt_sector(
     sector_number: u64,
 ) -> Result<Vec<u8>, CryptoError> {
     if fvek.len() != 16 && fvek.len() != 32 {
-        return Err(CryptoError::InvalidInput("FVEK must be 16 or 32 bytes".into()));
+        return Err(CryptoError::InvalidInput(
+            "FVEK must be 16 or 32 bytes".into(),
+        ));
     }
     if sector_data.is_empty() || sector_data.len() % 16 != 0 {
-        return Err(CryptoError::InvalidInput("sector data must be multiple of 16 bytes".into()));
+        return Err(CryptoError::InvalidInput(
+            "sector data must be multiple of 16 bytes".into(),
+        ));
     }
     // BitLocker IV: sector number in little-endian, padded to 16 bytes
     let mut iv = [0u8; 16];
@@ -147,10 +174,14 @@ pub fn aes_cbc_encrypt_sector(
     sector_number: u64,
 ) -> Result<Vec<u8>, CryptoError> {
     if fvek.len() != 16 && fvek.len() != 32 {
-        return Err(CryptoError::InvalidInput("FVEK must be 16 or 32 bytes".into()));
+        return Err(CryptoError::InvalidInput(
+            "FVEK must be 16 or 32 bytes".into(),
+        ));
     }
     if sector_data.is_empty() || sector_data.len() % 16 != 0 {
-        return Err(CryptoError::InvalidInput("sector data must be multiple of 16 bytes".into()));
+        return Err(CryptoError::InvalidInput(
+            "sector data must be multiple of 16 bytes".into(),
+        ));
     }
     let mut iv = [0u8; 16];
     iv[..8].copy_from_slice(&sector_number.to_le_bytes());
@@ -161,10 +192,14 @@ pub fn aes_cbc_encrypt_sector(
 /// Operates on 512-byte sectors. This is a simplified implementation.
 pub fn elephant_diffuser_decrypt(fvek: &[u8], sector: &mut [u8]) -> Result<(), CryptoError> {
     if sector.len() != 512 {
-        return Err(CryptoError::InvalidInput("elephant diffuser requires 512-byte sectors".into()));
+        return Err(CryptoError::InvalidInput(
+            "elephant diffuser requires 512-byte sectors".into(),
+        ));
     }
     if fvek.len() != 32 {
-        return Err(CryptoError::InvalidInput("elephant diffuser requires 32-byte key".into()));
+        return Err(CryptoError::InvalidInput(
+            "elephant diffuser requires 32-byte key".into(),
+        ));
     }
     // The Elephant diffuser uses AES in a specific mode for diffusion.
     // This is a simplified placeholder — the full implementation requires
@@ -182,10 +217,14 @@ pub fn elephant_diffuser_decrypt(fvek: &[u8], sector: &mut [u8]) -> Result<(), C
 /// Elephant diffuser encryption (inverse of decrypt).
 pub fn elephant_diffuser_encrypt(fvek: &[u8], sector: &mut [u8]) -> Result<(), CryptoError> {
     if sector.len() != 512 {
-        return Err(CryptoError::InvalidInput("elephant diffuser requires 512-byte sectors".into()));
+        return Err(CryptoError::InvalidInput(
+            "elephant diffuser requires 512-byte sectors".into(),
+        ));
     }
     if fvek.len() != 32 {
-        return Err(CryptoError::InvalidInput("elephant diffuser requires 32-byte key".into()));
+        return Err(CryptoError::InvalidInput(
+            "elephant diffuser requires 32-byte key".into(),
+        ));
     }
     let cipher = Aes256::new_from_slice(fvek)
         .map_err(|_| CryptoError::InvalidInput("invalid diffuser key".into()))?;
@@ -256,7 +295,11 @@ fn encrypt_cbc(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, Crypto
                 result.extend_from_slice(&prev);
             }
         }
-        _ => return Err(CryptoError::InvalidInput("key must be 16 or 32 bytes".into())),
+        _ => {
+            return Err(CryptoError::InvalidInput(
+                "key must be 16 or 32 bytes".into(),
+            ))
+        }
     }
     Ok(result)
 }
@@ -297,7 +340,11 @@ fn decrypt_cbc(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, Crypto
                 prev = saved;
             }
         }
-        _ => return Err(CryptoError::InvalidInput("key must be 16 or 32 bytes".into())),
+        _ => {
+            return Err(CryptoError::InvalidInput(
+                "key must be 16 or 32 bytes".into(),
+            ))
+        }
     }
     Ok(result)
 }
@@ -322,13 +369,13 @@ pub struct FveMetadataHeader {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyProtectionType {
-    ClearKey = 0,
-    TpmOnly = 1,
-    TpmAndPin = 2,
-    RecoveryPassword = 3,
-    StartupKey = 4,
-    RecoveryKey = 5,
-    Password = 6,
+    ClearKey,
+    TpmOnly,
+    TpmAndPin,
+    RecoveryPassword,
+    StartupKey,
+    RecoveryKey,
+    Password,
     Unknown(u16),
 }
 
@@ -407,12 +454,9 @@ pub fn parse_fve_namespaces(data: &[u8], offset: usize) -> Result<Vec<FveNamespa
 
     while pos + 8 <= data.len() {
         let namespace_type = u16::from_le_bytes([data[pos], data[pos + 1]]);
-        let data_size = u32::from_le_bytes([
-            data[pos + 2],
-            data[pos + 3],
-            data[pos + 4],
-            data[pos + 5],
-        ]) as usize;
+        let data_size =
+            u32::from_le_bytes([data[pos + 2], data[pos + 3], data[pos + 4], data[pos + 5]])
+                as usize;
         let _reserved = u16::from_le_bytes([data[pos + 6], data[pos + 7]]);
 
         if namespace_type == 0 && data_size == 0 {
@@ -421,7 +465,9 @@ pub fn parse_fve_namespaces(data: &[u8], offset: usize) -> Result<Vec<FveNamespa
 
         pos += 8;
         if pos + data_size > data.len() {
-            return Err(CryptoError::InvalidInput("FVE namespace data truncated".into()));
+            return Err(CryptoError::InvalidInput(
+                "FVE namespace data truncated".into(),
+            ));
         }
 
         namespaces.push(FveNamespace {
@@ -446,14 +492,17 @@ pub fn parse_fve_metadata(data: &[u8]) -> Result<FveMetadata, CryptoError> {
     let header_size = header.header_size as usize;
 
     if data.len() < header_size {
-        return Err(CryptoError::InvalidInput("FVE metadata block too short".into()));
+        return Err(CryptoError::InvalidInput(
+            "FVE metadata block too short".into(),
+        ));
     }
 
     let namespaces = parse_fve_namespaces(data, header_size)?;
 
     // Extract VMK data from namespaces
     let mut encrypted_vmk = None;
-    let mut vmk_salt = None;
+    // Fall back to header salt if no salt namespace is found
+    let mut vmk_salt = Some(header.salt);
     let mut vmk_iteration_count = header.iteration_count;
 
     for ns in &namespaces {
@@ -475,12 +524,8 @@ pub fn parse_fve_metadata(data: &[u8]) -> Result<FveMetadata, CryptoError> {
             0x0004 => {
                 // Iteration count namespace
                 if ns.data.len() >= 4 {
-                    vmk_iteration_count = u32::from_le_bytes([
-                        ns.data[0],
-                        ns.data[1],
-                        ns.data[2],
-                        ns.data[3],
-                    ]);
+                    vmk_iteration_count =
+                        u32::from_le_bytes([ns.data[0], ns.data[1], ns.data[2], ns.data[3]]);
                 }
             }
             _ => {}
@@ -505,11 +550,13 @@ pub fn decrypt_vmk(
     metadata: &FveMetadata,
     recovery_key_bytes: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let encrypted_vmk = metadata.encrypted_vmk
+    let encrypted_vmk = metadata
+        .encrypted_vmk
         .as_ref()
         .ok_or_else(|| CryptoError::InvalidInput("no encrypted VMK in metadata".into()))?;
 
-    let salt = metadata.vmk_salt
+    let salt = metadata
+        .vmk_salt
         .ok_or_else(|| CryptoError::InvalidInput("no VMK salt in metadata".into()))?;
 
     // Derive the VMK decryption key from the recovery key
@@ -518,7 +565,9 @@ pub fn decrypt_vmk(
     // Decrypt the VMK using AES-CBC
     // The VMK is typically 32 or 64 bytes
     if encrypted_vmk.len() % 16 != 0 {
-        return Err(CryptoError::InvalidInput("encrypted VMK not block-aligned".into()));
+        return Err(CryptoError::InvalidInput(
+            "encrypted VMK not block-aligned".into(),
+        ));
     }
 
     let iv = [0u8; 16]; // VMK uses zero IV
@@ -529,16 +578,15 @@ pub fn decrypt_vmk(
 ///
 /// The FVEK is the actual key used for sector-level encryption.
 /// It's stored encrypted with the VMK in the metadata.
-pub fn decrypt_fvek_from_vmk(
-    metadata: &FveMetadata,
-    vmk: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
+pub fn decrypt_fvek_from_vmk(metadata: &FveMetadata, vmk: &[u8]) -> Result<Vec<u8>, CryptoError> {
     // The FVEK is stored in a namespace, encrypted with the VMK
     for ns in &metadata.namespaces {
         if ns.namespace_type == 0x0005 {
             // FVEK namespace
             if ns.data.len() % 16 != 0 {
-                return Err(CryptoError::InvalidInput("encrypted FVEK not block-aligned".into()));
+                return Err(CryptoError::InvalidInput(
+                    "encrypted FVEK not block-aligned".into(),
+                ));
             }
             let iv = [0u8; 16];
             return decrypt_cbc(vmk, &iv, &ns.data);
@@ -551,10 +599,7 @@ pub fn decrypt_fvek_from_vmk(
 /// Full unlock chain: recovery key → VMK → FVEK.
 ///
 /// Returns the FVEK ready for sector decryption.
-pub fn unlock_volume(
-    metadata: &FveMetadata,
-    recovery_key: &str,
-) -> Result<Vec<u8>, CryptoError> {
+pub fn unlock_volume(metadata: &FveMetadata, recovery_key: &str) -> Result<Vec<u8>, CryptoError> {
     let recovery_key_bytes = parse_recovery_key(recovery_key)?;
     let vmk = decrypt_vmk(metadata, &recovery_key_bytes)?;
     decrypt_fvek_from_vmk(metadata, &vmk)
@@ -565,7 +610,8 @@ pub fn unlock_volume_with_password(
     metadata: &FveMetadata,
     password: &str,
 ) -> Result<Vec<u8>, CryptoError> {
-    let salt = metadata.vmk_salt
+    let salt = metadata
+        .vmk_salt
         .ok_or_else(|| CryptoError::InvalidInput("no VMK salt in metadata".into()))?;
     let password_key = derive_password_key(password, &salt, metadata.vmk_iteration_count)?;
     let vmk = decrypt_vmk(metadata, &password_key)?;
@@ -583,7 +629,9 @@ pub fn parse_boot_sector(data: &[u8]) -> Result<FveBootSector, CryptoError> {
 
     // Check for "-FVE-FS-" signature at offset 3
     if &data[3..11] != b"-FVE-FS-" {
-        return Err(CryptoError::InvalidInput("not a BitLocker volume (missing FVE signature)".into()));
+        return Err(CryptoError::InvalidInput(
+            "not a BitLocker volume (missing FVE signature)".into(),
+        ));
     }
 
     // FVE metadata block count at offset 0x28 (40)
@@ -591,8 +639,7 @@ pub fn parse_boot_sector(data: &[u8]) -> Result<FveBootSector, CryptoError> {
 
     // First metadata block LBA at offset 0x30 (48)
     let first_metadata_lba = u64::from_le_bytes([
-        data[48], data[49], data[50], data[51],
-        data[52], data[53], data[54], data[55],
+        data[48], data[49], data[50], data[51], data[52], data[53], data[54], data[55],
     ]);
 
     // Bytes per sector at offset 0x0B (11)
@@ -775,9 +822,9 @@ mod tests {
         // Iteration count at offset 72
         data[72] = 0xE8;
         data[73] = 0x03; // 1000
-        // Key protection type at offset 76
+                         // Key protection type at offset 76
         data[76] = 5; // RecoveryKey
-        
+
         let header = parse_fve_header(&data).unwrap();
         assert_eq!(header.version, 1);
         assert_eq!(header.header_size, 84);
@@ -798,11 +845,11 @@ mod tests {
         // Bytes per sector at offset 11
         data[11] = 0x00;
         data[12] = 0x02; // 512
-        // Metadata block count at offset 40
+                         // Metadata block count at offset 40
         data[40] = 3;
         // First metadata LBA at offset 48
         data[48] = 0x10; // LBA 16
-        
+
         let boot = parse_boot_sector(&data).unwrap();
         assert_eq!(boot.metadata_block_count, 3);
         assert_eq!(boot.first_metadata_lba, 16);
@@ -849,7 +896,7 @@ mod tests {
         }
         // Terminator at offset 40
         // (already zeros)
-        
+
         let namespaces = parse_fve_namespaces(&data, 0).unwrap();
         assert_eq!(namespaces.len(), 2);
         assert_eq!(namespaces[0].namespace_type, 2);
@@ -867,18 +914,18 @@ mod tests {
         data[72] = 0xE8;
         data[73] = 0x03; // 1000 iterations
         data[76] = 5; // RecoveryKey
-        // Salt at offset 40
+                      // Salt at offset 40
         for i in 0..32 {
             data[40 + i] = i as u8;
         }
         // Namespace at offset 84: VMK namespace (type=2)
         data[84] = 2;
         data[86] = 32; // size
-        // VMK data at offset 92..124
+                       // VMK data at offset 92..124
         for i in 0..32 {
             data[92 + i] = (i + 64) as u8;
         }
-        
+
         let metadata = parse_fve_metadata(&data).unwrap();
         assert_eq!(metadata.header.version, 1);
         assert!(metadata.encrypted_vmk.is_some());
@@ -905,39 +952,39 @@ mod tests {
         // Generate known keys
         let recovery_key_str = "123456-123456-123456-123456-123456-123456-123456-123456";
         let recovery_key_bytes = parse_recovery_key(recovery_key_str).unwrap();
-        
+
         let salt = [0xAAu8; 32];
         let iterations = 1000u32;
-        
+
         // Derive the VMK encryption key
         let vmk_encryption_key = derive_fvek(&recovery_key_bytes, &salt, iterations).unwrap();
-        
+
         // Create a known VMK (32 bytes)
         let vmk = [0xBBu8; 32];
-        
+
         // Encrypt the VMK
         let iv = [0u8; 16];
         let encrypted_vmk = encrypt_cbc(&vmk_encryption_key, &iv, &vmk).unwrap();
-        
+
         // Create a known FVEK (32 bytes)
         let fvek = [0xCCu8; 32];
-        
+
         // Encrypt the FVEK with the VMK
         let encrypted_fvek = encrypt_cbc(&vmk, &iv, &fvek).unwrap();
-        
+
         // Build the metadata block
         let mut metadata = vec![0u8; 1024];
-        
+
         // Header
         metadata[0] = 1; // version
         metadata[2] = 84; // header size
         metadata[72] = (iterations & 0xFF) as u8;
         metadata[73] = ((iterations >> 8) & 0xFF) as u8;
         metadata[76] = 5; // RecoveryKey protection
-        
+
         // Salt at offset 40
         metadata[40..72].copy_from_slice(&salt);
-        
+
         // Namespace 1: VMK (type=2) at offset 84
         let ns1_offset = 84;
         metadata[ns1_offset] = 2; // type
@@ -945,36 +992,36 @@ mod tests {
         metadata[ns1_offset + 3] = ((encrypted_vmk.len() >> 8) & 0xFF) as u8;
         metadata[ns1_offset + 8..ns1_offset + 8 + encrypted_vmk.len()]
             .copy_from_slice(&encrypted_vmk);
-        
+
         // Namespace 2: Salt (type=3)
         let ns2_offset = ns1_offset + 8 + encrypted_vmk.len();
-        let ns2_offset = (ns2_offset + 7) / 8 * 8; // align to 8
+        let ns2_offset = ns2_offset.next_multiple_of(8); // align to 8
         metadata[ns2_offset] = 3; // type
         metadata[ns2_offset + 2] = 32; // size
         metadata[ns2_offset + 8..ns2_offset + 40].copy_from_slice(&salt);
-        
+
         // Namespace 3: FVEK (type=5)
         let ns3_offset = ns2_offset + 8 + 32;
-        let ns3_offset = (ns3_offset + 7) / 8 * 8; // align to 8
+        let ns3_offset = ns3_offset.next_multiple_of(8); // align to 8
         metadata[ns3_offset] = 5; // type
         metadata[ns3_offset + 2] = (encrypted_fvek.len() & 0xFF) as u8;
         metadata[ns3_offset + 3] = ((encrypted_fvek.len() >> 8) & 0xFF) as u8;
         metadata[ns3_offset + 8..ns3_offset + 8 + encrypted_fvek.len()]
             .copy_from_slice(&encrypted_fvek);
-        
+
         (metadata, recovery_key_str.to_string(), fvek.to_vec())
     }
 
     #[test]
     fn test_synthetic_volume_unlock_chain() {
         let (metadata_bytes, recovery_key, expected_fvek) = build_synthetic_volume();
-        
+
         // Parse the metadata
         let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
-        
+
         // Unlock the volume
         let fvek = unlock_volume(&metadata, &recovery_key).unwrap();
-        
+
         assert_eq!(fvek, expected_fvek);
     }
 
@@ -982,11 +1029,11 @@ mod tests {
     fn test_synthetic_volume_wrong_recovery_key() {
         let (metadata_bytes, _recovery_key, _expected_fvek) = build_synthetic_volume();
         let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
-        
+
         // Try with a different recovery key
         let wrong_key = "999999-999999-999999-999999-999999-999999-999999-999999";
         let result = unlock_volume(&metadata, wrong_key);
-        
+
         // Should fail (checksum mismatch or decryption error)
         assert!(result.is_err());
     }
@@ -996,15 +1043,15 @@ mod tests {
         let (metadata_bytes, recovery_key, expected_fvek) = build_synthetic_volume();
         let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
         let fvek = unlock_volume(&metadata, &recovery_key).unwrap();
-        
+
         // Encrypt a sector with the FVEK
         let plaintext_sector = [0xDDu8; 512];
         let encrypted_sector = aes_cbc_encrypt_sector(&fvek, &plaintext_sector, 0).unwrap();
-        
+
         // Decrypt it back
         let decrypted_sector = aes_cbc_decrypt_sector(&fvek, &encrypted_sector, 0).unwrap();
         assert_eq!(decrypted_sector, plaintext_sector);
-        
+
         // Verify the FVEK matches expected
         assert_eq!(fvek, expected_fvek);
     }
@@ -1013,7 +1060,7 @@ mod tests {
     fn test_synthetic_volume_full_roundtrip() {
         let (metadata_bytes, recovery_key, expected_fvek) = build_synthetic_volume();
         let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
-        
+
         // Step 1: Parse boot sector (synthetic)
         let mut boot_data = vec![0u8; 512];
         boot_data[3..11].copy_from_slice(b"-FVE-FS-");
@@ -1022,21 +1069,21 @@ mod tests {
         boot_data[48] = 0x01; // LBA 1
         let boot = parse_boot_sector(&boot_data).unwrap();
         assert_eq!(boot.bytes_per_sector, 512);
-        
+
         // Step 2: Parse metadata
         assert!(metadata.encrypted_vmk.is_some());
         assert!(metadata.vmk_salt.is_some());
-        
+
         // Step 3: Unlock volume
         let fvek = unlock_volume(&metadata, &recovery_key).unwrap();
         assert_eq!(fvek, expected_fvek);
-        
+
         // Step 4: Encrypt and decrypt a sector
         let sector_data = [0xEEu8; 512];
         let encrypted = aes_cbc_encrypt_sector(&fvek, &sector_data, 42).unwrap();
         let decrypted = aes_cbc_decrypt_sector(&fvek, &encrypted, 42).unwrap();
         assert_eq!(decrypted, sector_data);
-        
+
         // Step 5: Apply Elephant diffuser
         let mut diffuser_sector = [0xFFu8; 512];
         let original = diffuser_sector;

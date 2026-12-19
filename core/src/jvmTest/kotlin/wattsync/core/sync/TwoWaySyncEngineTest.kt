@@ -1,0 +1,341 @@
+package wattsync.core.sync
+
+import kotlinx.coroutines.test.runTest
+import kotlin.time.Clock
+import wattsync.core.hash.MessageDigestHasher
+import wattsync.core.log.InMemoryTransferLogStore
+import wattsync.core.log.TransferDirection
+import wattsync.core.log.TransferResult
+import wattsync.core.model.BackendType
+import wattsync.core.model.ConflictPolicy
+import wattsync.core.model.DeletionPolicy
+import wattsync.core.model.EndpointRef
+import wattsync.core.model.PassphraseHandling
+import wattsync.core.model.SideEncryption
+import wattsync.core.model.SyncMode
+import wattsync.core.model.SyncPair
+import wattsync.core.state.InMemorySyncStateStore
+import wattsync.core.test.FakeBackend
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class TwoWaySyncEngineTest {
+
+    private lateinit var logStore: InMemoryTransferLogStore
+    private lateinit var stateStore: InMemorySyncStateStore
+    private lateinit var source: FakeBackend
+    private lateinit var target: FakeBackend
+    private lateinit var engine: TwoWaySyncEngine
+
+    private val pair = SyncPair(
+        id = "pair-1",
+        name = "test",
+        source = EndpointRef(BackendType.LOCAL, "local", "", SideEncryption.PLAIN),
+        target = EndpointRef(BackendType.WEBDAV, "webdav", "", SideEncryption.PLAIN),
+        mode = SyncMode.TWO_WAY,
+        conflictPolicy = ConflictPolicy.SOURCE_WINS,
+        deletionPolicy = DeletionPolicy.PROPAGATE,
+        passphraseHandling = PassphraseHandling.PROMPT_BEFORE_RUN,
+        schedule = null,
+        createdAt = Clock.System.now(),
+    )
+
+    @BeforeTest
+    fun setup() {
+        logStore = InMemoryTransferLogStore()
+        stateStore = InMemorySyncStateStore()
+        source = FakeBackend()
+        target = FakeBackend()
+        engine = TwoWaySyncEngine(MessageDigestHasher(), logStore, stateStore)
+    }
+
+    @Test
+    fun firstRunMergesBothSides() = runTest {
+        source.files["a.txt"] = "from-source".encodeToByteArray()
+        target.files["b.txt"] = "from-target".encodeToByteArray()
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.uploadedFiles)
+        assertEquals(1, summary.downloadedFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("from-source".encodeToByteArray()))
+        assertTrue(source.files["b.txt"]!!.contentEquals("from-target".encodeToByteArray()))
+    }
+
+    @Test
+    fun firstRunIdenticalFilesConvergeWithoutTransfer() = runTest {
+        source.files["a.txt"] = "same".encodeToByteArray()
+        target.files["a.txt"] = "same".encodeToByteArray()
+        val summary = engine.run(pair, source, target)
+        assertEquals(0, summary.uploadedFiles)
+        assertEquals(0, summary.downloadedFiles)
+        assertEquals(0, summary.conflictFiles)
+        assertTrue(stateStore.allForPair("pair-1").containsKey("a.txt"))
+    }
+
+    @Test
+    fun unchangedFilesAreNotRetransferred() = runTest {
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        engine.run(pair, source, target)
+        val summary = engine.run(pair, source, target)
+        assertEquals(0, summary.uploadedFiles)
+        assertEquals(0, summary.downloadedFiles)
+        assertEquals(1, summary.unchangedFiles)
+    }
+
+    @Test
+    fun sourceChangePropagatesToTarget() = runTest {
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(pair, source, target)
+        source.files["a.txt"] = "v2".encodeToByteArray()
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.uploadedFiles)
+        assertEquals(0, summary.downloadedFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("v2".encodeToByteArray()))
+    }
+
+    @Test
+    fun targetChangePropagatesToSource() = runTest {
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(pair, source, target)
+        target.files["a.txt"] = "v2".encodeToByteArray()
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.downloadedFiles)
+        assertEquals(0, summary.uploadedFiles)
+        assertTrue(source.files["a.txt"]!!.contentEquals("v2".encodeToByteArray()))
+    }
+
+    @Test
+    fun sourceDeletePropagatesToTarget() = runTest {
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        engine.run(pair, source, target)
+        source.files.remove("a.txt")
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.deletedFiles)
+        assertFalse(target.files.containsKey("a.txt"))
+    }
+
+    @Test
+    fun targetDeletePropagatesToSource() = runTest {
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        engine.run(pair, source, target)
+        target.files.remove("a.txt")
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.deletedFiles)
+        assertFalse(source.files.containsKey("a.txt"))
+    }
+
+    @Test
+    fun bothSidesDeletedClearsBaseline() = runTest {
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        engine.run(pair, source, target)
+        source.files.remove("a.txt")
+        target.files.remove("a.txt")
+        val summary = engine.run(pair, source, target)
+        assertEquals(0, summary.deletedFiles)
+        assertFalse(stateStore.allForPair("pair-1").containsKey("a.txt"))
+    }
+
+    @Test
+    fun keepOnTargetBlocksDeletePropagationAndIsStable() = runTest {
+        val keeping = pair.copy(deletionPolicy = DeletionPolicy.KEEP_ON_TARGET)
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        engine.run(keeping, source, target)
+        source.files.remove("a.txt")
+        val summary = engine.run(keeping, source, target)
+        assertEquals(0, summary.deletedFiles)
+        assertTrue(target.files.containsKey("a.txt"))
+        val rerun = engine.run(keeping, source, target)
+        assertEquals(0, rerun.deletedFiles)
+        assertEquals(0, rerun.uploadedFiles)
+        assertEquals(0, rerun.downloadedFiles)
+        assertTrue(target.files.containsKey("a.txt"))
+    }
+
+    @Test
+    fun versionedDeleteMovesFileToVersions() = runTest {
+        val versioned = pair.copy(deletionPolicy = DeletionPolicy.VERSIONED)
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        engine.run(versioned, source, target)
+        source.files.remove("a.txt")
+        val summary = engine.run(versioned, source, target)
+        assertEquals(1, summary.deletedFiles)
+        assertFalse(target.files.containsKey("a.txt"))
+        val versions = target.files.filterKeys { it.startsWith(".wattsync-versions/") && it.endsWith("a.txt") }
+        assertEquals(1, versions.size)
+        assertTrue(versions.values.first().contentEquals("hello".encodeToByteArray()))
+    }
+
+    @Test
+    fun conflictSourceWins() = runTest {
+        source.files["a.txt"] = "source-version".encodeToByteArray()
+        target.files["a.txt"] = "target-version".encodeToByteArray()
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("source-version".encodeToByteArray()))
+        val conflicts = logStore.allEntries().filter { it.direction == TransferDirection.CONFLICT }
+        assertEquals(1, conflicts.size)
+        assertEquals(TransferResult.SUCCESS, conflicts.first().result)
+    }
+
+    @Test
+    fun conflictTargetWins() = runTest {
+        val targetWins = pair.copy(conflictPolicy = ConflictPolicy.TARGET_WINS)
+        source.files["a.txt"] = "source-version".encodeToByteArray()
+        target.files["a.txt"] = "target-version".encodeToByteArray()
+        val summary = engine.run(targetWins, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(source.files["a.txt"]!!.contentEquals("target-version".encodeToByteArray()))
+    }
+
+    @Test
+    fun conflictNewestWinsPicksNewerSource() = runTest {
+        val newest = pair.copy(conflictPolicy = ConflictPolicy.NEWEST_WINS)
+        source.files["a.txt"] = "source-version".encodeToByteArray()
+        target.files["a.txt"] = "target-version".encodeToByteArray()
+        source.mtimes["a.txt"] = 2000L
+        target.mtimes["a.txt"] = 1000L
+        val summary = engine.run(newest, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("source-version".encodeToByteArray()))
+    }
+
+    @Test
+    fun conflictNewestWinsPicksNewerTarget() = runTest {
+        val newest = pair.copy(conflictPolicy = ConflictPolicy.NEWEST_WINS)
+        source.files["a.txt"] = "source-version".encodeToByteArray()
+        target.files["a.txt"] = "target-version".encodeToByteArray()
+        source.mtimes["a.txt"] = 1000L
+        target.mtimes["a.txt"] = 2000L
+        val summary = engine.run(newest, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(source.files["a.txt"]!!.contentEquals("target-version".encodeToByteArray()))
+    }
+
+    @Test
+    fun conflictNewestWinsWithoutMtimesFallsBackToManual() = runTest {
+        val newest = pair.copy(conflictPolicy = ConflictPolicy.NEWEST_WINS)
+        source.files["a.txt"] = "source-version".encodeToByteArray()
+        target.files["a.txt"] = "target-version".encodeToByteArray()
+        val summary = engine.run(newest, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertEquals(0, summary.uploadedFiles)
+        assertEquals(0, summary.downloadedFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("target-version".encodeToByteArray()))
+        val conflicts = logStore.allEntries().filter { it.direction == TransferDirection.CONFLICT }
+        assertEquals(TransferResult.PARTIAL, conflicts.first().result)
+    }
+
+    @Test
+    fun conflictKeepBothPreservesTargetVersion() = runTest {
+        val keepBoth = pair.copy(conflictPolicy = ConflictPolicy.KEEP_BOTH)
+        source.files["a.txt"] = "source-version".encodeToByteArray()
+        target.files["a.txt"] = "target-version".encodeToByteArray()
+        val summary = engine.run(keepBoth, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("source-version".encodeToByteArray()))
+        val conflictCopies = target.files.filterKeys { it.contains(".conflict-") }
+        assertEquals(1, conflictCopies.size)
+        assertTrue(conflictCopies.values.first().contentEquals("target-version".encodeToByteArray()))
+        val rerun = engine.run(keepBoth, source, target)
+        assertEquals(0, rerun.uploadedFiles)
+        assertEquals(0, rerun.downloadedFiles)
+        assertEquals(0, rerun.conflictFiles)
+    }
+
+    @Test
+    fun conflictManualSkipsAndRedetectsOnRerun() = runTest {
+        val manual = pair.copy(conflictPolicy = ConflictPolicy.MANUAL)
+        source.files["a.txt"] = "source-version".encodeToByteArray()
+        target.files["a.txt"] = "target-version".encodeToByteArray()
+        val summary = engine.run(manual, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(source.files["a.txt"]!!.contentEquals("source-version".encodeToByteArray()))
+        assertTrue(target.files["a.txt"]!!.contentEquals("target-version".encodeToByteArray()))
+        val rerun = engine.run(manual, source, target)
+        assertEquals(1, rerun.conflictFiles)
+    }
+
+    @Test
+    fun deleteVsEditConflictSourceWinsDeletesTarget() = runTest {
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(pair, source, target)
+        source.files.remove("a.txt")
+        target.files["a.txt"] = "edited-on-target".encodeToByteArray()
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertFalse(target.files.containsKey("a.txt"))
+    }
+
+    @Test
+    fun deleteVsEditConflictBlockedByKeepOnTarget() = runTest {
+        val keeping = pair.copy(deletionPolicy = DeletionPolicy.KEEP_ON_TARGET)
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(keeping, source, target)
+        source.files.remove("a.txt")
+        target.files["a.txt"] = "edited-on-target".encodeToByteArray()
+        val summary = engine.run(keeping, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("edited-on-target".encodeToByteArray()))
+        val conflicts = logStore.allEntries().filter { it.direction == TransferDirection.CONFLICT }
+        assertEquals(TransferResult.PARTIAL, conflicts.last().result)
+    }
+
+    @Test
+    fun deleteVsEditConflictKeepBothResurrectsExistingFile() = runTest {
+        val keepBoth = pair.copy(conflictPolicy = ConflictPolicy.KEEP_BOTH)
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(keepBoth, source, target)
+        source.files.remove("a.txt")
+        target.files["a.txt"] = "edited-on-target".encodeToByteArray()
+        val summary = engine.run(keepBoth, source, target)
+        assertEquals(1, summary.conflictFiles)
+        assertTrue(source.files["a.txt"]!!.contentEquals("edited-on-target".encodeToByteArray()))
+    }
+
+    @Test
+    fun scanReadFailureIsLoggedAndSkipped() = runTest {
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        source.files["b.txt"] = "bye".encodeToByteArray()
+        source.failReadsFor = "a.txt"
+        val summary = engine.run(pair, source, target)
+        assertEquals(1, summary.failedFiles)
+        assertTrue(target.files.containsKey("b.txt"))
+        assertFalse(target.files.containsKey("a.txt"))
+    }
+
+    @Test
+    fun failedUploadDoesNotUpdateBaseline() = runTest {
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(pair, source, target)
+        source.files["a.txt"] = "v2".encodeToByteArray()
+        target.failWritesFor = ".wattsync-tmp-a.txt"
+        val failed = engine.run(pair, source, target)
+        assertEquals(1, failed.failedFiles)
+        target.failWritesFor = null
+        val retry = engine.run(pair, source, target)
+        assertEquals(1, retry.uploadedFiles)
+        assertTrue(target.files["a.txt"]!!.contentEquals("v2".encodeToByteArray()))
+    }
+
+    @Test
+    fun nonTwoWayModeIsRejected() = runTest {
+        val backup = pair.copy(mode = SyncMode.BACKUP)
+        assertFailsWith<IllegalArgumentException> {
+            engine.run(backup, source, target)
+        }
+    }
+
+    @Test
+    fun vaultConfiguredPairsAreAccepted() = runTest {
+        val encrypted = pair.copy(
+            source = pair.source.copy(encryption = SideEncryption.CRYPTOMATOR_VAULT, vaultId = "v1"),
+        )
+        source.files["a.txt"] = "hello".encodeToByteArray()
+        val summary = engine.run(encrypted, source, target)
+        assertEquals(1, summary.uploadedFiles)
+        assertTrue(target.files.containsKey("a.txt"))
+    }
+}

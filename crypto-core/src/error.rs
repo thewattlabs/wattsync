@@ -1,0 +1,31 @@
+use std::fmt;
+
+#[derive(Debug)]
+pub enum CryptoError {
+    InvalidKeyLength { expected: usize, actual: usize },
+    InvalidInput(String),
+    Kdf(String),
+    Encryption(String),
+    Decryption(String),
+    InvalidCiphertext(String),
+}
+
+impl fmt::Display for CryptoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CryptoError::InvalidKeyLength { expected, actual } => {
+                write!(
+                    f,
+                    "invalid key length: expected {expected} bytes, got {actual}"
+                )
+            }
+            CryptoError::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
+            CryptoError::Kdf(msg) => write!(f, "key derivation failed: {msg}"),
+            CryptoError::Encryption(msg) => write!(f, "encryption failed: {msg}"),
+            CryptoError::Decryption(msg) => write!(f, "decryption failed: {msg}"),
+            CryptoError::InvalidCiphertext(msg) => write!(f, "invalid ciphertext: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for CryptoError {}

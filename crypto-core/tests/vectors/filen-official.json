@@ -1,0 +1,39 @@
+{
+  "auth2": {
+    "derivedPassword": "03ef785e1dbc843ccc85d5062a2bef21b90f2ffe1ed0ba20359a4d518ce2644620e9f3b3d3eacdacc6a87215ec6f44c5c11ccb91766be847ed26ae7a1aed90ed",
+    "encryptionKey": "5913312ba005b2154584028ad4e51d33519307405faa2d2d0bae8a954385065c",
+    "salt": "test-salt"
+  },
+  "auth3": {
+    "derivedPassword": "3328fd4c8e42700d30c5fe82c2cc498dc1982089251f1aa6a815cec7f70e0b59",
+    "encryptionKey": "3d737ff81a31548baccfc3d51b863e5f5eb52b435baa0aba1ccf8b23778337cb",
+    "salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  },
+  "data": {
+    "blake3": "1309d44c9edaf51147844a5f38f884225acb365d7a5b4de34ef328671b5c6af5",
+    "plaintextBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+foAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w",
+    "sha512": "f758e49e6fca32320310aa1b0b2e3abfeab7fc8414ba069022e8b39b7e53628be4777edbab93a6780a8318eed48c4665ff55d68dff2e6c84b6270b4eff6df873",
+    "v2Base64": "YWJjZGVmZ2hpamtsac3LvM/ga9RrFfgaBpRWMEwgqQytlXlMBqckh85B0PVM6YLfCnHUhGJTuosivqnyrmSOh49rQMzmxnV2kJC2eoyyy46+tSAKTRBJI2UlqnKqpLkn/MpxXokIKol94iRq0e6R2Z3NLGnIpgL0Ft0OwHvLji1fJwcNh13tKMQxM3VRmbSOjXroM0brDYFyiFZnBGW1b15Vy4FcbkJKNnqE5VhenyWiGktwQuK/69gbOJoJ86O3JitjH4RaC2hX6hkwPde6t0HCqmqGNGc68uY4e07y7AkkC0SyulPDcgsXNIw7tZ6Z7a/UjYkzpZ5vKHRBtN6BiAxtxQo6c4zhZFdey49YrMT3hFiCKi6uihDY4oP1kw3y1/3QuHmyoGZFtsw/cLhhS7PI1DOLZWfqguhV4YyAcDcO2cLJvHxswA==",
+    "v2Key": "0123456789abcdef0123456789abcdef",
+    "v2Nonce": "abcdefghijkl",
+    "v3Base64": "AAECAwQFBgcICQoLRwPUGMHgxByFSJ2AveR2YpPHlSfkbklrIH7/ngF0Hq0hMYzfi+Q0v1yNVcakqgYX3mhSvm7jle0HrhAiJN7L0bB9hDmXlGAmVB3gJaPCQKdo25sxIjYFP6WkxJckrefSq5k7hcAkrn32dVTZJBhPEMoWENiXsFPtNYYttv6bEHE704JFMFJN1IBowiqxV8JNpmVxpqGEBd0UxnLsZk93cTM2PLZNWmrZD8p3UXMtKBQtf3iRPx7FC91menzNeAlM041IOckYEA7/nxktdowXSzGvKqXp1WwmqUhAHJ2VUSWjwjZMAsXlwrquUuNZ/JK+WGJLhmnFf1Lvkp1zip5BhRHX9ZiU0EMyetF9F6Y/KR7Pot3VmZGas2wxcnEr1plvJCX5YJPv5Tu/EhVqYU8RwKIEpoM+iJTVImcjsA==",
+    "v3Key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "v3NonceHex": "000102030405060708090a0b"
+  },
+  "metadata": {
+    "plaintext": "{\"name\":\"Äpfel.txt\",\"size\":42}",
+    "v2": "002abcdefghijkle6RMNCbwVY8eSaDY6HTwfUzxKeZIjAcq+YE7xSYhIS1qu5oLonXrbMBiYaxW03A=",
+    "v2Key": "5913312ba005b2154584028ad4e51d33519307405faa2d2d0bae8a954385065c",
+    "v2Nonce": "abcdefghijkl",
+    "v3": "003000102030405060708090a0b79zGkju+RYXJSXTJ0k0DLWApyWT28WHvXNi7wv5ZhSyq0QkuNH7C3YUFVGtnBhQ=",
+    "v3Key": "3d737ff81a31548baccfc3d51b863e5f5eb52b435baa0aba1ccf8b23778337cb",
+    "v3NonceHex": "000102030405060708090a0b"
+  },
+  "names": {
+    "input": "Äpfel.TXT",
+    "v2": "07682ee409fffd9df5f0a253404904dacba13c9c",
+    "v3": "f83fc6ebeedef122496a4a0da599f184ab02ba083c3912a8602c6acded16ef37",
+    "v3KeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  },
+  "password": "correct horse battery staple"
+}

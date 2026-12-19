@@ -1,0 +1,9 @@
+*.iml
+.gradle/
+.kotlin/
+local.properties
+build/
+target/
+crypto-core/jniLibs/
+.idea/
+.DS_Store

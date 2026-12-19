@@ -1,0 +1,156 @@
+package wattsync.core.webdav
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+
+class MockWebDavServer {
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val files = mutableMapOf<String, ByteArray>()
+    val dirs = mutableSetOf<String>()
+    var lastAuthorization: String? = null
+
+    val port: Int get() = server.address.port
+
+    init {
+        dirs.add("/dav")
+        server.createContext("/") { exchange -> handle(exchange) }
+        server.start()
+    }
+
+    fun close() {
+        server.stop(0)
+    }
+
+    private fun handle(exchange: HttpExchange) {
+        lastAuthorization = exchange.requestHeaders.getFirst("Authorization")
+        val path = exchange.requestURI.path
+        try {
+            when (exchange.requestMethod) {
+                "PROPFIND" -> handlePropfind(exchange, path)
+                "GET" -> handleGet(exchange, path)
+                "PUT" -> handlePut(exchange, path)
+                "DELETE" -> handleDelete(exchange, path)
+                "MKCOL" -> handleMkcol(exchange, path)
+                "MOVE" -> handleMove(exchange, path)
+                else -> respond(exchange, 405)
+            }
+        } catch (e: Exception) {
+            respond(exchange, 500)
+        } finally {
+            exchange.close()
+        }
+    }
+
+    private fun handlePropfind(exchange: HttpExchange, path: String) {
+        val depth = exchange.requestHeaders.getFirst("Depth") ?: "1"
+        exchange.requestBody.readBytes()
+        if (!files.containsKey(path) && !dirs.contains(path)) {
+            respond(exchange, 404)
+            return
+        }
+        val body = buildString {
+            append("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+            append("<D:multistatus xmlns:D=\"DAV:\">")
+            appendResponse(path, dirs.contains(path), files[path]?.size?.toLong())
+            if (depth != "0") {
+                for (dir in dirs) {
+                    if (dir != path && parentOf(dir) == path) {
+                        appendResponse(dir, true, null)
+                    }
+                }
+                for ((filePath, bytes) in files) {
+                    if (parentOf(filePath) == path) {
+                        appendResponse(filePath, false, bytes.size.toLong())
+                    }
+                }
+            }
+            append("</D:multistatus>")
+        }
+        val bytes = body.encodeToByteArray()
+        exchange.responseHeaders.add("Content-Type", "application/xml; charset=utf-8")
+        exchange.sendResponseHeaders(207, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    private fun StringBuilder.appendResponse(href: String, isDir: Boolean, size: Long?) {
+        val encodedHref = href.split('/').joinToString("/") { wattsync.core.paths.Paths.percentEncodeSegment(it) }
+        val displayName = href.substringAfterLast('/')
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        append("<D:response><D:href>").append(encodedHref).append("</D:href><D:propstat><D:prop>")
+        append("<D:displayname>").append(displayName).append("</D:displayname>")
+        if (size != null) {
+            append("<D:getcontentlength>").append(size).append("</D:getcontentlength>")
+            append("<D:getetag>\"etag-").append(href.hashCode()).append("\"</D:getetag>")
+        }
+        append("<D:getlastmodified>Mon, 01 Jan 2024 00:00:00 GMT</D:getlastmodified>")
+        if (isDir) {
+            append("<D:resourcetype><D:collection/></D:resourcetype>")
+        } else {
+            append("<D:resourcetype/>")
+        }
+        append("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
+    }
+
+    private fun handleGet(exchange: HttpExchange, path: String) {
+        val bytes = files[path]
+        if (bytes == null) {
+            respond(exchange, 404)
+            return
+        }
+        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    private fun handlePut(exchange: HttpExchange, path: String) {
+        files[path] = exchange.requestBody.readBytes()
+        dirs.add(parentOf(path))
+        respond(exchange, 201)
+    }
+
+    private fun handleDelete(exchange: HttpExchange, path: String) {
+        val existed = files.remove(path) != null || dirs.remove(path)
+        respond(exchange, if (existed) 204 else 404)
+    }
+
+    private fun handleMkcol(exchange: HttpExchange, path: String) {
+        if (dirs.contains(path) || files.containsKey(path)) {
+            respond(exchange, 405)
+            return
+        }
+        dirs.add(path)
+        respond(exchange, 201)
+    }
+
+    private fun handleMove(exchange: HttpExchange, path: String) {
+        val destination = exchange.requestHeaders.getFirst("Destination")
+        if (destination == null) {
+            respond(exchange, 400)
+            return
+        }
+        val destPath = if (destination.startsWith("http")) {
+            "/" + destination.substringAfter("://").substringAfter('/', "")
+        } else {
+            destination
+        }
+        val bytes = files.remove(path)
+        if (bytes == null) {
+            respond(exchange, 404)
+            return
+        }
+        files[destPath] = bytes
+        dirs.add(parentOf(destPath))
+        respond(exchange, 201)
+    }
+
+    private fun respond(exchange: HttpExchange, status: Int) {
+        exchange.sendResponseHeaders(status, -1)
+    }
+
+    private fun parentOf(path: String): String {
+        val parent = path.substringBeforeLast('/', "")
+        return parent.ifEmpty { "/" }
+    }
+}

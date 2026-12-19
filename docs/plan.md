@@ -75,5 +75,12 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
 
 ## Current status
 
-- `crypto-core`: scrypt/Argon2id KEK derivation, HKDF subkey derivation, AES-SIV name encryption (deterministic), XChaCha20-Poly1305 content encryption, AES-KW key wrapping — all with unit tests, plus end-to-end pipeline tests. JNI and Wasm binding skeletons compile behind feature flags. **Not yet Cryptomator-interoperable**: file header layout, `vault.cryptomator`/`masterkey.cryptomator` formats and cryptofs cross-validation are phase 3 work.
-- `core` / `androidApp`: Gradle scaffold with the sync pair model (per-pair settings as decided), backend SPI and transfer log entry types. **Not yet built**: no JDK/Android SDK was available in the authoring sandbox. Next step on a dev machine: generate the Gradle wrapper (`gradle wrapper`) and run `./gradlew build`.
+- **Phase 0 (scaffold)**: done. `crypto-core` Rust primitives with tests, JNI/Wasm binding skeletons, KMP module structure, Gradle wrapper, CI.
+- **Phase 1 (Android MVP)**: done.
+  - `BackupEngine` (commonMain): one-way backup, hash-based incremental reruns via the transfer log, atomic temp-file + move writes, deletion policies keep-on-target / propagate / versioned (with `.wattsync-versions/`), per-file failure logging, first-run delete protection
+  - Backends: `NioLocalBackend` (JVM), `SafLocalBackend` (Android, Storage Access Framework), `WebDavBackend` (commonMain, Ktor; PROPFIND/MKCOL/PUT/GET/DELETE/MOVE, basic auth, percent-encoded paths), XML parsing via expect/actual `DavParser` (StAX on JVM, XmlPullParser on Android)
+  - Transfer log: `TransferLogStore` interface, `InMemoryTransferLogStore`, `FileTransferLogStore` (JSON lines, platform file), SHA-256 via `Hasher` (`MessageDigestHasher` on JVM/Android)
+  - Android app: pair creation with SAF folder picker, per-pair deletion policy, manual run with in-memory-only WebDAV password, transfer log viewer
+  - **Verification**: 46 JVM tests pass (`:core:jvmTest`), including an end-to-end local→WebDAV backup against a mock WebDAV server (first run uploads, rerun skips, changed/new files re-upload); `:androidApp:assembleDebug` builds the APK. Android code is compile-verified but not runtime-tested on a device/emulator.
+- **Known phase-1 limitations** (by design, addressed in later phases): one file is held in memory per transfer (streaming comes later); WebDAV modification times are not parsed; target-side drift is detected by size only; SKIP entries are logged on every run (log rotation later); WebDAV passwords are held in memory only (secret store is phase 2); the UI wires local→WebDAV pairs only; SAF renames overwrite via delete+rename (not atomic); two-way sync, scheduling, filen.io/SFTP and vault encryption remain open.
+- **Next**: phase 2 (two-way sync, conflict policies, scheduling, secret store)

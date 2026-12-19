@@ -12,17 +12,18 @@ data class FileMetadata(
     val sizeBytes: Long,
     val modifiedAtEpochMillis: Long?,
     val etag: String?,
-    val sha256: String?,
 )
+
+open class BackendException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 interface Backend {
     suspend fun list(path: String): List<FileEntry>
 
     suspend fun metadata(path: String): FileMetadata
 
-    suspend fun read(path: String, offset: Long, length: Int): ByteArray
+    suspend fun read(path: String): ByteArray
 
-    suspend fun write(path: String, content: ByteArray, overwrite: Boolean)
+    suspend fun write(path: String, content: ByteArray)
 
     suspend fun delete(path: String, recursive: Boolean)
 

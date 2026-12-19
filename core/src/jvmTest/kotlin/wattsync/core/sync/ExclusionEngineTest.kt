@@ -102,4 +102,32 @@ class ExclusionEngineTest {
         assertTrue(target.files.containsKey("a.txt"))
         assertTrue(target.files.containsKey("b.tmp"))
     }
+
+    @Test
+    fun aFolderNameExcludesItsContentsOnBothSides() = runTest {
+        val pair = basePair.copy(deletionPolicy = DeletionPolicy.PROPAGATE, exclusions = listOf("cache"))
+        source.files["keep.txt"] = "keep".encodeToByteArray()
+        source.files["cache/blob.bin"] = "blob".encodeToByteArray()
+        source.files["app/cache/nested.bin"] = "nested".encodeToByteArray()
+
+        val summary = engine.run(pair, source, target)
+
+        assertEquals(1, summary.uploadedFiles)
+        assertTrue(target.files.containsKey("keep.txt"))
+        assertFalse(target.files.containsKey("cache/blob.bin"))
+        assertFalse(target.files.containsKey("app/cache/nested.bin"))
+    }
+
+    @Test
+    fun anExcludedFolderOnTheTargetIsNotDeleted() = runTest {
+        val pair = basePair.copy(deletionPolicy = DeletionPolicy.PROPAGATE, exclusions = listOf("cache"))
+        source.files["keep.txt"] = "keep".encodeToByteArray()
+        engine.run(pair, source, target)
+        target.files["cache/remote.bin"] = "remote".encodeToByteArray()
+
+        val summary = engine.run(pair, source, target)
+
+        assertTrue(target.files.containsKey("cache/remote.bin"))
+        assertEquals(0, summary.deletedFiles)
+    }
 }

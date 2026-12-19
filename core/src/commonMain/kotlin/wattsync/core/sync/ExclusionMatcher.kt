@@ -2,6 +2,20 @@ package wattsync.core.sync
 
 import wattsync.core.paths.Paths
 
+/**
+ * Glob patterns for the per-pair exclusion list.
+ *
+ * The rules follow `.gitignore` so that a pattern means what a user expects:
+ *
+ * - a pattern without a slash matches a file or folder name at any depth, and a folder match also
+ *   covers everything inside it (`cache` excludes `cache/`, `app/cache/` and `app/cache/x.bin`)
+ * - a pattern with a slash is anchored to the pair root (`build/out` excludes `build/out`, not
+ *   `src/build/out`)
+ * - a leading slash anchors a single-segment pattern to the pair root (`/cache`)
+ * - a trailing slash marks a folder pattern; `**` matches zero or more segments
+ * - matching is case-sensitive, because the backends are (an SFTP server on Linux, a WebDAV server
+ *   and a case-sensitive provider all distinguish `Cache` from `cache`)
+ */
 object ExclusionMatcher {
 
     fun isExcluded(path: String, patterns: List<String>): Boolean {
@@ -11,68 +25,57 @@ object ExclusionMatcher {
         } catch (e: IllegalArgumentException) {
             return false
         }
-        return patterns.any { pattern -> matches(normalized, pattern.trim()) }
-    }
-
-    private fun matches(path: String, pattern: String): Boolean {
-        val trimmed = pattern.trim()
-        if (trimmed.isEmpty()) return false
-
-        val isDirPattern = trimmed.endsWith('/')
-        val normalized = trimmed.trimEnd('/')
         if (normalized.isEmpty()) return false
-
-        if (isDirPattern) {
-            return path == normalized || path.startsWith("$normalized/")
-        }
-
-        if (normalized.startsWith("**/")) {
-            val rest = normalized.removePrefix("**/")
-            if (rest.endsWith("/**")) {
-                val middle = rest.removeSuffix("/**")
-                if (!middle.contains('/')) {
-                    return path.split('/').any { it == middle } || matchGlob(path, normalized)
-                }
-            }
-            return path == rest || path.endsWith("/$rest") || matchGlob(path, normalized)
-        }
-
-        if (normalized.endsWith("/**")) {
-            val prefix = normalized.removeSuffix("/**")
-            return path == prefix || path.startsWith("$prefix/")
-        }
-
-        if (!normalized.contains('/')) {
-            val filename = path.substringAfterLast('/')
-            return matchSegment(filename, normalized)
-        }
-
-        return matchGlob(path, normalized)
+        val segments = normalized.split('/')
+        return patterns.any { pattern -> matches(segments, pattern.trim()) }
     }
 
-    private fun matchGlob(path: String, pattern: String): Boolean {
-        val pathSegments = path.split('/')
-        val patternSegments = pattern.split('/')
-        return matchSegments(pathSegments, patternSegments, 0, 0)
+    private fun matches(path: List<String>, pattern: String): Boolean {
+        if (pattern.isEmpty()) return false
+        val rooted = pattern.startsWith("/")
+        val patternSegments = pattern.trim('/').split('/').filter { it.isNotEmpty() }
+        if (patternSegments.isEmpty()) return false
+
+        if (patternSegments.size == 1) {
+            if (rooted) return matchSegment(path[0], patternSegments[0])
+            return path.any { matchSegment(it, patternSegments[0]) }
+        }
+
+        return matchSegments(path, 0, patternSegments, 0, HashSet())
     }
 
     private fun matchSegments(
         path: List<String>,
-        pattern: List<String>,
         pathIndex: Int,
+        pattern: List<String>,
         patternIndex: Int,
+        failed: MutableSet<Long>,
     ): Boolean {
         if (patternIndex == pattern.size) return pathIndex == path.size
+        val key = pathIndex.toLong() * (pattern.size + 1) + patternIndex
+        if (key in failed) return false
+
         val pat = pattern[patternIndex]
         if (pat == "**") {
             for (skip in pathIndex..path.size) {
-                if (matchSegments(path, pattern, skip, patternIndex + 1)) return true
+                if (matchSegments(path, skip, pattern, patternIndex + 1, failed)) return true
             }
+            failed.add(key)
             return false
         }
-        if (pathIndex == path.size) return false
-        if (!matchSegment(path[pathIndex], pat)) return false
-        return matchSegments(path, pattern, pathIndex + 1, patternIndex + 1)
+        if (pathIndex == path.size) {
+            failed.add(key)
+            return false
+        }
+        if (!matchSegment(path[pathIndex], pat)) {
+            failed.add(key)
+            return false
+        }
+        if (!matchSegments(path, pathIndex + 1, pattern, patternIndex + 1, failed)) {
+            failed.add(key)
+            return false
+        }
+        return true
     }
 
     private fun matchSegment(value: String, pattern: String): Boolean {

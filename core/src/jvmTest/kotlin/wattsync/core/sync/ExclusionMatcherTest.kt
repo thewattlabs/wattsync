@@ -77,4 +77,53 @@ class ExclusionMatcherTest {
     fun trailingSlashIsStripped() {
         assertTrue(ExclusionMatcher.isExcluded("build/output.txt", listOf("build/")))
     }
+
+    @Test
+    fun aFolderNameAtAnyDepthExcludesItsContents() {
+        assertTrue(ExclusionMatcher.isExcluded("cache/data.bin", listOf("cache")))
+        assertTrue(ExclusionMatcher.isExcluded("app/cache/data.bin", listOf("cache")))
+        assertTrue(ExclusionMatcher.isExcluded("app/cache/deep/data.bin", listOf("cache")))
+        assertFalse(ExclusionMatcher.isExcluded("app/cachex/data.bin", listOf("cache")))
+        assertFalse(ExclusionMatcher.isExcluded("data.bin", listOf("cache")))
+    }
+
+    @Test
+    fun aTrailingSlashFolderPatternMatchesAtAnyDepth() {
+        assertTrue(ExclusionMatcher.isExcluded("build/output.txt", listOf("build/")))
+        assertTrue(ExclusionMatcher.isExcluded("sub/build/output.txt", listOf("build/")))
+    }
+
+    @Test
+    fun aLeadingSlashAnchorsThePatternToTheRoot() {
+        assertTrue(ExclusionMatcher.isExcluded("build/output.txt", listOf("/build/**")))
+        assertTrue(ExclusionMatcher.isExcluded("cache", listOf("/cache")))
+        assertFalse(ExclusionMatcher.isExcluded("sub/build/output.txt", listOf("/build/**")))
+        assertFalse(ExclusionMatcher.isExcluded("sub/cache", listOf("/cache")))
+    }
+
+    @Test
+    fun aPatternWithASlashIsAnchoredToTheRoot() {
+        assertTrue(ExclusionMatcher.isExcluded("build/out.txt", listOf("build/out.txt")))
+        assertFalse(ExclusionMatcher.isExcluded("sub/build/out.txt", listOf("build/out.txt")))
+    }
+
+    @Test
+    fun matchingIsCaseSensitive() {
+        assertFalse(ExclusionMatcher.isExcluded("file.tmp", listOf("*.TMP")))
+        assertFalse(ExclusionMatcher.isExcluded("Cache/data.bin", listOf("cache")))
+    }
+
+    @Test
+    fun globMatchingStaysFastOnHostilePatterns() {
+        val path = (1..40).joinToString("/") { "segment$it" }
+        val pattern = (1..30).joinToString("/") { "**" } + "/missing"
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
+        assertFalse(ExclusionMatcher.isExcluded(path, listOf(pattern)))
+        assertTrue(started.elapsedNow() < kotlin.time.Duration.parse("2s"))
+    }
+
+    @Test
+    fun aPathThatCannotBeNormalisedIsNotExcluded() {
+        assertFalse(ExclusionMatcher.isExcluded("../outside", listOf("**")))
+    }
 }

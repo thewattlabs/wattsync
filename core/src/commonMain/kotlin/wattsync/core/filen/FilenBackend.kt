@@ -10,7 +10,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import kotlin.math.abs
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -27,6 +27,7 @@ import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.NotFoundException
 
 private class FilenApi(
     private val client: HttpClient,
@@ -251,11 +252,11 @@ class FilenBackend private constructor(
         val encryptedMetadata = encryptCurrent(metadata.toString())
         val request = buildJsonObject {
             put("uuid", uuid)
-            put("name", crypto.encryptMetadata(name, fileKey, 2))
+            put("name", crypto.encryptMetadata(name, fileKey, session.metadataVersion))
             put("nameHashed", hashName(name))
-            put("size", crypto.encryptMetadata(content.size.toString(), fileKey, 2))
+            put("size", crypto.encryptMetadata(content.size.toString(), fileKey, session.metadataVersion))
             put("parent", parent.uuid)
-            put("mime", crypto.encryptMetadata(mime, fileKey, 2))
+            put("mime", crypto.encryptMetadata(mime, fileKey, session.metadataVersion))
             put("metadata", encryptedMetadata)
             put("version", session.fileVersion)
         }
@@ -282,11 +283,15 @@ class FilenBackend private constructor(
         if (item.isDirectory && !recursive && readDirectory(item.uuid).isNotEmpty()) {
             throw BackendException("directory is not empty: $path")
         }
-        val endpoint = if (item.isDirectory) {
-            "/dir/delete/permanent"
-        } else {
-            "/file/delete/permanent"
-        }
+        trash(item)
+    }
+
+    /**
+     * Deletions are recoverable: items go to the filen trash, never permanent delete, so a bug
+     * in the sync engines cannot destroy data on the remote side.
+     */
+    private suspend fun trash(item: FilenItem) {
+        val endpoint = if (item.isDirectory) "/dir/trash" else "/file/trash"
         session.api.request(endpoint, buildJsonObject { put("uuid", item.uuid) })
     }
 
@@ -301,14 +306,8 @@ class FilenBackend private constructor(
         val targetParent = ensureDirectory(Paths.parent(target))
         val targetName = validatedName(Paths.name(target))
         val existing = findInDirectory(targetParent.uuid, targetName)
-        if (existing != null && existing.uuid != item.uuid) {
-            val endpoint = if (existing.isDirectory) {
-                "/dir/delete/permanent"
-            } else {
-                "/file/delete/permanent"
-            }
-            session.api.request(endpoint, buildJsonObject { put("uuid", existing.uuid) })
-        }
+        val parkedItem = existing?.takeIf { it.uuid != item.uuid }
+        parkedItem?.let { rename(it, "$targetName$PARKED_SUFFIX") }
         if (item.parent != targetParent.uuid) {
             val endpoint = if (item.isDirectory) "/dir/move" else "/file/move"
             session.api.request(
@@ -322,6 +321,13 @@ class FilenBackend private constructor(
         }
         if (item.name != targetName) {
             rename(item, targetName)
+        }
+        if (parkedItem != null) {
+            try {
+                trash(parkedItem)
+            } catch (e: Exception) {
+                // The replacement is already in place; a parked item can be trashed later.
+            }
         }
     }
 
@@ -349,7 +355,7 @@ class FilenBackend private constructor(
                 "/file/metadata",
                 buildJsonObject {
                     put("uuid", item.uuid)
-                    put("name", crypto.encryptMetadata(newName, item.fileKey, 2))
+                    put("name", crypto.encryptMetadata(newName, item.fileKey, session.metadataVersion))
                     put("nameHashed", nameHashed)
                     put("metadata", encryptCurrent(updatedMetadata.toString()))
                 },
@@ -402,7 +408,7 @@ class FilenBackend private constructor(
     }
 
     private suspend fun requireItem(path: String): FilenItem =
-        findItem(path) ?: throw BackendException("not found: $path")
+        findItem(path) ?: throw NotFoundException("not found: $path")
 
     private suspend fun findItem(path: String): FilenItem? {
         val normalized = Paths.normalize(path)
@@ -567,6 +573,7 @@ class FilenBackend private constructor(
 
     companion object {
         private const val CHUNK_SIZE = 1024 * 1024
+        private const val PARKED_SUFFIX = ".wattsync-parked"
 
         suspend fun connect(
             client: HttpClient,

@@ -5,7 +5,9 @@ import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.exists
+import wattsync.core.spi.metadataOrNull
 
 class VaultBackend(private val inner: Backend, private val vault: Vault) : Backend {
 
@@ -13,7 +15,8 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
-        val resolved = resolveDir(normalized, create = false) ?: return emptyList()
+        val resolved = resolveDir(normalized, create = false)
+            ?: throw BackendException("vault directory is missing or unreadable: ${path.ifEmpty { "/" }}")
         val out = mutableListOf<FileEntry>()
         listInto(normalized, resolved, out)
         return out
@@ -81,20 +84,24 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) return FileMetadata(0, null, null, isDirectory = true)
         val resolved = resolveDir(Paths.parent(normalized), create = false)
-            ?: throw BackendException("not found: $path")
+            ?: throw NotFoundException("not found: $path")
         val node = nodePath(resolved, Paths.name(normalized))
         if (inner.exists(Paths.join(node, Vault.DIR_FILE_NAME))) {
             val meta = inner.metadata(node)
             return FileMetadata(0, meta.modifiedAtEpochMillis, null, isDirectory = true)
         }
-        val meta = inner.metadata(fileContentPath(resolved, Paths.name(normalized)))
+        val meta = try {
+            inner.metadata(fileContentPath(resolved, Paths.name(normalized)))
+        } catch (e: NotFoundException) {
+            throw NotFoundException("not found: $path", e)
+        }
         return FileMetadata(vault.plaintextSize(meta.sizeBytes), meta.modifiedAtEpochMillis, null, isDirectory = false)
     }
 
     override suspend fun read(path: String): ByteArray {
         val normalized = Paths.normalize(path)
         val resolved = resolveDir(Paths.parent(normalized), create = false)
-            ?: throw BackendException("not found: $path")
+            ?: throw NotFoundException("not found: $path")
         val encrypted = inner.read(fileContentPath(resolved, Paths.name(normalized)))
         return vault.decryptContent(encrypted)
     }
@@ -122,12 +129,27 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
         val resolved = resolveDir(Paths.parent(normalized), create = false) ?: return
         val node = nodePath(resolved, Paths.name(normalized))
         if (!inner.exists(node)) return
-        if (inner.exists(Paths.join(node, Vault.DIR_FILE_NAME))) {
-            val dirId = inner.read(Paths.join(node, Vault.DIR_FILE_NAME)).decodeToString()
-            inner.delete(node, recursive = true)
-            inner.delete(vault.dirPath(dirId), recursive = true)
-        } else {
-            inner.delete(node, recursive = true)
+        val dirIds = mutableListOf<String>()
+        collectDirIds(node, dirIds)
+        inner.delete(node, recursive = true)
+        for (dirId in dirIds.distinct()) {
+            try {
+                inner.delete(vault.dirPath(dirId), recursive = true)
+            } catch (e: NotFoundException) {
+            }
+        }
+    }
+
+    private suspend fun collectDirIds(node: String, out: MutableList<String>) {
+        val meta = inner.metadataOrNull(node) ?: return
+        if (!meta.isDirectory) return
+        val dirFile = Paths.join(node, Vault.DIR_FILE_NAME)
+        val dirMeta = inner.metadataOrNull(dirFile)
+        if (dirMeta != null && !dirMeta.isDirectory) {
+            out.add(inner.read(dirFile).decodeToString())
+        }
+        for (child in inner.list(node)) {
+            if (child.isDirectory) collectDirIds(child.path, out)
         }
     }
 

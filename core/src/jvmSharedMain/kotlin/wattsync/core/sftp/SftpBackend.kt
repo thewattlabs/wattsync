@@ -18,6 +18,7 @@ import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.NotFoundException
 
 class SftpConfig(
     val host: String,
@@ -59,6 +60,11 @@ class SftpConfig(
 }
 
 class SftpBackend(private val config: SftpConfig) : Backend {
+
+    private companion object {
+        const val PARKED_SUFFIX = ".wattsync-parked"
+    }
+
     private val mutex = Mutex()
     private var session: Session? = null
     private var channel: ChannelSftp? = null
@@ -69,7 +75,11 @@ class SftpBackend(private val config: SftpConfig) : Backend {
         val normalized = Paths.normalize(path)
         return withChannel { sftp ->
             val remote = resolve(normalized)
-            val attrs = sftp.lstat(remote)
+            val attrs = try {
+                sftp.lstat(remote)
+            } catch (e: SftpException) {
+                if (e.isMissing()) throw NotFoundException("not found: $path", e) else throw e
+            }
             if (attrs.isLink || !attrs.isDir) throw BackendException("not a directory: $path")
             val out = mutableListOf<FileEntry>()
             collect(sftp, remote, out)
@@ -99,7 +109,11 @@ class SftpBackend(private val config: SftpConfig) : Backend {
     override suspend fun metadata(path: String): FileMetadata {
         val normalized = Paths.normalize(path)
         return withChannel { sftp ->
-            val attrs = sftp.lstat(resolve(normalized))
+            val attrs = try {
+                sftp.lstat(resolve(normalized))
+            } catch (e: SftpException) {
+                if (e.isMissing()) throw NotFoundException("not found: $path", e) else throw e
+            }
             if (attrs.isLink) throw BackendException("symlinks are not supported: $path")
             FileMetadata(
                 if (attrs.isDir) 0 else attrs.size,
@@ -114,7 +128,11 @@ class SftpBackend(private val config: SftpConfig) : Backend {
         val normalized = Paths.normalize(path)
         return withChannel { sftp ->
             val remote = resolve(normalized)
-            val attrs = sftp.lstat(remote)
+            val attrs = try {
+                sftp.lstat(remote)
+            } catch (e: SftpException) {
+                if (e.isMissing()) throw NotFoundException("not found: $path", e) else throw e
+            }
             if (attrs.isLink || attrs.isDir) throw BackendException("not a file: $path")
             sftp.get(remote).use { it.readBytes() }
         }
@@ -172,19 +190,45 @@ class SftpBackend(private val config: SftpConfig) : Backend {
         withChannel { sftp ->
             val src = resolve(source)
             val dst = resolve(target)
-            sftp.lstat(src)
-            mkdirs(sftp, remoteParent(dst))
             try {
-                val existing = sftp.lstat(dst)
-                if (existing.isDir && !existing.isLink) {
-                    deleteRemote(sftp, dst, recursive = true)
-                } else {
-                    sftp.rm(dst)
-                }
+                sftp.lstat(src)
+            } catch (e: SftpException) {
+                if (e.isMissing()) throw NotFoundException("move source not found: $sourcePath", e) else throw e
+            }
+            mkdirs(sftp, remoteParent(dst))
+            val hadTarget = try {
+                sftp.lstat(dst)
+                true
             } catch (e: SftpException) {
                 if (!e.isMissing()) throw e
+                false
             }
-            sftp.rename(src, dst)
+            if (!hadTarget) {
+                sftp.rename(src, dst)
+            } else {
+                val parked = "$dst$PARKED_SUFFIX"
+                try {
+                    sftp.rm(parked)
+                } catch (e: SftpException) {
+                    if (!e.isMissing()) throw e
+                }
+                sftp.rename(dst, parked)
+                try {
+                    sftp.rename(src, dst)
+                } catch (e: Exception) {
+                    try {
+                        sftp.rename(parked, dst)
+                    } catch (restoreFailure: Exception) {
+                        e.addSuppressed(restoreFailure)
+                    }
+                    throw e
+                }
+                try {
+                    deleteRemote(sftp, parked, recursive = true)
+                } catch (e: Exception) {
+                    // The new file is already in place; a leftover parked entry is harmless.
+                }
+            }
         }
     }
 

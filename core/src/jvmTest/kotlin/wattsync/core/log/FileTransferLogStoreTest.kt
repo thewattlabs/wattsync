@@ -1,7 +1,7 @@
 package wattsync.core.log
 
 import kotlinx.coroutines.test.runTest
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest

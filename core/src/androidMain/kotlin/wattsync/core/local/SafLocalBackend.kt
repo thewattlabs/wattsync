@@ -7,6 +7,8 @@ import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.PARKED_SUFFIX
 
 class SafLocalBackend(private val context: Context, private val root: DocumentFile) : Backend {
 
@@ -16,7 +18,8 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
-        val dir = navigate(normalized) ?: return emptyList()
+        val dir = navigate(normalized) ?: throw NotFoundException("not found: $path")
+        if (!dir.isDirectory) throw BackendException("not a directory: $path")
         val out = mutableListOf<FileEntry>()
         walk(dir, normalized, out)
         return out
@@ -26,10 +29,13 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
         val children = try {
             dir.listFiles()
         } catch (e: Exception) {
-            emptyArray()
+            throw BackendException(
+                "cannot list ${dir.name ?: dir.uri}: ${e.message ?: e.javaClass.simpleName}",
+                e,
+            )
         }
         for (child in children) {
-            val name = child.name ?: continue
+            val name = child.name ?: throw BackendException("unreadable entry in ${dir.uri}")
             val rel = if (prefix.isEmpty()) name else "$prefix/$name"
             out.add(
                 FileEntry(
@@ -47,12 +53,12 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
     }
 
     override suspend fun metadata(path: String): FileMetadata {
-        val file = navigate(Paths.normalize(path)) ?: throw BackendException("not found: $path")
+        val file = navigate(Paths.normalize(path)) ?: throw NotFoundException("not found: $path")
         return FileMetadata(if (file.isFile) file.length() else 0, file.lastModified(), null, !file.isFile)
     }
 
     override suspend fun read(path: String): ByteArray {
-        val file = navigate(Paths.normalize(path)) ?: throw BackendException("not found: $path")
+        val file = navigate(Paths.normalize(path)) ?: throw NotFoundException("not found: $path")
         if (!file.isFile) throw BackendException("not a file: $path")
         return context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
             ?: throw BackendException("cannot open: $path")
@@ -66,29 +72,42 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
         val file = parent.findFile(name)
             ?: parent.createFile("application/octet-stream", name)
             ?: throw BackendException("cannot create: $path")
-        context.contentResolver.openOutputStream(file.uri, "rwt")?.use { it.write(content) }
+        val stream = context.contentResolver.openOutputStream(file.uri, "wt")
             ?: throw BackendException("cannot write: $path")
+        stream.use { it.write(content) }
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
         val file = navigate(Paths.normalize(path)) ?: return
+        if (!recursive && file.isDirectory && file.listFiles().isNotEmpty()) {
+            throw BackendException("directory is not empty: $path")
+        }
         if (!file.delete()) throw BackendException("delete failed: $path")
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
-        val src = navigate(Paths.normalize(sourcePath))
-            ?: throw BackendException("not found: $sourcePath")
+        val source = navigate(Paths.normalize(sourcePath))
+            ?: throw NotFoundException("not found: $sourcePath")
         val normalizedTarget = Paths.normalize(targetPath)
+        if (normalizedTarget.isEmpty()) throw BackendException("cannot move onto the backend root")
         val parent = ensureDirectory(Paths.parent(normalizedTarget))
             ?: throw BackendException("cannot create parent for: $targetPath")
         val name = Paths.name(normalizedTarget)
         val existing = parent.findFile(name)
-        if (existing != null && existing.uri != src.uri && !existing.delete()) {
-            throw BackendException("cannot overwrite: $targetPath")
+        if (existing == null || existing.uri == source.uri) {
+            if (!source.renameTo(name)) throw BackendException("rename failed: $sourcePath -> $targetPath")
+            return
         }
-        if (!src.renameTo(name)) {
+        val parkedName = "$name$PARKED_SUFFIX"
+        parent.findFile(parkedName)?.delete()
+        if (!existing.renameTo(parkedName)) {
+            throw BackendException("cannot stage existing file: $targetPath")
+        }
+        if (!source.renameTo(name)) {
+            existing.renameTo(parkedName)
             throw BackendException("rename failed: $sourcePath -> $targetPath")
         }
+        parent.findFile(parkedName)?.delete()
     }
 
     override suspend fun createDirectory(path: String) {

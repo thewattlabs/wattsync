@@ -1,14 +1,21 @@
 package wattsync.core.webdav
 
+import java.io.StringReader
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
-import java.io.StringReader
 
 actual object DavParser {
-    actual fun parseMultistatus(xml: String): List<DavEntry> {
+
+    private fun hardenedFactory(): XmlPullParserFactory {
         val factory = XmlPullParserFactory.newInstance()
         factory.isNamespaceAware = true
-        val parser = factory.newPullParser()
+        runCatching { factory.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+        return factory
+    }
+
+    actual fun parseMultistatus(xml: String): List<DavEntry> {
+        val parser = hardenedFactory().newPullParser()
+        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
         parser.setInput(StringReader(xml))
         val results = mutableListOf<DavEntry>()
         var inResponse = false
@@ -53,9 +60,11 @@ actual object DavParser {
                             currentText = null
                         }
                         "response" -> {
-                            val h = href
-                            if (inResponse && h != null) {
-                                results.add(DavEntry(h, isCollection, etag, contentLength, lastModified))
+                            val collectedHref = href
+                            if (inResponse && collectedHref != null) {
+                                results.add(
+                                    DavEntry(collectedHref, isCollection, etag, contentLength, lastModified),
+                                )
                             }
                             inResponse = false
                         }

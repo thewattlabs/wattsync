@@ -5,8 +5,10 @@ import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.NotFoundException
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 
 class NioLocalBackend(private val root: File) : Backend {
@@ -20,15 +22,19 @@ class NioLocalBackend(private val root: File) : Backend {
 
     override suspend fun list(path: String): List<FileEntry> {
         val dir = resolve(path)
-        if (!dir.isDirectory) return emptyList()
+        if (!dir.exists()) return emptyList()
+        if (!dir.isDirectory) throw BackendException("not a directory: $path")
         val out = mutableListOf<FileEntry>()
-        walk(dir, out)
+        val visited = mutableSetOf<String>()
+        walk(dir, out, visited)
         return out
     }
 
-    private fun walk(dir: File, out: MutableList<FileEntry>) {
-        val children = dir.listFiles() ?: return
+    private fun walk(dir: File, out: MutableList<FileEntry>, visited: MutableSet<String>) {
+        if (!visited.add(dir.canonicalPath)) return
+        val children = dir.listFiles() ?: throw BackendException("cannot list directory: $dir")
         for (child in children) {
+            if (Files.isSymbolicLink(child.toPath())) continue
             val rel = child.relativeTo(root).path.replace(File.separatorChar, '/')
             out.add(
                 FileEntry(
@@ -40,19 +46,20 @@ class NioLocalBackend(private val root: File) : Backend {
                 ),
             )
             if (child.isDirectory) {
-                walk(child, out)
+                walk(child, out, visited)
             }
         }
     }
 
     override suspend fun metadata(path: String): FileMetadata {
         val file = resolve(path)
-        if (!file.exists()) throw BackendException("not found: $path")
+        if (!file.exists()) throw NotFoundException("not found: $path")
         return FileMetadata(if (file.isFile) file.length() else 0, file.lastModified(), null, file.isDirectory)
     }
 
     override suspend fun read(path: String): ByteArray {
         val file = resolve(path)
+        if (!file.exists()) throw NotFoundException("not found: $path")
         if (!file.isFile) throw BackendException("not a file: $path")
         return file.readBytes()
     }
@@ -73,7 +80,7 @@ class NioLocalBackend(private val root: File) : Backend {
     override suspend fun move(sourcePath: String, targetPath: String) {
         val src = resolve(sourcePath)
         val dst = resolve(targetPath)
-        if (!src.exists()) throw BackendException("move source not found: $sourcePath")
+        if (!src.exists()) throw NotFoundException("move source not found: $sourcePath")
         dst.parentFile?.mkdirs()
         Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
@@ -92,6 +99,9 @@ class NioLocalBackend(private val root: File) : Backend {
             !canonical.path.startsWith(canonicalRoot.path + File.separator)
         ) {
             throw BackendException("path escapes root: $path")
+        }
+        if (Files.isSymbolicLink(file.toPath()) && !Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw NotFoundException("not found: $path")
         }
         return file
     }

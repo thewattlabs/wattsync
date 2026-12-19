@@ -24,7 +24,11 @@ class WebDavBackendTest {
     fun setup() {
         server = MockWebDavServer()
         client = HttpClient(CIO)
-        backend = WebDavBackend(client, "http://127.0.0.1:${server.port}/dav")
+        backend = WebDavBackend(
+            client,
+            "http://127.0.0.1:${server.port}/dav",
+            allowInsecureConnection = true,
+        )
     }
 
     @AfterTest
@@ -89,6 +93,7 @@ class WebDavBackendTest {
         val authed = WebDavBackend(
             client,
             "http://127.0.0.1:${server.port}/dav",
+            allowInsecureConnection = true,
             username = "user",
             password = "pass",
         )

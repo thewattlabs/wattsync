@@ -1,6 +1,8 @@
 package wattsync.core.sync
 
 import wattsync.core.paths.Paths
+import wattsync.core.spi.PARKED_SUFFIX
+import wattsync.core.spi.STAGING_SUFFIX
 
 object SyncPaths {
     const val TEMP_PREFIX = ".wattsync-tmp-"
@@ -17,7 +19,9 @@ object SyncPaths {
         } catch (e: IllegalArgumentException) {
             return false
         }
-        if (Paths.name(normalized).startsWith(TEMP_PREFIX)) return true
+        val name = Paths.name(normalized)
+        if (name.startsWith(TEMP_PREFIX)) return true
+        if (name.endsWith(STAGING_SUFFIX) || name.endsWith(PARKED_SUFFIX)) return true
         return normalized == VERSIONS_DIR || normalized.startsWith("$VERSIONS_DIR/")
     }
 }

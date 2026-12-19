@@ -5,8 +5,11 @@ import wattsync.core.spi.BackendException
 import wattsync.crypto.FilenCryptoNative
 
 class JniFilenCrypto : FilenCrypto {
-    private fun call(block: () -> ByteArray?): ByteArray =
-        block() ?: throw BackendException("native filen crypto call failed")
+    private fun call(block: () -> ByteArray?): ByteArray = try {
+        block() ?: throw BackendException("native filen crypto call returned no data")
+    } catch (e: IllegalStateException) {
+        throw BackendException(e.message ?: "native filen crypto call failed", e)
+    }
 
     override fun deriveAuth(password: String, salt: String, authVersion: Int): FilenDerivedAuth =
         Json.decodeFromString(

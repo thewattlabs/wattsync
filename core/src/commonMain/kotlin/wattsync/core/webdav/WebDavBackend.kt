@@ -7,11 +7,14 @@ import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.http.HttpMethod
+import kotlin.time.Instant
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ValidationException
 import kotlin.io.encoding.Base64
 
 class WebDavBackend(
@@ -19,9 +22,24 @@ class WebDavBackend(
     baseUrl: String,
     private val username: String? = null,
     private val password: String? = null,
+    private val allowInsecureConnection: Boolean = false,
 ) : Backend {
 
     private val rootUrl = baseUrl.trimEnd('/')
+    private val secure: Boolean = rootUrl.startsWith("https://")
+
+    init {
+        require(rootUrl.startsWith("https://") || rootUrl.startsWith("http://")) {
+            "WebDAV URL must be an http:// or https:// URL"
+        }
+        if (!secure && username != null && !allowInsecureConnection) {
+            throw ValidationException(
+                "refusing to send WebDAV credentials over plain HTTP; use https:// or enable the explicit " +
+                    "insecure-connection option for this pair",
+            )
+        }
+    }
+
     private val rootPath: String = run {
         val afterScheme = rootUrl.substringAfter("://")
         val path = afterScheme.substringAfter('/', "")
@@ -41,7 +59,7 @@ class WebDavBackend(
             val rel = relativePath(entry.href) ?: continue
             if (rel.isEmpty() || rel == dir) continue
             if (dir.isNotEmpty() && !rel.startsWith("$dir/")) continue
-            out.add(FileEntry(rel, entry.isCollection, entry.contentLength, null, entry.etag))
+            out.add(FileEntry(rel, entry.isCollection, entry.contentLength, entry.modifiedAtEpochMillis, entry.etag))
             if (entry.isCollection) {
                 collect(rel, out, visited)
             }
@@ -52,9 +70,9 @@ class WebDavBackend(
         val normalized = Paths.normalize(path)
         val entries = propfind(normalized, depth = 0)
         val entry = entries.firstOrNull { relativePath(it.href) == normalized }
-            ?: entries.firstOrNull()
-            ?: throw BackendException("PROPFIND $normalized returned no entry")
-        return FileMetadata(entry.contentLength ?: 0, null, entry.etag, entry.isCollection)
+            ?: entries.singleOrNull()
+            ?: throw BackendException("PROPFIND $normalized returned an unexpected entry set")
+        return FileMetadata(entry.contentLength ?: 0, entry.modifiedAtEpochMillis, entry.etag, entry.isCollection)
     }
 
     override suspend fun read(path: String): ByteArray {
@@ -63,9 +81,7 @@ class WebDavBackend(
             method = HttpMethod.Get
             applyAuth()
         }
-        if (response.status.value !in 200..299) {
-            throw BackendException("GET $normalized failed: HTTP ${response.status.value}")
-        }
+        requireSuccess(response.status.value, "GET $normalized")
         return response.body()
     }
 
@@ -80,9 +96,7 @@ class WebDavBackend(
             applyAuth()
             setBody(content)
         }
-        if (response.status.value !in 200..299) {
-            throw BackendException("PUT $normalized failed: HTTP ${response.status.value}")
-        }
+        requireSuccess(response.status.value, "PUT $normalized")
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
@@ -91,9 +105,9 @@ class WebDavBackend(
             method = HttpMethod.Delete
             applyAuth()
         }
-        if (response.status.value !in 200..299 && response.status.value != 404) {
-            throw BackendException("DELETE $normalized failed: HTTP ${response.status.value}")
-        }
+        val status = response.status.value
+        if (status == 404) return
+        requireSuccess(status, "DELETE $normalized")
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
@@ -109,9 +123,7 @@ class WebDavBackend(
             header("Destination", urlFor(dst))
             header("Overwrite", "T")
         }
-        if (response.status.value !in 200..299) {
-            throw BackendException("MOVE $src -> $dst failed: HTTP ${response.status.value}")
-        }
+        requireSuccess(response.status.value, "MOVE $src -> $dst")
     }
 
     override suspend fun createDirectory(path: String) {
@@ -125,8 +137,9 @@ class WebDavBackend(
                 method = HttpMethod.parse("MKCOL")
                 applyAuth()
             }
-            if (response.status.value !in 200..299 && response.status.value != 405) {
-                throw BackendException("MKCOL $current failed: HTTP ${response.status.value}")
+            val status = response.status.value
+            if (status !in 200..299 && status != 405) {
+                throw BackendException("MKCOL $current failed: HTTP $status")
             }
         }
     }
@@ -139,11 +152,16 @@ class WebDavBackend(
             header("Content-Type", "application/xml; charset=\"utf-8\"")
             setBody(PROPFIND_BODY)
         }
+        val status = response.status.value
+        if (status == 404) throw NotFoundException("not found: $path")
+        if (status !in 200..299) throw BackendException("PROPFIND $path failed: HTTP $status")
         val text = response.body<String>()
-        if (response.status.value !in 200..299) {
-            throw BackendException("PROPFIND $path failed: HTTP ${response.status.value}")
-        }
         return DavParser.parseMultistatus(text)
+    }
+
+    private fun requireSuccess(status: Int, operation: String) {
+        if (status == 404) throw NotFoundException("$operation: HTTP 404")
+        if (status !in 200..299) throw BackendException("$operation failed: HTTP $status")
     }
 
     @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
@@ -185,5 +203,22 @@ class WebDavBackend(
         private val PROPFIND_BODY =
             """<?xml version="1.0" encoding="utf-8"?>""" +
                 """<propfind xmlns="DAV:"><prop><getetag/><getlastmodified/><getcontentlength/><resourcetype/><displayname/></prop></propfind>"""
+
+        fun parseLastModified(value: String?): Long? {
+            if (value.isNullOrBlank()) return null
+            return try {
+                Instant.parse(value.trim()).toEpochMilliseconds()
+            } catch (e: Exception) {
+                null
+            }
+        }
     }
 }
+
+fun DavEntry.toFileEntry(path: String): FileEntry = FileEntry(
+    path,
+    isCollection,
+    contentLength,
+    modifiedAtEpochMillis,
+    etag,
+)

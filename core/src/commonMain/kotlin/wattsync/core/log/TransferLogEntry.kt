@@ -1,6 +1,6 @@
 package wattsync.core.log
 
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -22,6 +22,7 @@ enum class TransferResult {
 data class TransferLogEntry(
     val id: Long = 0,
     val syncPairId: String,
+    @Serializable(with = InstantIsoSerializer::class)
     val timestamp: Instant,
     val direction: TransferDirection,
     val relativePath: String,

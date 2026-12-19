@@ -5,8 +5,26 @@ import javax.xml.stream.XMLInputFactory
 import javax.xml.stream.XMLStreamConstants
 
 actual object DavParser {
+
+    private fun hardenedFactory(): XMLInputFactory {
+        val factory = XMLInputFactory.newInstance()
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false)
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false)
+        factory.setProperty(XMLInputFactory.IS_REPLACING_ENTITY_REFERENCES, false)
+        factory.setProperty(XMLInputFactory.IS_COALESCING, false)
+        return factory
+    }
+
     actual fun parseMultistatus(xml: String): List<DavEntry> {
-        val reader = XMLInputFactory.newInstance().createXMLStreamReader(StringReader(xml))
+        val reader = hardenedFactory().createXMLStreamReader(StringReader(xml))
+        try {
+            return read(reader)
+        } finally {
+            reader.close()
+        }
+    }
+
+    private fun read(reader: javax.xml.stream.XMLStreamReader): List<DavEntry> {
         val results = mutableListOf<DavEntry>()
         var inResponse = false
         var href: String? = null
@@ -50,9 +68,11 @@ actual object DavParser {
                             currentText = null
                         }
                         "response" -> {
-                            val h = href
-                            if (inResponse && h != null) {
-                                results.add(DavEntry(h, isCollection, etag, contentLength, lastModified))
+                            val collectedHref = href
+                            if (inResponse && collectedHref != null) {
+                                results.add(
+                                    DavEntry(collectedHref, isCollection, etag, contentLength, lastModified),
+                                )
                             }
                             inResponse = false
                         }
@@ -60,7 +80,6 @@ actual object DavParser {
                 }
             }
         }
-        reader.close()
         return results
     }
 }

@@ -8,8 +8,11 @@ import wattsync.crypto.VaultCryptoNative
 class JniVaultCrypto : VaultCrypto {
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun call(block: () -> ByteArray?): ByteArray =
-        block() ?: throw BackendException("native vault crypto call failed")
+    private fun call(block: () -> ByteArray?): ByteArray = try {
+        block() ?: throw BackendException("native vault crypto call returned no data")
+    } catch (e: IllegalStateException) {
+        throw BackendException(e.message ?: "native vault crypto call failed", e)
+    }
 
     override fun createVault(passphrase: String): CreateVaultResult =
         json.decodeFromString(call { VaultCryptoNative.createVault(passphrase.encodeToByteArray()) }.decodeToString())

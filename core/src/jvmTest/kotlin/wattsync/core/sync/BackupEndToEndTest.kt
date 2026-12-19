@@ -3,7 +3,7 @@ package wattsync.core.sync
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import kotlinx.coroutines.test.runTest
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.local.NioLocalBackend
 import wattsync.core.log.InMemoryTransferLogStore

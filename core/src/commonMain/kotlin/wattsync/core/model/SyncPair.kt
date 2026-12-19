@@ -1,6 +1,6 @@
 package wattsync.core.model
 
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 
 data class EndpointRef(
@@ -29,5 +29,6 @@ data class SyncPair(
     val passphraseHandling: PassphraseHandling,
     val schedule: Schedule?,
     val enabled: Boolean = true,
+    val allowMassDeletion: Boolean = false,
     val createdAt: Instant,
 )

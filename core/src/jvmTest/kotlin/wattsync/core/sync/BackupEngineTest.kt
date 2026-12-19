@@ -1,7 +1,7 @@
 package wattsync.core.sync
 
 import kotlinx.coroutines.test.runTest
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.log.InMemoryTransferLogStore
 import wattsync.core.log.TransferDirection

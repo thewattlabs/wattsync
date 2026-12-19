@@ -10,11 +10,23 @@ kotlin {
     jvmToolchain(17)
 
     sourceSets {
+        val commonMain by getting
+        val jvmMain by getting
+        val androidMain by getting
+        val jvmSharedMain by creating {
+            dependsOn(commonMain)
+        }
+        jvmMain.dependsOn(jvmSharedMain)
+        androidMain.dependsOn(jvmSharedMain)
+
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.1")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
             implementation("io.ktor:ktor-client-core:3.0.3")
+        }
+        jvmSharedMain.dependencies {
+            implementation("com.github.mwiede:jsch:0.2.26")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
@@ -23,6 +35,7 @@ kotlin {
         jvmTest.dependencies {
             implementation("io.ktor:ktor-client-cio:3.0.3")
             implementation("org.cryptomator:cryptofs:2.6.0")
+            implementation("org.apache.sshd:sshd-sftp:2.14.0")
         }
         androidMain.dependencies {
             implementation("io.ktor:ktor-client-okhttp:3.0.3")

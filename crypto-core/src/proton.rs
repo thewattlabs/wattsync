@@ -68,8 +68,10 @@ pub fn encrypt_content(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoEr
     }
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|_| CryptoError::InvalidInput("invalid key".into()))?;
-    let mut nonce_bytes = [0u8; 12];
-    fill_random(&mut nonce_bytes)?;
+    let nonce_bytes: [u8; 12] = {
+        use rand::Rng;
+        rand::rngs::OsRng.gen()
+    };
     let ciphertext = cipher
         .encrypt(
             (&nonce_bytes).into(),
@@ -113,16 +115,16 @@ pub fn decrypt_content(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoE
 
 /// Generate a random session key (32 bytes for AES-256).
 pub fn generate_session_key() -> Result<Vec<u8>, CryptoError> {
-    let mut key = vec![0u8; 32];
-    fill_random(&mut key)?;
-    Ok(key)
+    use rand::Rng;
+    let key: [u8; 32] = rand::rngs::OsRng.gen();
+    Ok(key.to_vec())
 }
 
 /// Generate a random salt (16 bytes).
 pub fn generate_salt() -> Result<Vec<u8>, CryptoError> {
-    let mut salt = vec![0u8; 16];
-    fill_random(&mut salt)?;
-    Ok(salt)
+    use rand::Rng;
+    let salt: [u8; 16] = rand::rngs::OsRng.gen();
+    Ok(salt.to_vec())
 }
 
 /// Compute SHA-256 hash of data.

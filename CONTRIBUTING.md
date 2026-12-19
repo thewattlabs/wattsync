@@ -52,6 +52,8 @@ argument than an allow-list entry.
 - **Fail closed.** When in doubt, abort a run instead of deleting data, and distinguish "absent" from "unknown".
 - **Match the surrounding code.** Kotlin official style (4-space indent), `cargo fmt` for Rust, no dead code, no
   commented-out blocks, and no new dependency unless the existing stack cannot do the job.
+- **Keep the supply chain pinned.** GitHub Actions use commit SHAs with the version in a trailing comment, and the
+  Gradle wrapper's `distributionSha256Sum` moves together with `distributionUrl`. Do not unpin either to fix a build.
 
 ## Commits and pull requests
 

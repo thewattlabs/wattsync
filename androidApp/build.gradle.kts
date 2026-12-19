@@ -12,6 +12,7 @@ kotlin {
 }
 
 val androidAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+val composeVersion = "1.13.0"
 val cryptoJniLibs = rootDir.toPath().resolve("crypto-core/jniLibs").toFile()
 
 android {
@@ -33,6 +34,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    lint {
+        checkDependencies = true
+    }
+
     sourceSets.getByName("main") {
         jniLibs.srcDir(cryptoJniLibs)
     }
@@ -40,10 +45,10 @@ android {
 
 dependencies {
     implementation(project(":core"))
-    implementation(compose.runtime)
-    implementation(compose.foundation)
-    implementation(compose.material3)
-    implementation(compose.ui)
+    implementation("org.jetbrains.compose.runtime:runtime:$composeVersion")
+    implementation("org.jetbrains.compose.foundation:foundation:$composeVersion")
+    implementation("org.jetbrains.compose.material3:material3:$composeVersion")
+    implementation("org.jetbrains.compose.ui:ui:$composeVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("androidx.activity:activity-compose:1.13.1")
@@ -51,6 +56,8 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("io.ktor:ktor-client-okhttp:3.6.3")
+    // kotlin("test-junit") is unavailable here: AGP's built-in Kotlin provides no `kotlin`
+    // dependency helper, so the version has to be written out and kept equal to the root pin.
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
 }
 

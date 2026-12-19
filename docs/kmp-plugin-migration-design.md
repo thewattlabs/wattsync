@@ -4,6 +4,11 @@
 
 **Implemented** — Completed 2026-12-19 in PR #25. All three phases done, CI green.
 
+Two details below were corrected after the fact in the phase 5.4 hardening change: the target block is
+`kotlin { android {} }` (AGP 9.5 deprecates `androidLibrary {}`), and `androidApp` needs no
+`org.jetbrains.kotlin.android` plugin because AGP 9's built-in Kotlin compiles it. Section A.2 and B.2 show the
+shipped form.
+
 ## Problem Statement
 
 AGP 9.0+ is incompatible with the `com.android.library` and `com.android.application` plugins when used alongside
@@ -59,8 +64,8 @@ androidApp/ → kotlin("multiplatform") + com.android.application + androidTarge
 Per the [JetBrains AGP 9 migration guide](https://kotlinlang.org/docs/multiplatform/multiplatform-project-agp-9-migration.html):
 
 ```
-core/       → kotlin("multiplatform") + com.android.kotlin.multiplatform.library + androidLibrary{}
-androidApp/ → org.jetbrains.kotlin.android + com.android.application + Jetpack Compose (NO KMP plugin)
+core/       → kotlin("multiplatform") + com.android.kotlin.multiplatform.library + kotlin { android {} }
+androidApp/ → com.android.application + AGP 9 built-in Kotlin + Jetpack Compose (NO KMP plugin)
 ```
 
 ### Key principle
@@ -124,10 +129,11 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {  // CHANGED: replaces androidTarget()
+    android {  // CHANGED: replaces androidTarget(). `androidLibrary {}` is deprecated in AGP 9.5
         namespace = "wattsync.core"
-        compileSdk = 37  // or expanded syntax for 37.1
+        compileSdk { version = release(37) { minorApiLevel = 1 } }
         minSdk = 26
+        withHostTest {}  // otherwise commonTest never runs against the Android target
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
         }
@@ -137,13 +143,15 @@ kotlin {
     // ... source sets stay the same ...
 }
 
-// REMOVED: the entire android {} block (replaced by androidLibrary {})
+// REMOVED: the entire project-level android {} block (its config moved into kotlin { android {} })
 ```
 
 #### A.3 Changes to watch for
 
-- The `android {}` block is **removed** — all config moves into `kotlin { androidLibrary {} }`
-- `compileOptions` (Java 17) moves into `androidLibrary { compilerOptions {} }`
+- The project-level `android {}` block is **removed** — all config moves into `kotlin { android {} }`
+- `compileOptions` (Java 17) moves into `kotlin { android { compilerOptions {} } }`
+- Add `withHostTest {}`, or AGP warns that `commonTest` exists with no Android host tests and `androidMain` code has
+  no host-test path
 - The `jvmSharedMain` custom source set hierarchy should remain unchanged
 - The `cargoBuildCryptoCore` task and `jvmTest` configuration stay unchanged
 - Build variants (debug/release) are **not supported** by the new plugin — check if any exist
@@ -209,8 +217,9 @@ android { ... }
 ```kotlin
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")        // CHANGED: was kotlin("multiplatform")
-    id("org.jetbrains.kotlin.plugin.serialization")
+    // No Kotlin plugin: AGP 9's built-in Kotlin compiles this module. Adding
+    // org.jetbrains.kotlin.android fails the build.
+    kotlin("plugin.serialization")
     id("org.jetbrains.compose")               // Keep: Compose Multiplatform works in Android modules
     id("org.jetbrains.kotlin.plugin.compose")
 }
@@ -236,10 +245,10 @@ android {
 
 dependencies {
     implementation(project(":core"))           // CHANGED: regular dependency, not KMP source set
-    implementation(compose.runtime)
-    implementation(compose.foundation)
-    implementation(compose.material3)
-    implementation(compose.ui)
+    implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
+    implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
+    implementation("org.jetbrains.compose.material3:material3:1.13.0")
+    implementation("org.jetbrains.compose.ui:ui:1.13.0")
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.documentfile:documentfile:1.1.0")
@@ -247,7 +256,7 @@ dependencies {
     implementation("io.ktor:ktor-client-okhttp:3.6.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-    testImplementation(kotlin("test"))
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
 }
 
 // ... custom tasks (cargoNdkBuildCryptoCore, verifyNativeCrypto) stay unchanged ...
@@ -280,7 +289,6 @@ dependencies {
 plugins {
     kotlin("multiplatform") version "2.5.0" apply false
     kotlin("plugin.serialization") version "2.5.0" apply false
-    kotlin("android") version "2.5.0" apply false          // NEW: for androidApp
     id("com.android.application") version "9.5.3" apply false
     id("com.android.kotlin.multiplatform.library") version "9.5.3" apply false
     id("org.jetbrains.compose") version "1.13.0" apply false

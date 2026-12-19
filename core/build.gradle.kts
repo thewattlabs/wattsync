@@ -5,10 +5,11 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {
+    android {
         namespace = "wattsync.core"
-        compileSdk = 37
+        compileSdk { version = release(37) { minorApiLevel = 1 } }
         minSdk = 26
+        withHostTest {}
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         }
@@ -21,10 +22,10 @@ kotlin {
     }
 
     sourceSets {
-        val commonMain by getting
-        val jvmMain by getting
-        val androidMain by getting
-        val jvmSharedMain by creating {
+        val commonMain = getByName("commonMain")
+        val jvmMain = getByName("jvmMain")
+        val androidMain = getByName("androidMain")
+        val jvmSharedMain = create("jvmSharedMain") {
             dependsOn(commonMain)
         }
         jvmMain.dependsOn(jvmSharedMain)

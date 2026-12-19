@@ -5,15 +5,20 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +28,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -35,7 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import wattsync.core.model.BackendType
@@ -46,6 +51,7 @@ import wattsync.core.model.SyncMode
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
@@ -60,7 +66,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
     var showAddDialog by remember { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+    Column(
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp),
+    ) {
         Text("wattsync", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(8.dp))
         Button(onClick = { showAddDialog = true }) {
@@ -190,8 +198,8 @@ fun AddPairDialog(
     var sourceVault by remember { mutableStateOf(false) }
     var targetVault by remember { mutableStateOf(false) }
     var vaultMode by remember { mutableStateOf(VaultMode.EXISTING) }
-    var sourceVaultPassphrase by remember { mutableStateOf("") }
-    var targetVaultPassphrase by remember { mutableStateOf("") }
+    val sourceVaultPassphrase = remember { TextFieldState() }
+    val targetVaultPassphrase = remember { TextFieldState() }
     var saveCredentials by remember { mutableStateOf(false) }
     var allowMassDeletion by remember { mutableStateOf(false) }
     var pickingSource by remember { mutableStateOf(true) }
@@ -262,7 +270,6 @@ fun AddPairDialog(
                     sourceVault,
                     { sourceVault = it },
                     sourceVaultPassphrase,
-                    { sourceVaultPassphrase = it },
                     "Source vault passphrase",
                 )
                 CredentialFields(source, sourceCredentials, "Source")
@@ -283,7 +290,6 @@ fun AddPairDialog(
                     targetVault,
                     { targetVault = it },
                     targetVaultPassphrase,
-                    { targetVaultPassphrase = it },
                     "Target vault passphrase",
                 )
                 CredentialFields(target, targetCredentials, "Target")
@@ -402,8 +408,8 @@ fun AddPairDialog(
                             sourceVault = sourceVault,
                             targetVault = targetVault,
                             vaultMode = vaultMode,
-                            sourceVaultPassphrase = sourceVaultPassphrase.ifBlank { null },
-                            targetVaultPassphrase = targetVaultPassphrase.ifBlank { null },
+                            sourceVaultPassphrase = sourceVaultPassphrase.text.toString().ifBlank { null },
+                            targetVaultPassphrase = targetVaultPassphrase.text.toString().ifBlank { null },
                             credentials = runCredentials(sourceCredentials, targetCredentials),
                             saveCredentials = saveCredentials,
                         ),
@@ -414,8 +420,8 @@ fun AddPairDialog(
                     targetEndpointError == null &&
                     sourceCredentialsError == null &&
                     targetCredentialsError == null &&
-                    (!sourceVault || sourceVaultPassphrase.isNotBlank()) &&
-                    (!targetVault || targetVaultPassphrase.isNotBlank()) &&
+                    (!sourceVault || sourceVaultPassphrase.text.isNotBlank()) &&
+                    (!targetVault || targetVaultPassphrase.text.isNotBlank()) &&
                     (!scheduledCredentialsRequired || saveCredentials),
             ) {
                 Text("Add")
@@ -539,8 +545,7 @@ private fun VaultSection(
     label: String,
     enabled: Boolean,
     onEnabledChange: (Boolean) -> Unit,
-    passphrase: String,
-    onPassphraseChange: (String) -> Unit,
+    passphrase: TextFieldState,
     passphraseLabel: String,
 ) {
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -548,13 +553,7 @@ private fun VaultSection(
         Text(label)
     }
     if (enabled) {
-        OutlinedTextField(
-            value = passphrase,
-            onValueChange = onPassphraseChange,
-            label = { Text(passphraseLabel) },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        SecretField(passphrase, passphraseLabel)
     }
 }
 
@@ -563,76 +562,47 @@ private fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, s
     when (endpoint.type) {
         BackendType.LOCAL -> Unit
         BackendType.WEBDAV -> if (endpoint.username != null) {
-            OutlinedTextField(
-                value = state.password,
-                onValueChange = { state.password = it },
-                label = { Text("$side WebDAV password") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            SecretField(state.password, "$side WebDAV password")
         }
         BackendType.FILEN_IO -> {
-            OutlinedTextField(
-                value = state.password,
-                onValueChange = { state.password = it },
-                label = { Text("$side filen.io password") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = state.twoFactorCode,
-                onValueChange = { state.twoFactorCode = it },
-                label = { Text("$side 2FA code (manual runs only, not saved)") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            SecretField(state.password, "$side filen.io password")
+            SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
         }
         BackendType.SFTP -> when (endpoint.authMode) {
-            SftpAuthMode.PASSWORD -> OutlinedTextField(
-                value = state.password,
-                onValueChange = { state.password = it },
-                label = { Text("$side SFTP password") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            SftpAuthMode.PASSWORD -> SecretField(state.password, "$side SFTP password")
             SftpAuthMode.PRIVATE_KEY -> {
-                OutlinedTextField(
-                    value = state.privateKey,
-                    onValueChange = { state.privateKey = it },
-                    label = { Text("$side SFTP private key (PEM)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = false,
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = state.privateKeyPassphrase,
-                    onValueChange = { state.privateKeyPassphrase = it },
-                    label = { Text("$side private key passphrase (optional)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                SecretField(state.privateKey, "$side SFTP private key (PEM)")
+                SecretField(state.privateKeyPassphrase, "$side private key passphrase (optional)")
             }
         }
     }
 }
 
+@Composable
+private fun SecretField(state: TextFieldState, label: String) {
+    OutlinedSecureTextField(
+        state = state,
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
 private class CredentialState {
-    var password by mutableStateOf("")
-    var privateKey by mutableStateOf("")
-    var privateKeyPassphrase by mutableStateOf("")
-    var twoFactorCode by mutableStateOf("")
+    val password = TextFieldState()
+    val privateKey = TextFieldState()
+    val privateKeyPassphrase = TextFieldState()
+    val twoFactorCode = TextFieldState()
 }
 
 private fun runCredentials(source: CredentialState, target: CredentialState) = RunCredentials(
-    sourcePassword = source.password.ifBlank { null },
-    targetPassword = target.password.ifBlank { null },
-    sourcePrivateKey = source.privateKey.ifBlank { null },
-    targetPrivateKey = target.privateKey.ifBlank { null },
-    sourcePrivateKeyPassphrase = source.privateKeyPassphrase.ifBlank { null },
-    targetPrivateKeyPassphrase = target.privateKeyPassphrase.ifBlank { null },
-    sourceTwoFactorCode = source.twoFactorCode.ifBlank { null },
-    targetTwoFactorCode = target.twoFactorCode.ifBlank { null },
+    sourcePassword = source.password.text.toString().ifBlank { null },
+    targetPassword = target.password.text.toString().ifBlank { null },
+    sourcePrivateKey = source.privateKey.text.toString().ifBlank { null },
+    targetPrivateKey = target.privateKey.text.toString().ifBlank { null },
+    sourcePrivateKeyPassphrase = source.privateKeyPassphrase.text.toString().ifBlank { null },
+    targetPrivateKeyPassphrase = target.privateKeyPassphrase.text.toString().ifBlank { null },
+    sourceTwoFactorCode = source.twoFactorCode.text.toString().ifBlank { null },
+    targetTwoFactorCode = target.twoFactorCode.text.toString().ifBlank { null },
 )
 
 private fun defaultEndpoint(type: BackendType) = StoredEndpoint(
@@ -702,18 +672,18 @@ private fun credentialsError(
     if (!required) return null
     return when (endpoint.type) {
         BackendType.LOCAL, BackendType.WEBDAV -> null
-        BackendType.FILEN_IO -> if (state.password.isBlank()) {
+        BackendType.FILEN_IO -> if (state.password.text.isBlank()) {
             "$side filen.io password is required."
         } else {
             null
         }
         BackendType.SFTP -> when (endpoint.authMode) {
-            SftpAuthMode.PASSWORD -> if (state.password.isBlank()) {
+            SftpAuthMode.PASSWORD -> if (state.password.text.isBlank()) {
                 "$side SFTP password is required."
             } else {
                 null
             }
-            SftpAuthMode.PRIVATE_KEY -> if (state.privateKey.isBlank()) {
+            SftpAuthMode.PRIVATE_KEY -> if (state.privateKey.text.isBlank()) {
                 "$side SFTP private key is required."
             } else {
                 null

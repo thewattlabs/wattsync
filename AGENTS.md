@@ -27,9 +27,9 @@ cargo deny --manifest-path crypto-core/Cargo.toml check advisories bans licenses
 ./gradlew :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
 ```
 
-- JDK 21 and `compileSdk 37` are required. Rust needs the four Android targets, `cargo-ndk` and the Android NDK;
-  `assembleDebug` **fails** without them on purpose. Never "fix" that by removing `verifyNativeCrypto` or relaxing
-  `-PskipNativeCrypto`.
+- JDK 21 and `platforms;android-37.1` are required; both Android modules use `compileSdk`/`targetSdk` 37.1.
+  Rust needs the four Android targets, `cargo-ndk` and the Android NDK; `assembleDebug` **fails** without them on
+  purpose. Never "fix" that by removing `verifyNativeCrypto` or relaxing `-PskipNativeCrypto`.
 - `crypto-core` tests need no Android toolchain, so run them first when touching crypto.
 - `:core:jvmTest` is the main suite: it starts a real MINA SSHD server, a mock filen server and a mock WebDAV server,
   and runs cryptofs interop in both directions. It is slow; do not replace it with `commonTest` only.
@@ -75,7 +75,24 @@ These rules exist because earlier versions of this code destroyed user data.
   ignored in `.github/dependabot.yml`.
   Future major toolchain upgrades (AGP, Gradle, compileSdk) must be done as their own change with the pins,
   Dependabot ignores and CI in sync.
+- Majors of the HTTP/TLS transport (`io.ktor` 4) and the UI stack (`org.jetbrains.compose` 2, `androidx.lifecycle` 3)
+  are ignored as well. A minor or patch in those is routine; a major changes transport or layout behaviour and needs
+  its own reviewed change, because `SECURITY.md` treats the transport as in scope.
+- The root `plugins` block pins the Kotlin Gradle plugin, and AGP's built-in Kotlin compiles `androidApp` with that
+  same plugin from the build classpath (AGP's own bundled KGP is only a minimum). A change to the Kotlin pin is a
+  Kotlin upgrade for both modules; never add `org.jetbrains.kotlin.android`, which AGP 9 rejects.
+- GitHub Actions are pinned to commit SHAs with the readable version in a trailing comment. Dependabot still
+  proposes updates; retagging an action under the same version must not silently change what CI runs.
+- `gradle-wrapper.properties` pins the distribution with `distributionSha256Sum`. `validateDistributionUrl` only
+  checks the URL, so bump the sum together with `distributionUrl` (from
+  `https://services.gradle.org/distributions/gradle-<version>-bin.zip.sha256`).
 - `Cargo.lock` is committed; keep it updated with the manifest.
+
+## Toolchains
+
+- `core`'s `jvm()` target uses the JDK 21 toolchain and emits Java 17 bytecode for the Android target.
+- `androidApp` compiles to Java 17 through `compileOptions` against the JDK the build runs on (CI installs 21). It
+  deliberately has no `jvmToolchain`, which AGP's built-in Kotlin would wire into a Java/Kotlin target mismatch.
 
 ## Where new code goes
 
@@ -85,7 +102,9 @@ These rules exist because earlier versions of this code destroyed user data.
 - A new storage backend implements `core/src/commonMain/kotlin/wattsync/core/spi/Backend.kt`, adds a config type, a
   UI section in `androidApp` (`AppViewModel`, `MainActivity`, `PairRunner`), credential scoping in `SecretStore`,
   and a JVM test with a local or mock server.
-- Tests belong next to their source set: `core/src/jvmTest`, `core/src/commonTest`, `crypto-core/tests`.
+- Tests belong next to their source set: `core/src/jvmTest`, `core/src/commonTest`,
+  `core/src/androidHostTest` (enabled by `withHostTest {}` in `core`), `androidApp/src/test`,
+  `crypto-core/tests`.
 
 ## Style
 

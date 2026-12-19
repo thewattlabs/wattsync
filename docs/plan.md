@@ -133,9 +133,28 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
   - Unlocked pinned ceilings: Compose Multiplatform 1.10.0 → 1.13.0, ktor 3.5.3 → 3.6.3, lifecycle-viewmodel-compose 2.10.0 → 2.11.1.
   - Dependabot ignores for Compose/ktor/lifecycle removed.
 - **Phase 5.3 — KMP Android plugin migration**: done.
-  - `core/`: migrated to `com.android.kotlin.multiplatform.library` with `androidLibrary {}` block.
+  - `core/`: migrated to `com.android.kotlin.multiplatform.library` with the `android {}` target block.
   - `androidApp/`: extracted as pure Android module (no KMP plugin); `androidMain/` → `main/`, `androidUnitTest/` → `test/`.
   - Removed bypass flags (`android.builtInKotlin=false`, `android.newDsl=false`) from `gradle.properties`.
   - Removed `com.android.library` from root plugins; AGP 9 built-in Kotlin support used for `androidApp/`.
   - Design doc: `docs/kmp-plugin-migration-design.md`.
+- **Phase 5.4 — build and supply-chain hardening (audit follow-up of phases 5.1–5.3)**: done.
+  - **Integrity**: the Gradle distribution is pinned by `distributionSha256Sum` (9.9.4), and all GitHub Actions moved
+    from moving tags to commit SHAs.
+  - **Review gates**: Dependabot still takes patch and minor updates of the transport and UI stack automatically, but
+    `io.ktor` 4+, `org.jetbrains.compose` 2+ and `androidx.lifecycle` 3+ are held back as reviewed changes. The AGP
+    ignore now covers `com.android.kotlin.multiplatform.library`, and the dead `com.android.library` entry is gone.
+  - **One Kotlin version**: AGP's built-in Kotlin compiles `androidApp` with the Kotlin Gradle plugin on the build
+    classpath, so the root pin decides the app's compiler; that dependency is documented in `AGENTS.md`.
+  - **Deprecated build API cleared**: `kotlin { androidLibrary {} }` (deprecated in AGP 9.5) became `kotlin { android {} }`,
+    the `by getting`/`by creating` source-set delegates became `getByName`/`create`, and the deprecated
+    `compose.*` dependency accessors became explicit `org.jetbrains.compose.*` coordinates.
+  - **Testability**: `core` enables `withHostTest {}`, so its `commonTest` suite and `androidMain` code have an Android
+    host-test path again, and `androidApp` lint now analyses the modules it depends on (`checkDependencies`).
+  - **Packaging proven, not assumed**: CI asserts the APK dex contains `com/jcraft/jsch` and `core`'s Android classes
+    as well as the four native ABIs, which closes the "JSch only on the compile classpath" risk the phase 5.3 design
+    doc rated High.
+  - **`compileSdk` aligned**: `core` and `androidApp` both build against API 37.1, matching `platforms;android-37.1`.
+  - **Edge-to-edge**: `MainActivity` calls `enableEdgeToEdge()` and pads by `WindowInsets.safeDrawing`, so content is
+    no longer drawn under the system bars with `targetSdk` 37.
 - **Next**: phase 6 (desktop shell) and phase 7 (web/Wasm shell)

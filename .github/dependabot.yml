@@ -1,0 +1,41 @@
+version: 2
+updates:
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      androidx:
+        patterns:
+          - "androidx.*"
+      kotlin:
+        patterns:
+          - "org.jetbrains.kotlin*"
+      ktor:
+        patterns:
+          - "io.ktor*"
+    ignore:
+      # Compose Multiplatform >= 1.11 (and lifecycle >= 2.11, ktor >= 3.6, okhttp >= 5.5) requires
+      # AGP 9.1+ and compileSdk 37. The upgrade to AGP 9 is tracked separately because it also
+      # needs the Kotlin Multiplatform Android plugin migration.
+      - dependency-name: "org.jetbrains.compose:compose-gradle-plugin"
+        versions: [">=1.11.0"]
+      - dependency-name: "org.jetbrains.compose.*"
+        versions: [">=1.11.0"]
+      - dependency-name: "androidx.lifecycle:*"
+        versions: [">=2.11.0"]
+      - dependency-name: "io.ktor:*"
+        versions: [">=3.6.0"]
+
+  - package-ecosystem: "cargo"
+    directory: "/crypto-core"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

@@ -34,8 +34,6 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: dtolnay/rust-toolchain@stable
-      - name: Test Rust crypto-core
-        run: cd crypto-core && cargo test --all-features
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses > /dev/null

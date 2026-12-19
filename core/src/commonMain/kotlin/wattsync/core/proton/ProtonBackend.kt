@@ -252,6 +252,7 @@ class ProtonBackend private constructor(
             username: String,
             password: String,
         ): ProtonAuthResponse {
+            // Step 1: Get SRP parameters from server
             val infoResponse = client.request("$AUTH_BASE/auth/info") {
                 method = HttpMethod.Post
                 header(HttpHeaders.ContentType, "application/json")
@@ -262,22 +263,32 @@ class ProtonBackend private constructor(
                 throw BackendException("Auth info failed: ${infoResponse.status}")
             }
             val authInfo = json.decodeFromString<ProtonAuthInfo>(infoResponse.body())
+            val modulus = authInfo.modulus
+                ?: throw BackendException("Auth info missing SRP modulus")
             val salt = authInfo.salt?.let { crypto.base64Decode(it) }
                 ?: throw BackendException("Auth info missing salt")
-            val derivedKey = crypto.derivePassphraseKey(
-                password.encodeToByteArray(),
-                salt,
-                1000,
-                32,
+            val serverEphemeral = authInfo.serverEphemeral?.let { crypto.base64Decode(it) }
+                ?: throw BackendException("Auth info missing server ephemeral")
+
+            // Step 2: Compute SRP session (client proof + session key)
+            val srpResult = crypto.srpComputeSession(
+                modulusHex = modulus,
+                generator = 2,
+                username = username,
+                password = password,
+                salt = salt,
+                serverPublicKey = serverEphemeral,
             )
-            val proof = crypto.hmacSha256(derivedKey, username.encodeToByteArray())
+
+            // Step 3: Send client proof to server
             val authResponse = client.request("$AUTH_BASE/auth") {
                 method = HttpMethod.Post
                 header(HttpHeaders.ContentType, "application/json")
                 header("x-pm-appversion", "external-drive-wattsync@0.1.0")
                 setBody(buildJsonObject {
                     put("Username", username)
-                    put("ClientProof", crypto.base64Encode(proof))
+                    put("ClientEphemeral", crypto.base64Encode(srpResult.clientPublicKey))
+                    put("ClientProof", crypto.base64Encode(srpResult.clientProof))
                 }.toString())
             }
             if (!authResponse.status.isSuccess()) {

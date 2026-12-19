@@ -27,4 +27,13 @@ object ProtonCryptoNative {
     @JvmStatic external fun base64Encode(data: ByteArray): ByteArray?
 
     @JvmStatic external fun base64Decode(data: ByteArray): ByteArray?
+
+    @JvmStatic external fun srpComputeSession(
+        modulusHex: ByteArray,
+        generator: Int,
+        username: ByteArray,
+        password: ByteArray,
+        salt: ByteArray,
+        serverPublicKey: ByteArray,
+    ): ByteArray?
 }

@@ -51,7 +51,8 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("io.ktor:ktor-client-okhttp:3.6.3")
-    testImplementation(kotlin("test"))
+    testImplementation("org.jetbrains.kotlin:kotlin-test:2.5.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 val skipNativeCrypto = providers.gradleProperty("skipNativeCrypto")

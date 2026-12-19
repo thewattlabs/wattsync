@@ -475,14 +475,14 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_deriveMasterKey(
     mut env: JNIEnv,
     _class: JClass,
-    email: &JByteArray,
-    password: &JByteArray,
+    email: JByteArray,
+    password: JByteArray,
 ) -> jbyteArray {
-    let email = match get_string(&mut env, email) {
+    let email = match get_string(&mut env, &email) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
-    let password = match get_string(&mut env, password) {
+    let password = match get_string(&mut env, &password) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
@@ -493,14 +493,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_deriveMasterKey(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_deriveLoginHash(
     mut env: JNIEnv,
     _class: JClass,
-    master_key: &JByteArray,
-    email: &JByteArray,
+    master_key: JByteArray,
+    email: JByteArray,
 ) -> jbyteArray {
-    let master_key = match get_bytes(&mut env, master_key) {
+    let master_key = match get_bytes(&mut env, &master_key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let email = match get_string(&mut env, email) {
+    let email = match get_string(&mut env, &email) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
@@ -511,14 +511,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_deriveLoginHash(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesEcbEncrypt(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    data: &JByteArray,
+    key: JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -529,14 +529,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesEcbEncrypt(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesEcbDecrypt(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    data: &JByteArray,
+    key: JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -547,14 +547,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesEcbDecrypt(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesCtrEncrypt(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    data: &JByteArray,
+    key: JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -565,14 +565,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesCtrEncrypt(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesCtrDecrypt(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    data: &JByteArray,
+    key: JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -583,14 +583,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_aesCtrDecrypt(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_encryptAttributes(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    plaintext: &JByteArray,
+    key: JByteArray,
+    plaintext: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let plaintext = match get_bytes(&mut env, plaintext) {
+    let plaintext = match get_bytes(&mut env, &plaintext) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -601,14 +601,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_encryptAttributes(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_decryptAttributes(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    ciphertext: &JByteArray,
+    key: JByteArray,
+    ciphertext: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let ciphertext = match get_bytes(&mut env, ciphertext) {
+    let ciphertext = match get_bytes(&mut env, &ciphertext) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -619,14 +619,14 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_decryptAttributes(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_unwrapNodeKey(
     mut env: JNIEnv,
     _class: JClass,
-    encrypted_key: &JByteArray,
-    master_key: &JByteArray,
+    encrypted_key: JByteArray,
+    master_key: JByteArray,
 ) -> jbyteArray {
-    let encrypted_key = match get_bytes(&mut env, encrypted_key) {
+    let encrypted_key = match get_bytes(&mut env, &encrypted_key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let master_key = match get_bytes(&mut env, master_key) {
+    let master_key = match get_bytes(&mut env, &master_key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -653,9 +653,9 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_generateRandomKey(
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_base64EncodeUrlsafe(
     mut env: JNIEnv,
     _class: JClass,
-    data: &JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -666,9 +666,9 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_base64EncodeUrlsafe
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_base64DecodeUrlsafe(
     mut env: JNIEnv,
     _class: JClass,
-    data: &JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let data = match get_string(&mut env, data) {
+    let data = match get_string(&mut env, &data) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
@@ -679,9 +679,9 @@ pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_base64DecodeUrlsafe
 pub extern "system" fn Java_wattsync_crypto_MegaCryptoNative_sha256(
     mut env: JNIEnv,
     _class: JClass,
-    data: &JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };

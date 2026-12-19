@@ -12,6 +12,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.isSuccess
 import kotlin.time.Clock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -34,33 +35,33 @@ private const val DEFAULT_AUTH_BASE = "https://account.proton.me/api"
 
 @Serializable
 private data class ProtonAuthInfo(
-    val modulus: String? = null,
-    val serverEphemeral: String? = null,
-    val salt: String? = null,
+    @SerialName("Modulus") val modulus: String? = null,
+    @SerialName("ServerEphemeral") val serverEphemeral: String? = null,
+    @SerialName("Salt") val salt: String? = null,
 )
 
 @Serializable
 private data class ProtonAuthResponse(
-    val accessToken: String? = null,
-    val refreshToken: String? = null,
-    val uid: String? = null,
-    val scope: String? = null,
+    @SerialName("AccessToken") val accessToken: String? = null,
+    @SerialName("RefreshToken") val refreshToken: String? = null,
+    @SerialName("UID") val uid: String? = null,
+    @SerialName("Scope") val scope: String? = null,
 )
 
 @Serializable
 private data class ProtonNode(
-    val nodeId: String,
-    val parentNodeId: String? = null,
-    val name: String? = null,
-    val type: Int = 0,
-    val size: Long? = null,
-    val modifiedAt: Long? = null,
-    val digest: String? = null,
+    @SerialName("NodeID") val nodeId: String,
+    @SerialName("ParentNodeID") val parentNodeId: String? = null,
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Type") val type: Int = 0,
+    @SerialName("Size") val size: Long? = null,
+    @SerialName("ModifiedAt") val modifiedAt: Long? = null,
+    @SerialName("Digest") val digest: String? = null,
 )
 
 @Serializable
 private data class ProtonNodeList(
-    val nodes: List<ProtonNode> = emptyList(),
+    @SerialName("Nodes") val nodes: List<ProtonNode> = emptyList(),
 )
 
 class ProtonBackend private constructor(

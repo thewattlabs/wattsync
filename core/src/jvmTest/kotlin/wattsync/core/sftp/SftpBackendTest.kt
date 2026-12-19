@@ -208,6 +208,39 @@ class SftpBackendTest {
         assertFailsWith<BackendException> { backend.delete("", recursive = true) }
     }
 
+    @Test
+    fun duplicateCopiesThroughASecondConnection() = runTest {
+        val content = ByteArray(200_000) { (it % 256).toByte() }
+        backend.write("source.bin", content)
+
+        val result = backend.duplicate("source.bin", "copy.bin", wattsync.core.hash.MessageDigestHasher())
+
+        assertEquals(content.size.toLong(), result.bytesCopied)
+        assertEquals(
+            wattsync.core.hash.MessageDigestHasher().sha256Hex(content),
+            result.sha256Hex,
+        )
+        assertContentEquals(content, backend.read("copy.bin"))
+        assertContentEquals(content, backend.read("source.bin"))
+    }
+
+    @Test
+    fun aSecondConcurrentTransferIsRefusedWithAnActionableMessage() = runTest {
+        backend.write("held.txt", "content".encodeToByteArray())
+
+        val first = backend.openInputStream("held.txt")
+        val failure = assertFailsWith<BackendException> { backend.openOutputStream("other.txt", null) }
+        first.close()
+
+        assertTrue(failure.message!!.contains("one transfer at a time"))
+
+        val second = backend.openInputStream("held.txt")
+        first.close()
+        second.close()
+        backend.write("after.txt", "still works".encodeToByteArray())
+        assertContentEquals("still works".encodeToByteArray(), backend.read("after.txt"))
+    }
+
     private fun backend(rootPath: String, fingerprint: String = this.fingerprint) = SftpBackend(
         SftpConfig(
             host = "127.0.0.1",

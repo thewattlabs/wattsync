@@ -72,8 +72,7 @@ These rules exist because earlier versions of this code destroyed user data.
 - Adding a dependency needs a reason the existing stack cannot satisfy. `cargo deny` gates licences, advisories and
   bans — do not silence a finding by editing `deny.toml` allow-lists unless the licence genuinely permits the use.
 - Versions are pinned per module. AGP 10+ and Gradle 10+ will require another deliberate migration; those are
-  ignored in `.github/dependabot.yml`. The KMP Android plugin migration (replacing `android.builtInKotlin=false`
-  and `android.newDsl=false` bypass flags with `com.android.kotlin.multiplatform.library`) is pending.
+  ignored in `.github/dependabot.yml`.
   Future major toolchain upgrades (AGP, Gradle, compileSdk) must be done as their own change with the pins,
   Dependabot ignores and CI in sync.
 - `Cargo.lock` is committed; keep it updated with the manifest.

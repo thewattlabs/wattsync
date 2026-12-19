@@ -71,9 +71,11 @@ These rules exist because earlier versions of this code destroyed user data.
 
 - Adding a dependency needs a reason the existing stack cannot satisfy. `cargo deny` gates licences, advisories and
   bans — do not silence a finding by editing `deny.toml` allow-lists unless the licence genuinely permits the use.
-- Versions are pinned per module. AGP 10+ and Gradle 10+ will require another deliberate migration; those are
-  ignored in `.github/dependabot.yml`. Future major toolchain upgrades (AGP, Gradle, compileSdk) must be done as
-  their own change with the pins, Dependabot ignores and CI in sync.
+- Versions are pinned per module. Compose >= 1.11, `lifecycle` >= 2.11 and ktor >= 3.6 require `compileSdk 37`
+  which is not yet available on CI runners; those are held back and ignored in `.github/dependabot.yml`.
+  AGP 10+ and Gradle 10+ will require another deliberate migration; those are also ignored.
+  Future major toolchain upgrades (AGP, Gradle, compileSdk) must be done as their own change with the pins,
+  Dependabot ignores and CI in sync.
 - `Cargo.lock` is committed; keep it updated with the manifest.
 
 ## Where new code goes

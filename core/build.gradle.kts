@@ -26,7 +26,7 @@ kotlin {
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-            implementation("io.ktor:ktor-client-core:3.6.3")
+            implementation("io.ktor:ktor-client-core:3.5.3")
         }
         jvmSharedMain.dependencies {
             implementation("com.github.mwiede:jsch:2.28.9")
@@ -36,12 +36,12 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
         }
         jvmTest.dependencies {
-            implementation("io.ktor:ktor-client-cio:3.6.3")
+            implementation("io.ktor:ktor-client-cio:3.5.3")
             implementation("org.cryptomator:cryptofs:2.9.0")
             implementation("org.apache.sshd:sshd-sftp:2.21.0")
         }
         androidMain.dependencies {
-            implementation("io.ktor:ktor-client-okhttp:3.6.3")
+            implementation("io.ktor:ktor-client-okhttp:3.5.3")
             implementation("androidx.documentfile:documentfile:1.1.0")
         }
     }
@@ -49,7 +49,7 @@ kotlin {
 
 android {
     namespace = "wattsync.core"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26

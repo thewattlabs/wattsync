@@ -45,5 +45,6 @@ described:
 - WebDAV refuses Basic credentials over plain `http://`, and vault KDF parameters from untrusted masterkey files are
   clamped
 - `cargo deny`, `cargo clippy -D warnings`, `cargo fmt --check` and Android lint run in CI
-- CodeQL code scanning (`.github/workflows/codeql.yml`) analyzes the Kotlin, Rust and GitHub Actions code on
-every push, pull request and a weekly schedule
+- CodeQL code scanning (`.github/workflows/codeql.yml`) analyzes the Rust and GitHub Actions code on every push,
+  pull request and a weekly schedule. Java/Kotlin analysis is paused until
+  [CodeQL supports Kotlin 2.5.0](https://github.com/github/codeql/issues/23167)

@@ -40,9 +40,10 @@ cargo deny --manifest-path crypto-core/Cargo.toml check advisories bans licenses
 `cargo deny` also gates the dependency licences and blocklists; a new dependency that fails it needs a better
 argument than an allow-list entry.
 
-CodeQL code scanning (`.github/workflows/codeql.yml`) analyzes the Kotlin, Rust and GitHub Actions code on pushes,
-pull requests and a weekly schedule; the `Analyze` checks must pass. The Java/Kotlin leg builds with the same JDK 21,
-Android SDK/NDK and cargo-ndk setup as `core.yml`, because the Android build fails without them on purpose.
+CodeQL code scanning (`.github/workflows/codeql.yml`) analyzes the Rust and GitHub Actions code on pushes, pull
+requests and a weekly schedule; the `Analyze` checks must pass. Java/Kotlin analysis is paused until
+[CodeQL supports Kotlin 2.5.0](https://github.com/github/codeql/issues/23167), so these checks do not cover Kotlin
+code while that leg is paused.
 
 ## What a good change looks like
 

@@ -37,8 +37,8 @@ described:
   previous version is never lost to an interrupted overwrite
 - Semantics of the exclusion patterns are `.gitignore`-like but not identical: matching is case-sensitive, there is
   no negation (`!pattern`), and an exclusion protects a path from deletion without pruning it from the remote
-- Symlinks are skipped. filen and Cryptomator vault transfers still hold one whole file in memory at a time
-  (local, SFTP and WebDAV streams both directions)
+- Symlinks are skipped. A transfer whose total size is unknown to the caller is buffered in memory before it is
+  written, because the filen metadata has to carry the size and chunk count
 - A WebDAV upload is one PUT: a server that requires a known `Content-Length` gets it, but a server that rejects
   streamed request bodies will refuse the transfer
 - An SFTP connection carries one transfer at a time; a copy inside one SFTP backend uses a second connection

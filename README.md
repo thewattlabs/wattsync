@@ -18,9 +18,10 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
 ## Features
 
 - **Streaming transfers.** Files are copied in 64 KiB chunks with incremental SHA-256, so a transfer costs one
-  buffer per direction instead of one copy of the file. Local NIO/SAF, SFTP and both WebDAV directions stream.
-  filen and Cryptomator vault transfers still buffer one file at a time (incremental encrypt/decrypt through JNI is
-  the follow-up).
+  buffer per direction instead of one copy of the file. Every transport streams in both directions: local NIO/SAF,
+  SFTP, WebDAV, filen.io and Cryptomator vaults decrypt and encrypt one 32 KiB content chunk (1 MiB for filen) at a
+  time. A write whose size the caller cannot announce falls back to a buffered write, because filen has to record
+  the size and the chunk count up front.
 - **Staged writes.** Every file is written to a temporary name in the target directory first and only moved into
   place after the transfer completes; the previous target version is parked until the new one is in place. If a run
   is interrupted between parking and renaming, the next run restores the parked copy before it decides anything is
@@ -47,6 +48,8 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
   previous target is parked and only removed once the new version is in place. A parked copy left behind by an
   interrupted run is restored at the start of the next run, so it can never be read as a deletion. filen deletions
   use the account trash, not permanent delete.
+- **A pair list that cannot be read is kept.** If the saved pair configuration does not parse, its raw data is moved
+  to `pairs.unreadable` in the app preferences and shown as an error, instead of being replaced by the next save.
 - **Reserved names.** `.wattsync-tmp-*`, `*.wattsync-staged`, `*.wattsync-parked` and `.wattsync-versions/` are the
   app's own working names; a user file with one of those names is invisible to a scan.
 - **One run per pair.** A file lock serialises manual and scheduled runs.

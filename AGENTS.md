@@ -61,7 +61,8 @@ These rules exist because earlier versions of this code destroyed user data.
   `openInputStream`/`openOutputStream`; new backends should override both for true streaming, and pass the source
   size so an upload can announce its length. A copy inside one backend goes through `Backend.duplicate`: never open
   a read and a write on the same backend instance at once, because SFTP cannot carry two transfers on one
-  connection.
+  connection. Encryption streams chunk by chunk too: `vault::file` exposes a header plus per-chunk calls, and filen
+  hashes a file with `DataHasher` (JNI handle, Wasm object) so metadata digests never require the whole file.
 - **Exclusions are honoured on both sides.** `ExclusionMatcher` filters scan results in both engines; excluded paths
   are never synced, overwritten or deleted. Any new scan path must apply the same filter. Patterns follow
   `.gitignore`: a bare name matches at any depth, a slash anchors to the pair root, matching is case-sensitive.
@@ -81,7 +82,8 @@ These rules exist because earlier versions of this code destroyed user data.
 - KDF parameters that come from an untrusted file stay clamped (`vault/masterkey.rs`). Untrusted lengths are checked
   before allocation (`der.rs`).
 - Bindings must agree: a change to the Rust API needs the matching JNI (`jni_bindings.rs`) and Wasm
-  (`wasm_bindings.rs`) surface, and JNI must throw with a real message rather than returning a bare null.
+  (`wasm_bindings.rs`) surface, and JNI must throw with a real message rather than returning a bare null. Stateful
+  helpers exist in both surfaces: JNI keeps a handle registry, Wasm a `#[wasm_bindgen]` object.
 - RNG, timing and error handling in crypto code are deliberate; do not simplify them.
 
 ## Dependency policy

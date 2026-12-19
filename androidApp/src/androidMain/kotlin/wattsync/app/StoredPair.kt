@@ -46,6 +46,7 @@ data class StoredPair(
     val mode: SyncMode = SyncMode.BACKUP,
     val conflictPolicy: ConflictPolicy = ConflictPolicy.SOURCE_WINS,
     val schedule: Schedule? = null,
+    val allowMassDeletion: Boolean = false,
     val sourceVault: Boolean = false,
     val targetVault: Boolean = false,
     val vaultMode: VaultMode = VaultMode.EXISTING,
@@ -88,6 +89,7 @@ class AddPairRequest(
     val vaultMode: VaultMode,
     val sourceVaultPassphrase: String?,
     val targetVaultPassphrase: String?,
+    val allowMassDeletion: Boolean = false,
     val credentials: RunCredentials,
     val saveCredentials: Boolean,
 )

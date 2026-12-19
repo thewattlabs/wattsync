@@ -71,16 +71,22 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
         appViewModel.errorMessage.value?.let {
             Text(it, color = MaterialTheme.colorScheme.error)
         }
+        appViewModel.warningMessage.value?.let {
+            Text(it, color = MaterialTheme.colorScheme.tertiary)
+        }
         Spacer(Modifier.height(8.dp))
         LazyColumn(modifier = Modifier.weight(1f)) {
-            items(appViewModel.pairs) { pair ->
+            items(appViewModel.pairs, key = { it.id }) { pair ->
                 PairCard(pair, appViewModel)
             }
             item {
                 Spacer(Modifier.height(16.dp))
                 Text("Transfer log", style = MaterialTheme.typography.titleMedium)
             }
-            items(appViewModel.logEntries) { entry ->
+            items(
+                appViewModel.logEntries,
+                key = { "${it.timestamp}-${it.direction}-${it.relativePath}-${it.result}" },
+            ) { entry ->
                 Text(
                     "${entry.timestamp} ${entry.direction} ${entry.relativePath} ${entry.result}",
                     style = MaterialTheme.typography.bodySmall,
@@ -187,6 +193,7 @@ fun AddPairDialog(
     var sourceVaultPassphrase by remember { mutableStateOf("") }
     var targetVaultPassphrase by remember { mutableStateOf("") }
     var saveCredentials by remember { mutableStateOf(false) }
+    var allowMassDeletion by remember { mutableStateOf(false) }
     var pickingSource by remember { mutableStateOf(true) }
     val sourceCredentials = remember { CredentialState() }
     val targetCredentials = remember { CredentialState() }
@@ -347,6 +354,20 @@ fun AddPairDialog(
                         )
                     }
                 }
+                if (deletionPolicy != DeletionPolicy.KEEP_ON_TARGET) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = allowMassDeletion,
+                            onCheckedChange = { allowMassDeletion = it },
+                        )
+                        Text("Allow deleting more than 25% of the files in one run")
+                    }
+                    Text(
+                        "Off by default: runs abort instead of deleting most of a folder, which protects " +
+                            "against a folder that looks empty because of a permission or network problem.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Switch(checked = scheduleEnabled, onCheckedChange = { scheduleEnabled = it })
                     Text("Schedule periodic runs")
@@ -370,20 +391,21 @@ fun AddPairDialog(
                 onClick = {
                     onAdd(
                         AddPairRequest(
-                            name,
-                            source,
-                            target,
-                            deletionPolicy,
-                            mode,
-                            conflictPolicy,
-                            schedule,
-                            sourceVault,
-                            targetVault,
-                            vaultMode,
-                            sourceVaultPassphrase.ifBlank { null },
-                            targetVaultPassphrase.ifBlank { null },
-                            runCredentials(sourceCredentials, targetCredentials),
-                            saveCredentials,
+                            name = name,
+                            source = source,
+                            target = target,
+                            deletionPolicy = deletionPolicy,
+                            mode = mode,
+                            conflictPolicy = conflictPolicy,
+                            schedule = schedule,
+                            allowMassDeletion = allowMassDeletion,
+                            sourceVault = sourceVault,
+                            targetVault = targetVault,
+                            vaultMode = vaultMode,
+                            sourceVaultPassphrase = sourceVaultPassphrase.ifBlank { null },
+                            targetVaultPassphrase = targetVaultPassphrase.ifBlank { null },
+                            credentials = runCredentials(sourceCredentials, targetCredentials),
+                            saveCredentials = saveCredentials,
                         ),
                     )
                 },
@@ -644,12 +666,11 @@ private fun endpointError(endpoint: StoredEndpoint): String? {
     }
     return when (endpoint.type) {
         BackendType.LOCAL -> if (endpoint.location.isBlank()) "Pick a local folder." else null
-        BackendType.WEBDAV -> if (!endpoint.location.startsWith("http://") &&
-            !endpoint.location.startsWith("https://")
-        ) {
-            "Enter a valid WebDAV HTTP(S) URL."
-        } else {
-            null
+        BackendType.WEBDAV -> when {
+            endpoint.location.startsWith("https://") -> null
+            endpoint.location.startsWith("http://") ->
+                "WebDAV credentials and files must not travel over plain HTTP; use an https:// URL."
+            else -> "Enter a valid WebDAV HTTPS URL."
         }
         BackendType.FILEN_IO -> if (endpoint.username.isNullOrBlank()) {
             "Enter the filen.io account email."

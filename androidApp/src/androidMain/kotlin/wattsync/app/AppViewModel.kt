@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import wattsync.core.log.FileTransferLogStore
 import wattsync.core.log.TransferLogEntry
+import wattsync.core.sync.RunAlreadyInProgressException
 import wattsync.core.model.BackendType
 import wattsync.core.secrets.AndroidKeystoreSecretStore
 
@@ -20,13 +21,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val pairStore = PairStore(context)
     private val logStore = FileTransferLogStore(File(context.filesDir, "transfer-log.jsonl"))
     private val secretStore = AndroidKeystoreSecretStore(context)
-    private val pairRunner = PairRunner(context)
 
     val pairs = mutableStateListOf<StoredPair>()
     val logEntries = mutableStateListOf<TransferLogEntry>()
     val runningPairId = mutableStateOf<String?>(null)
     val lastSummary = mutableStateOf<String?>(null)
     val errorMessage = mutableStateOf<String?>(null)
+    val warningMessage = mutableStateOf<String?>(null)
 
     init {
         pairs.addAll(pairStore.load())
@@ -44,6 +45,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             mode = request.mode,
             conflictPolicy = request.conflictPolicy,
             schedule = request.schedule,
+            allowMassDeletion = request.allowMassDeletion,
             sourceVault = request.sourceVault,
             targetVault = request.targetVault,
             vaultMode = request.vaultMode,
@@ -91,12 +93,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (runningPairId.value != null) return
         runningPairId.value = pair.id
         errorMessage.value = null
+        warningMessage.value = null
         lastSummary.value = null
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 storeCredentials(pair.id, pair.sourceConfig(), PairRunner.SOURCE_SIDE, credentials, true, saveCredentials)
                 storeCredentials(pair.id, pair.targetConfig(), PairRunner.TARGET_SIDE, credentials, false, saveCredentials)
-                lastSummary.value = pairRunner.run(pair, credentials)
+                lastSummary.value = PairRunner(context).use { it.run(pair, credentials) }
+            } catch (e: RunAlreadyInProgressException) {
+                warningMessage.value = "This pair is already running (scheduled run in progress)."
             } catch (e: Exception) {
                 errorMessage.value = e.message ?: "Run failed"
             } finally {
@@ -108,9 +113,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLog() {
         viewModelScope.launch(Dispatchers.IO) {
-            val entries = logStore.allEntries().sortedByDescending { it.timestamp }.take(200)
-            logEntries.clear()
-            logEntries.addAll(entries)
+            try {
+                val entries = logStore.allEntries().sortedByDescending { it.timestamp }.take(200)
+                logEntries.clear()
+                logEntries.addAll(entries)
+            } catch (e: Exception) {
+                errorMessage.value = "Could not read the transfer log: ${e.message ?: "unknown error"}"
+            }
         }
     }
 

@@ -5,13 +5,15 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import java.io.Closeable
 import java.io.File
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.hash.MessageDigestHasher
-import wattsync.core.local.SafLocalBackend
 import wattsync.core.log.FileTransferLogStore
+import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
 import wattsync.core.model.EndpointRef
 import wattsync.core.model.PassphraseHandling
@@ -22,8 +24,10 @@ import wattsync.core.secrets.AndroidKeystoreSecretStore
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
 import wattsync.core.spi.Backend
+import wattsync.core.spi.BackendException
 import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.BackupEngine
+import wattsync.core.sync.PairRunLock
 import wattsync.core.sync.TwoWaySyncEngine
 import wattsync.core.vault.JniVaultCrypto
 import wattsync.core.vault.Vault
@@ -31,19 +35,31 @@ import wattsync.core.vault.VaultBackend
 import wattsync.core.vault.VaultManager
 import wattsync.core.webdav.WebDavBackend
 
-class MissingCredentialException(message: String) : Exception(message)
+class MissingCredentialException(message: String) : BackendException(message)
 
-class PairRunner(context: Context) {
+class PairRunner(context: Context) : Closeable {
     private val appContext = context.applicationContext
-    private val client = HttpClient(OkHttp)
+    private val client = HttpClient(OkHttp) {
+        followRedirects = false
+        expectSuccess = false
+        install(HttpTimeout) {
+            connectTimeoutMillis = 30_000
+            socketTimeoutMillis = 120_000
+            requestTimeoutMillis = 30 * 60_000
+        }
+    }
     private val logStore = FileTransferLogStore(File(appContext.filesDir, "transfer-log.jsonl"))
     private val stateStore = FileSyncStateStore(File(appContext.filesDir, "sync-state.json"))
+    private val runLock = PairRunLock(File(appContext.filesDir, "locks"))
     private val secretStore = AndroidKeystoreSecretStore(appContext)
     private val vaultCrypto = JniVaultCrypto()
     private val filenCrypto = JniFilenCrypto()
     private val hasher = MessageDigestHasher()
 
-    suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String {
+    suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String =
+        runLock.withPairLock(pair.id) { runLocked(pair, credentials) }
+
+    private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val openSftp = mutableListOf<SftpBackend>()
         try {
             val sourceConfig = pair.sourceConfig()
@@ -92,25 +108,20 @@ class PairRunner(context: Context) {
                 deletionPolicy = pair.deletionPolicy,
                 passphraseHandling = PassphraseHandling.CACHED_IN_SECRET_STORE,
                 schedule = pair.schedule,
+                allowMassDeletion = pair.allowMassDeletion,
                 createdAt = Clock.System.now(),
             )
             return when (pair.mode) {
-                SyncMode.BACKUP -> {
-                    val result = BackupEngine(hasher, logStore).run(syncPair, source, target)
-                    "Backup: uploaded ${result.uploadedFiles}, skipped ${result.skippedFiles}, " +
-                        "deleted ${result.deletedFiles}, versioned ${result.versionedFiles}, " +
-                        "failed ${result.failedFiles}"
-                }
-                SyncMode.TWO_WAY -> {
-                    val result = TwoWaySyncEngine(hasher, logStore, stateStore).run(syncPair, source, target)
-                    "Two-way: up ${result.uploadedFiles}, down ${result.downloadedFiles}, " +
-                        "deleted ${result.deletedFiles}, conflicts ${result.conflictFiles}, " +
-                        "failed ${result.failedFiles}"
-                }
+                SyncMode.BACKUP -> BackupEngine(hasher, logStore).run(syncPair, source, target).describe()
+                SyncMode.TWO_WAY -> TwoWaySyncEngine(hasher, logStore, stateStore).run(syncPair, source, target).describe()
             }
         } finally {
-            openSftp.forEach { it.close() }
+            openSftp.forEach { runCatching { it.close() } }
         }
+    }
+
+    override fun close() {
+        client.close()
     }
 
     private suspend fun createBackend(

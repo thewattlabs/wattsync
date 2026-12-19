@@ -16,17 +16,27 @@ fn to_jbyte_array(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
 }
 
 fn get_bytes(env: &mut JNIEnv, array: &JByteArray) -> Result<Vec<u8>, ()> {
-    env.convert_byte_array(array).map_err(|_| ())
+    match env.convert_byte_array(array) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) => {
+            eprintln!("JNI get_bytes failed: {:?}", e);
+            Err(())
+        }
+    }
 }
 
 fn missing_argument(env: &mut JNIEnv) -> jbyteArray {
+    eprintln!("JNI missing_argument called");
     let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
     std::ptr::null_mut()
 }
 
 fn get_string(env: &mut JNIEnv, array: &JByteArray) -> Result<String, ()> {
     let bytes = get_bytes(env, array)?;
-    String::from_utf8(bytes).map_err(|_| ())
+    String::from_utf8(bytes).map_err(|e| {
+        eprintln!("JNI get_string UTF-8 failed: {:?}", e);
+        ()
+    })
 }
 
 fn get_raw_key(env: &mut JNIEnv, array: &JByteArray) -> Result<[u8; RAW_KEY_LEN], ()> {

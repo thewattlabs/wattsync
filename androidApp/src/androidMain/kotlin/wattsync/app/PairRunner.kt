@@ -182,7 +182,7 @@ class PairRunner(context: Context) : Closeable {
                     filenCrypto,
                     username,
                     password,
-                    twoFactorCode = credentials.twoFactorCode ?: "XXXXXX",
+                    twoFactorCode = credentials.twoFactorCode,
                     rootPath = endpoint.rootPath,
                 )
             }

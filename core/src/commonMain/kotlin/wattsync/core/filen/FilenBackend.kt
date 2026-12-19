@@ -25,6 +25,8 @@ import kotlinx.serialization.json.put
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
+import wattsync.core.spi.BackendOutputStream
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -93,6 +95,9 @@ private class FilenItem(
     )
 }
 
+class FilenLoginRejectedException(message: String, cause: Throwable? = null) :
+    BackendException(message, cause)
+
 class FilenBackend private constructor(
     private val client: HttpClient,
     private val crypto: FilenCrypto,
@@ -140,36 +145,12 @@ class FilenBackend private constructor(
     }
 
     override suspend fun read(path: String): ByteArray {
-        val item = requireItem(Paths.normalize(path))
-        if (item.isDirectory) throw BackendException("not a file: $path")
-        if (item.version != 2 && item.version != 3) {
-            throw BackendException("unsupported Filen file encryption version ${item.version}")
-        }
+        val item = requireReadableFile(path)
         if (item.size == 0L) return ByteArray(0)
-        val outputSize = item.size.toIntExact()
-        val expectedChunks = (item.size - 1) / CHUNK_SIZE + 1
-        if (item.chunks.toLong() != expectedChunks) {
-            throw BackendException(
-                "Filen chunk count ${item.chunks} does not match file size ${item.size}",
-            )
-        }
-        val out = ByteArray(outputSize)
+        val out = ByteArray(item.size.toIntExact())
         var offset = 0
         for (index in 0 until item.chunks) {
-            val url = listOf(item.region, item.bucket, item.uuid, index.toString())
-                .joinToString("/", prefix = "$egest/") { Paths.percentEncodeSegment(it) }
-            val response = client.request(url) {
-                method = HttpMethod.Get
-                header(HttpHeaders.Authorization, "Bearer ${session.api.apiKey}")
-            }
-            if (response.status.value !in 200..299) {
-                throw BackendException("Filen download chunk $index failed: HTTP ${response.status.value}")
-            }
-            val decrypted = try {
-                crypto.decryptData(response.body(), item.fileKey, item.version)
-            } catch (e: Exception) {
-                throw BackendException("Could not decrypt Filen file chunk $index", e)
-            }
+            val decrypted = downloadChunk(item, index)
             if (offset + decrypted.size > out.size) {
                 throw BackendException("Filen chunks exceed the decrypted file size")
             }
@@ -182,8 +163,66 @@ class FilenBackend private constructor(
         return out
     }
 
+    override suspend fun openInputStream(path: String): BackendInputStream =
+        ChunkedFilenInputStream(requireReadableFile(path))
+
+    private suspend fun requireReadableFile(path: String): FilenItem {
+        val item = requireItem(Paths.normalize(path))
+        if (item.isDirectory) throw BackendException("not a file: $path")
+        if (item.version != 2 && item.version != 3) {
+            throw BackendException("unsupported Filen file encryption version ${item.version}")
+        }
+        if (item.size > 0) {
+            val expectedChunks = (item.size - 1) / CHUNK_SIZE + 1
+            if (item.chunks.toLong() != expectedChunks) {
+                throw BackendException(
+                    "Filen chunk count ${item.chunks} does not match file size ${item.size}",
+                )
+            }
+        }
+        return item
+    }
+
+    private suspend fun downloadChunk(item: FilenItem, index: Int): ByteArray {
+        val url = listOf(item.region, item.bucket, item.uuid, index.toString())
+            .joinToString("/", prefix = "$egest/") { Paths.percentEncodeSegment(it) }
+        val response = client.request(url) {
+            method = HttpMethod.Get
+            header(HttpHeaders.Authorization, "Bearer ${session.api.apiKey}")
+        }
+        if (response.status.value !in 200..299) {
+            throw BackendException("Filen download chunk $index failed: HTTP ${response.status.value}")
+        }
+        return try {
+            crypto.decryptData(response.body(), item.fileKey, item.version)
+        } catch (e: Exception) {
+            throw BackendException("Could not decrypt Filen file chunk $index", e)
+        }
+    }
+
     override suspend fun write(path: String, content: ByteArray) {
-        val normalized = Paths.normalize(path)
+        val upload = startUpload(Paths.normalize(path), content.size.toLong())
+        upload.write(content, 0, content.size)
+        upload.finish()
+    }
+
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream {
+        if (sizeBytes == null) {
+            return super<Backend>.openOutputStream(path, sizeBytes)
+        }
+        val upload = startUpload(Paths.normalize(path), sizeBytes)
+        return object : BackendOutputStream {
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                upload.write(buffer, offset, length)
+            }
+
+            override suspend fun close() {
+                upload.finish()
+            }
+        }
+    }
+
+    private suspend fun startUpload(normalized: String, sizeBytes: Long): FilenUpload {
         if (normalized.isEmpty()) throw BackendException("cannot write the backend root")
         val parent = ensureDirectory(Paths.parent(normalized))
         val name = validatedName(Paths.name(normalized))
@@ -191,88 +230,134 @@ class FilenBackend private constructor(
         if (existing?.isDirectory == true) {
             throw BackendException("a directory already exists at $normalized")
         }
-
-        val uuid = crypto.newUuid()
         val fileKey = if (session.fileVersion == 3) {
             crypto.randomHex(32)
         } else {
             crypto.randomString(32)
         }
-        val uploadKey = crypto.randomString(32)
-        val now = Clock.System.now().toEpochMilliseconds()
-        val mime = mimeType(name)
-        var bucket = ""
-        var region = ""
+        return FilenUpload(
+            parentUuid = parent.uuid,
+            name = name,
+            uuid = crypto.newUuid(),
+            fileKey = fileKey,
+            uploadKey = crypto.randomString(32),
+            sizeBytes = sizeBytes,
+            startedAt = Clock.System.now().toEpochMilliseconds(),
+        )
+    }
 
-        if (content.isNotEmpty()) {
-            var index = 0
-            var offset = 0
-            while (offset < content.size) {
-                val end = offset + minOf(CHUNK_SIZE, content.size - offset)
-                val plaintext = content.copyOfRange(offset, end)
-                val encrypted = crypto.encryptData(plaintext, fileKey, session.fileVersion)
-                val response = try {
-                    client.request("$ingest/v3/upload") {
-                        method = HttpMethod.Post
-                        header(HttpHeaders.Authorization, "Bearer ${session.api.apiKey}")
-                        parameter("uuid", uuid)
-                        parameter("index", index)
-                        parameter("parent", parent.uuid)
-                        parameter("uploadKey", uploadKey)
-                        parameter("hash", crypto.sha512Hex(encrypted))
-                        setBody(encrypted)
-                    }
-                } catch (e: Exception) {
-                    throw BackendException("Filen upload chunk $index failed", e)
+    /**
+     * Uploads and hashes a file while the caller produces it, so a large upload costs one 1 MiB
+     * chunk buffer plus the digests instead of a copy of the whole file.
+     */
+    private inner class FilenUpload(
+        private val parentUuid: String,
+        private val name: String,
+        private val uuid: String,
+        private val fileKey: String,
+        private val uploadKey: String,
+        private val sizeBytes: Long,
+        private val startedAt: Long,
+    ) : BackendOutputStream {
+        private val hasher = crypto.newDataHasher()
+        private val pending = ByteArray(CHUNK_SIZE)
+        private var pendingSize = 0
+        private var index = 0
+        private var bucket = ""
+        private var region = ""
+        private var finished = false
+
+        override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+            var consumed = 0
+            while (consumed < length) {
+                val take = minOf(length - consumed, pending.size - pendingSize)
+                buffer.copyInto(pending, pendingSize, offset + consumed, offset + consumed + take)
+                pendingSize += take
+                consumed += take
+                hasher.update(pending.copyOfRange(pendingSize - take, pendingSize))
+                if (pendingSize == pending.size) {
+                    pushChunk(pending.copyOf(pendingSize))
+                    pendingSize = 0
                 }
-                val data = parseEnvelope(response, "/upload").jsonObject
-                val chunkBucket = data.requiredString("bucket")
-                val chunkRegion = data.requiredString("region")
-                if (index == 0) {
-                    bucket = chunkBucket
-                    region = chunkRegion
-                } else if (bucket != chunkBucket || region != chunkRegion) {
-                    throw BackendException("Filen changed bucket or region during an upload")
-                }
-                index++
-                offset = end
             }
         }
 
-        val metadata = buildJsonObject {
-            put("name", name)
-            put("size", content.size)
-            put("mime", mime)
-            put("key", fileKey)
-            put("lastModified", now)
-            put("creation", now)
-            put("hash", crypto.sha512Hex(content))
-            put("blake3", crypto.blake3Hex(content))
+        private suspend fun pushChunk(plaintext: ByteArray) {
+            val encrypted = crypto.encryptData(plaintext, fileKey, session.fileVersion)
+            val response = try {
+                client.request("$ingest/v3/upload") {
+                    method = HttpMethod.Post
+                    header(HttpHeaders.Authorization, "Bearer ${session.api.apiKey}")
+                    parameter("uuid", uuid)
+                    parameter("index", index)
+                    parameter("parent", parentUuid)
+                    parameter("uploadKey", uploadKey)
+                    parameter("hash", crypto.sha512Hex(encrypted))
+                    setBody(encrypted)
+                }
+            } catch (e: Exception) {
+                throw BackendException("Filen upload chunk $index failed", e)
+            }
+            val data = parseEnvelope(response, "/upload").jsonObject
+            val chunkBucket = data.requiredString("bucket")
+            val chunkRegion = data.requiredString("region")
+            if (index == 0) {
+                bucket = chunkBucket
+                region = chunkRegion
+            } else if (bucket != chunkBucket || region != chunkRegion) {
+                throw BackendException("Filen changed bucket or region during an upload")
+            }
+            index++
         }
-        val encryptedMetadata = encryptCurrent(metadata.toString())
-        val request = buildJsonObject {
-            put("uuid", uuid)
-            put("name", crypto.encryptMetadata(name, fileKey, session.metadataVersion))
-            put("nameHashed", hashName(name))
-            put("size", crypto.encryptMetadata(content.size.toString(), fileKey, session.metadataVersion))
-            put("parent", parent.uuid)
-            put("mime", crypto.encryptMetadata(mime, fileKey, session.metadataVersion))
-            put("metadata", encryptedMetadata)
-            put("version", session.fileVersion)
+
+        override suspend fun close() {
+            finish()
         }
-        if (content.isEmpty()) {
-            session.api.request("/upload/empty", request)
-        } else {
-            session.api.request(
-                "/upload/done",
-                JsonObject(
-                    request + mapOf(
-                        "chunks" to JsonPrimitive((content.size.toLong() + CHUNK_SIZE - 1) / CHUNK_SIZE),
-                        "rm" to JsonPrimitive(crypto.randomString(32)),
-                        "uploadKey" to JsonPrimitive(uploadKey),
+
+        suspend fun finish() {
+            if (finished) return
+            finished = true
+            if (pendingSize > 0) {
+                pushChunk(pending.copyOf(pendingSize))
+                pendingSize = 0
+            }
+            val (sha512, blake3) = hasher.finish()
+            val mime = mimeType(name)
+            val metadata = buildJsonObject {
+                put("name", name)
+                put("size", sizeBytes)
+                put("mime", mime)
+                put("key", fileKey)
+                put("lastModified", startedAt)
+                put("creation", startedAt)
+                put("hash", sha512)
+                put("blake3", blake3)
+            }
+            val encryptedMetadata = encryptCurrent(metadata.toString())
+            val request = buildJsonObject {
+                put("uuid", uuid)
+                put("name", crypto.encryptMetadata(name, fileKey, session.metadataVersion))
+                put("nameHashed", hashName(name))
+                put("size", crypto.encryptMetadata(sizeBytes.toString(), fileKey, session.metadataVersion))
+                put("parent", parentUuid)
+                put("mime", crypto.encryptMetadata(mime, fileKey, session.metadataVersion))
+                put("metadata", encryptedMetadata)
+                put("version", session.fileVersion)
+            }
+            if (sizeBytes == 0L) {
+                session.api.request("/upload/empty", request)
+            } else {
+                session.api.request(
+                    "/upload/done",
+                    JsonObject(
+                        request + mapOf(
+                            "chunks" to JsonPrimitive((sizeBytes + CHUNK_SIZE - 1) / CHUNK_SIZE),
+                            "rm" to JsonPrimitive(crypto.randomString(32)),
+                            "uploadKey" to JsonPrimitive(uploadKey),
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         }
     }
 
@@ -558,6 +643,39 @@ class FilenBackend private constructor(
         return toInt()
     }
 
+    private inner class ChunkedFilenInputStream(private val item: FilenItem) : BackendInputStream {
+        private var plaintext = ByteArray(0)
+        private var position = 0
+        private var index = 0
+        private var delivered = 0L
+        private var exhausted = item.size == 0L
+
+        override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            while (position >= plaintext.size) {
+                if (exhausted || index >= item.chunks) {
+                    if (!exhausted && delivered != item.size) {
+                        throw BackendException(
+                            "Filen delivered $delivered bytes, metadata says ${item.size}",
+                        )
+                    }
+                    exhausted = true
+                    return -1
+                }
+                plaintext = downloadChunk(item, index)
+                position = 0
+                index++
+                delivered += plaintext.size
+            }
+            val count = minOf(length, plaintext.size - position)
+            plaintext.copyInto(buffer, offset, position, position + count)
+            position += count
+            return count
+        }
+
+        override suspend fun close() = Unit
+    }
+
     private fun mimeType(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
         "txt" -> "text/plain"
         "json" -> "application/json"
@@ -580,7 +698,7 @@ class FilenBackend private constructor(
             crypto: FilenCrypto,
             email: String,
             password: String,
-            twoFactorCode: String = "XXXXXX",
+            twoFactorCode: String? = null,
             rootPath: String = "",
             gatewayUrl: String = "https://gateway.filen.io",
             ingestUrl: String = "https://ingest.filen.io",
@@ -606,16 +724,25 @@ class FilenBackend private constructor(
             } catch (e: Exception) {
                 throw BackendException("Could not derive Filen authentication keys", e)
             }
-            val login = api.request(
-                "/login",
-                buildJsonObject {
-                    put("email", email)
-                    put("password", derived.derivedPassword)
-                    put("twoFactorCode", twoFactorCode.ifBlank { "XXXXXX" })
-                    put("authVersion", authVersion)
-                },
-                authorized = false,
-            ).jsonObject
+            val loginBody = buildJsonObject {
+                put("email", email)
+                put("password", derived.derivedPassword)
+                if (!twoFactorCode.isNullOrBlank()) {
+                    put("twoFactorCode", twoFactorCode)
+                }
+                put("authVersion", authVersion)
+            }
+            val login = try {
+                api.request("/login", loginBody, authorized = false).jsonObject
+            } catch (e: BackendException) {
+                if (!twoFactorCode.isNullOrBlank()) throw e
+                throw FilenLoginRejectedException(
+                    "filen.io rejected the login for $email. Check the password; if the account uses " +
+                        "two-factor authentication, enter the current code for this run. " +
+                        "The server said: ${e.message}",
+                    e,
+                )
+            }
             api.apiKey = login.requiredString("apiKey")
 
             var currentKey = derived.encryptionKey

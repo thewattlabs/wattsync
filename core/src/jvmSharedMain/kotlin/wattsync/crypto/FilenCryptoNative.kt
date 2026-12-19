@@ -52,4 +52,10 @@ object FilenCryptoNative {
     @JvmStatic external fun randomHex(length: Int): ByteArray?
 
     @JvmStatic external fun newUuid(): ByteArray?
+
+    @JvmStatic external fun newDataHasher(): Long
+
+    @JvmStatic external fun dataHasherUpdate(handle: Long, data: ByteArray): Boolean
+
+    @JvmStatic external fun dataHasherFinish(handle: Long): ByteArray?
 }

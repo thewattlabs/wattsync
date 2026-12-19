@@ -33,6 +33,8 @@ interface FilenCrypto {
 
     fun deriveHmacKey(privateKeyBase64: String): ByteArray
 
+    fun newDataHasher(): FilenDataHasher
+
     fun sha512Hex(data: ByteArray): String
 
     fun blake3Hex(data: ByteArray): String
@@ -44,4 +46,15 @@ interface FilenCrypto {
     fun randomHex(length: Int): String
 
     fun newUuid(): String
+}
+
+/**
+ * Hashes a file while it is uploaded, so the metadata digests match the ones the buffered writer
+ * produced without holding the whole file in memory.
+ */
+interface FilenDataHasher {
+    fun update(data: ByteArray)
+
+    /** Returns the SHA-512 and BLAKE3 hex digests of everything written and closes the hasher. */
+    fun finish(): Pair<String, String>
 }

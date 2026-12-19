@@ -70,6 +70,8 @@ class JniFilenCrypto : FilenCrypto {
         FilenCryptoNative.deriveHmacKey(privateKeyBase64.encodeToByteArray())
     }
 
+    override fun newDataHasher(): FilenDataHasher = JniFilenDataHasher(FilenCryptoNative.newDataHasher())
+
     override fun sha512Hex(data: ByteArray): String =
         call { FilenCryptoNative.sha512Hex(data) }.decodeToString()
 
@@ -87,4 +89,26 @@ class JniFilenCrypto : FilenCrypto {
         call { FilenCryptoNative.randomHex(length) }.decodeToString()
 
     override fun newUuid(): String = call { FilenCryptoNative.newUuid() }.decodeToString()
+}
+
+private class JniFilenDataHasher(handle: Long) : FilenDataHasher {
+    private var current: Long = handle
+
+    override fun update(data: ByteArray) {
+        val active = current
+        if (active == 0L) throw BackendException("this data hasher is already finished")
+        FilenCryptoNative.dataHasherUpdate(active, data)
+    }
+
+    override fun finish(): Pair<String, String> {
+        val active = current
+        if (active == 0L) throw BackendException("this data hasher is already finished")
+        current = 0
+        val digest = FilenCryptoNative.dataHasherFinish(active)
+            ?: throw BackendException("native data hasher returned no digest")
+        val text = digest.decodeToString()
+        val separator = text.lastIndexOf(':')
+        if (separator <= 0) throw BackendException("native data hasher returned an unexpected digest")
+        return text.substring(0, separator) to text.substring(separator + 1)
+    }
 }

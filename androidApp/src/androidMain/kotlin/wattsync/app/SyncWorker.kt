@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import wattsync.core.filen.FilenLoginRejectedException
 import wattsync.core.spi.ValidationException
 import wattsync.core.sync.DeletionSafetyException
 import wattsync.core.sync.RunAlreadyInProgressException
@@ -27,6 +28,8 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             } catch (e: RunAlreadyInProgressException) {
                 Result.success()
             } catch (e: MissingCredentialException) {
+                Result.failure()
+            } catch (e: FilenLoginRejectedException) {
                 Result.failure()
             } catch (e: DeletionSafetyException) {
                 Result.failure()

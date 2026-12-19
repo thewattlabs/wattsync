@@ -27,25 +27,34 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 28.2.13676358
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Android SDK packages
+      - name: Setup Android SDK and NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
+          log-accepted-android-sdk-licenses: false
+      - name: Set Android NDK path
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: Build Android native libraries
         run: |
-          if [ -n "$ANDROID_NDK_ROOT" ]; then
-            rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
-            cargo install cargo-ndk --locked
-            cd crypto-core && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -o ./jniLibs build --release --features jni-bindings
-          else
-            echo "ANDROID_NDK_ROOT not set, skipping native library build"
-          fi
-      - name: Test core (JVM, incl. cryptofs interop) and build Android app
-        run: ./gradlew --console=plain :core:jvmTest :core:compileDebugKotlinAndroid :androidApp:testDebugUnitTest :androidApp:assembleDebug
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+          cd crypto-core && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -o ./jniLibs build --release --features jni-bindings
+      - name: Test core and build Android app
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g -Pkotlin.compiler.execution.strategy=in-process --console=plain :core:jvmTest :core:compileDebugKotlinAndroid :androidApp:testDebugUnitTest :androidApp:assembleDebug
+      - name: Verify native ABI packaging
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            unzip -l androidApp/build/outputs/apk/debug/androidApp-debug.apk | grep -q "lib/$abi/libwattsync_crypto.so"
+          done

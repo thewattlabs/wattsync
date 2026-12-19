@@ -29,7 +29,7 @@ kotlin {
             implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
             implementation("androidx.documentfile:documentfile:1.1.0")
             implementation("androidx.work:work-runtime-ktx:2.12.0")
-            implementation("io.ktor:ktor-client-okhttp:3.5.2")
+            implementation("io.ktor:ktor-client-okhttp:3.5.3")
         }
         androidUnitTest.dependencies {
             implementation(kotlin("test"))

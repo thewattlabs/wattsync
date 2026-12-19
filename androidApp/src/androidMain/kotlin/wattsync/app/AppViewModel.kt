@@ -51,6 +51,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             vaultMode = request.vaultMode,
             sourceEndpoint = request.source,
             targetEndpoint = request.target,
+            exclusions = request.exclusions,
         )
         pairs.add(pair)
         pairStore.save(pairs.toList())

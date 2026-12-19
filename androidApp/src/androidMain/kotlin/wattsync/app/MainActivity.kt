@@ -60,6 +60,26 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
     var showAddDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) {
+            appViewModel.warningMessage.value =
+                "Notification permission denied; sync runs will not show progress notifications."
+        }
+    }
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS,
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text("wattsync", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(8.dp))
@@ -123,6 +143,20 @@ fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
                 "mode: ${pair.mode}, conflicts: ${pair.conflictPolicy}, on delete: ${pair.deletionPolicy}",
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (source.rootPath.isNotBlank() || target.rootPath.isNotBlank()) {
+                val parts = buildList {
+                    if (source.rootPath.isNotBlank()) add("source subfolder: ${source.rootPath}")
+                    if (target.rootPath.isNotBlank()) add("target subfolder: ${target.rootPath}")
+                }
+                Text(parts.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+            }
+            if (pair.exclusions.isNotEmpty()) {
+                Text(
+                    "excluded: ${pair.exclusions.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
             if (pair.sourceVault || pair.targetVault) {
                 val sides = buildList {
                     if (pair.sourceVault) add("source")
@@ -194,6 +228,7 @@ fun AddPairDialog(
     var targetVaultPassphrase by remember { mutableStateOf("") }
     var saveCredentials by remember { mutableStateOf(false) }
     var allowMassDeletion by remember { mutableStateOf(false) }
+    var exclusionsText by remember { mutableStateOf("") }
     var pickingSource by remember { mutableStateOf(true) }
     val sourceCredentials = remember { CredentialState() }
     val targetCredentials = remember { CredentialState() }
@@ -368,6 +403,19 @@ fun AddPairDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                OutlinedTextField(
+                    value = exclusionsText,
+                    onValueChange = { exclusionsText = it },
+                    label = { Text("Exclusions (one pattern per line)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = false,
+                    minLines = 2,
+                )
+                Text(
+                    "Glob patterns: *.tmp, **/cache/**, build/**. " +
+                        "Excluded files are neither synced nor deleted.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Switch(checked = scheduleEnabled, onCheckedChange = { scheduleEnabled = it })
                     Text("Schedule periodic runs")
@@ -404,6 +452,9 @@ fun AddPairDialog(
                             vaultMode = vaultMode,
                             sourceVaultPassphrase = sourceVaultPassphrase.ifBlank { null },
                             targetVaultPassphrase = targetVaultPassphrase.ifBlank { null },
+                            exclusions = exclusionsText.lines()
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() },
                             credentials = runCredentials(sourceCredentials, targetCredentials),
                             saveCredentials = saveCredentials,
                         ),
@@ -450,8 +501,18 @@ private fun EndpointEditor(
             }
         }
         when (endpoint.type) {
-            BackendType.LOCAL -> Button(onClick = onPickLocal) {
-                Text(if (endpoint.location.isBlank()) "Pick local folder" else "Local folder selected")
+            BackendType.LOCAL -> {
+                Button(onClick = onPickLocal) {
+                    Text(if (endpoint.location.isBlank()) "Pick local folder" else "Local folder selected")
+                }
+                if (endpoint.location.isNotBlank()) {
+                    OutlinedTextField(
+                        value = endpoint.rootPath,
+                        onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                        label = { Text("Subfolder within picked folder (optional)") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
             BackendType.WEBDAV -> {
                 OutlinedTextField(
@@ -464,6 +525,12 @@ private fun EndpointEditor(
                     value = endpoint.username.orEmpty(),
                     onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
                     label = { Text("WebDAV username (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Subfolder on server (optional)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

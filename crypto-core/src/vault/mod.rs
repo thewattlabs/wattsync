@@ -4,7 +4,7 @@ pub mod masterkey;
 pub mod names;
 
 use data_encoding::BASE64;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rand::RngCore;
 use serde::Serialize;
 use sha2::Sha256;
@@ -16,7 +16,7 @@ pub const RAW_KEY_LEN: usize = 64;
 type HmacSha256 = Hmac<Sha256>;
 
 pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(key)
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key)
         .map_err(|e| CryptoError::Kdf(format!("hmac key: {e}")))?;
     mac.update(msg);
     Ok(mac.finalize().into_bytes().to_vec())

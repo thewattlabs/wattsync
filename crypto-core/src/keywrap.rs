@@ -1,18 +1,29 @@
-use aes_kw::KekAes256;
+use aes_kw::cipher::KeyInit;
+use aes_kw::KwAes256;
 
 use crate::error::CryptoError;
 use crate::keys::Kek;
 
+const IV_LEN: usize = 8;
+
 pub fn wrap_key(kek: &Kek, plaintext_key: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    KekAes256::from(kek.0)
-        .wrap_vec(plaintext_key)
-        .map_err(|e| CryptoError::Encryption(format!("{e:?}")))
+    let kw = KwAes256::new_from_slice(&kek.0)
+        .map_err(|e| CryptoError::Kdf(format!("aes-kw key: {e}")))?;
+    let mut buf = vec![0u8; plaintext_key.len() + IV_LEN];
+    let wrapped = kw
+        .wrap_key(plaintext_key, &mut buf)
+        .map_err(|e| CryptoError::Encryption(format!("{e:?}")))?;
+    Ok(wrapped.to_vec())
 }
 
 pub fn unwrap_key(kek: &Kek, wrapped_key: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    KekAes256::from(kek.0)
-        .unwrap_vec(wrapped_key)
-        .map_err(|e| CryptoError::Decryption(format!("{e:?}")))
+    let kw = KwAes256::new_from_slice(&kek.0)
+        .map_err(|e| CryptoError::Kdf(format!("aes-kw key: {e}")))?;
+    let mut buf = vec![0u8; wrapped_key.len().saturating_sub(IV_LEN)];
+    let unwrapped = kw
+        .unwrap_key(wrapped_key, &mut buf)
+        .map_err(|e| CryptoError::Decryption(format!("{e:?}")))?;
+    Ok(unwrapped.to_vec())
 }
 
 #[cfg(test)]

@@ -1,5 +1,4 @@
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 
 use crate::error::CryptoError;
@@ -36,9 +35,9 @@ impl AesKey {
 
     fn encrypt_block(&self, block: &mut [u8; BLOCK]) {
         match self {
-            Self::A128(c) => c.encrypt_block(GenericArray::from_mut_slice(&mut block[..])),
-            Self::A192(c) => c.encrypt_block(GenericArray::from_mut_slice(&mut block[..])),
-            Self::A256(c) => c.encrypt_block(GenericArray::from_mut_slice(&mut block[..])),
+            Self::A128(c) => c.encrypt_block(block.into()),
+            Self::A192(c) => c.encrypt_block(block.into()),
+            Self::A256(c) => c.encrypt_block(block.into()),
         }
     }
 }

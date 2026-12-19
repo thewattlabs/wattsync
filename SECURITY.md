@@ -33,13 +33,21 @@ described:
 - Only Cryptomator `SIV_GCM` vaults are supported; legacy `SIV_CTRMAC` vaults are refused
 - Legacy filen auth v1, metadata v1 and file encryption v1/v1.5 are refused
 - SFTP and filen overwrites are staged rather than atomic at the protocol level, so an interrupted run can leave a
-  parked copy or uncompleted remote chunks behind (it cannot lose the previous version)
-- Symlinks are skipped, and whole files are held in memory during transfer
+  parked copy or uncompleted remote chunks behind. A parked copy is restored at the start of the next run; the
+  previous version is never lost to an interrupted overwrite
+- Semantics of the exclusion patterns are `.gitignore`-like but not identical: matching is case-sensitive, there is
+  no negation (`!pattern`), and an exclusion protects a path from deletion without pruning it from the remote
+- Symlinks are skipped. filen and Cryptomator vault transfers still hold one whole file in memory at a time
+  (local, SFTP and WebDAV streams both directions)
+- A WebDAV upload is one PUT: a server that requires a known `Content-Length` gets it, but a server that rejects
+  streamed request bodies will refuse the transfer
+- An SFTP connection carries one transfer at a time; a copy inside one SFTP backend uses a second connection
 - The app has no on-device or emulator runtime test yet, and no live filen account is used in CI
 
 ## Hardening you can rely on
 
-- Scans are fail-closed: a failed listing aborts a run, and unreadable files are never treated as deletions
+- Scans are fail-closed: a failed listing aborts a run, unreadable files are never treated as deletions, and a
+  listing entry that falls outside a configured subfolder aborts the run instead of quietly disappearing
 - A deletion valve stops a run that would remove an entire folder or more than 25% of one side (minimum 5 files);
   the per-pair override is off by default
 - WebDAV refuses Basic credentials over plain `http://`, and vault KDF parameters from untrusted masterkey files are

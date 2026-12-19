@@ -17,16 +17,24 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
 
 ## Features
 
-- **Streaming transfers.** Files are copied in 64 KiB chunks with incremental SHA-256 — whole files are never
-  held in memory on backends that support streaming (local NIO/SAF, WebDAV downloads, SFTP). Vault and filen
-  transfers buffer per file (vault streaming is a follow-up).
-- **Staged writes.** Every file is written to a temporary name first and only moved into place after the transfer
-  completes; the previous target version is parked until the new one is in place.
-- **Exclusion patterns.** Per-pair glob patterns (`*.tmp`, `**/cache/**`, `build/**`) exclude files and folders
-  from both syncing and deletion.
-- **Subfolder scoping.** Each side can sync a subfolder of the picked/root folder, not just the root.
-- **Android background runs.** Scheduled runs use WorkManager; manual runs can use a foreground service with a
-  wake lock and progress notification.
+- **Streaming transfers.** Files are copied in 64 KiB chunks with incremental SHA-256, so a transfer costs one
+  buffer per direction instead of one copy of the file. Local NIO/SAF, SFTP and both WebDAV directions stream.
+  filen and Cryptomator vault transfers still buffer one file at a time (incremental encrypt/decrypt through JNI is
+  the follow-up).
+- **Staged writes.** Every file is written to a temporary name in the target directory first and only moved into
+  place after the transfer completes; the previous target version is parked until the new one is in place. If a run
+  is interrupted between parking and renaming, the next run restores the parked copy before it decides anything is
+  deleted.
+- **Cheap incremental backups.** An unchanged file costs one read of the source and no upload, so a nightly backup
+  no longer pushes the whole dataset again.
+- **Exclusion patterns.** Per-pair glob patterns with `.gitignore` semantics: a bare name (`cache`) excludes that
+  folder at any depth, a pattern with a slash is anchored to the pair root (`build/out`), `**` crosses folders
+  (`**/cache/**`), and matching is case-sensitive because the backends are. Excluded paths are never synced,
+  overwritten or deleted on either side.
+- **Subfolder scoping.** Each side can sync a subfolder of the picked/root folder, chosen in a folder browser that
+  works for local, WebDAV, filen and SFTP alike.
+- **Android background runs.** Scheduled runs promote the WorkManager worker to a `dataSync` foreground service, and
+  manual runs hold the foreground slot with a wake lock and a status notification while they run.
 
 ## Safety model
 
@@ -36,8 +44,11 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
   (minimum 5 files), and a backup whose source scans empty never empties the target. The per-pair
   "allow mass deletion" option overrides this and is off by default.
 - **Overwrites are staged.** Files are written to a temporary name and moved into place; on SAF, SFTP and filen the
-  previous target is parked and only removed once the new version is in place. filen deletions use the account
-  trash, not permanent delete.
+  previous target is parked and only removed once the new version is in place. A parked copy left behind by an
+  interrupted run is restored at the start of the next run, so it can never be read as a deletion. filen deletions
+  use the account trash, not permanent delete.
+- **Reserved names.** `.wattsync-tmp-*`, `*.wattsync-staged`, `*.wattsync-parked` and `.wattsync-versions/` are the
+  app's own working names; a user file with one of those names is invisible to a scan.
 - **One run per pair.** A file lock serialises manual and scheduled runs.
 - **Secrets** live in the Android Keystore (StrongBox preferred) and are never written to the transfer log; app
   backups and cleartext traffic are disabled, and WebDAV requires `https://` before Basic credentials are sent.

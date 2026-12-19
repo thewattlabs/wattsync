@@ -5,20 +5,12 @@
 //! - AES-128-ECB for key unwrapping (master key, node keys)
 //! - AES-128-CTR for file content encryption/decryption
 //! - AES- CBC for attribute encryption
-//! - RSA key handling for key sharing
 //! - TLV parsing for file attributes
 //!
 //! References:
 //! - https://github.com/meganz/sdk (official C++ SDK)
 //! - https://github.com/qgustavor/mega (megajs - JS implementation)
 //! - https://mega.io/developers
-
-#![allow(clippy::manual_is_multiple_of)]
-#![allow(clippy::manual_range_contains)]
-#![allow(clippy::needless_range_loop)]
-#![allow(clippy::useless_vec)]
-#![allow(clippy::chunks_exact_to_as_chunks)]
-#![allow(deprecated)]
 
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
@@ -61,33 +53,21 @@ pub fn derive_login_hash(master_key: &[u8], email: &str) -> Result<String, Crypt
     Ok(base64_encode_urlsafe(&hash[..16]))
 }
 
-/// Encrypt/decrypt with AES-128-ECB (used for key wrapping in Mega).
-/// Input must be a multiple of 16 bytes.
+/// Encrypt with AES-128-ECB (Mega wraps node keys this way).
 pub fn aes_ecb_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    if key.len() != 16 {
-        return Err(CryptoError::InvalidInput("ECB key must be 16 bytes".into()));
-    }
-    if data.is_empty() || data.len() % 16 != 0 {
-        return Err(CryptoError::InvalidInput(
-            "ECB data must be multiple of 16 bytes".into(),
-        ));
-    }
-    let cipher = Aes128::new_from_slice(key)
-        .map_err(|_| CryptoError::InvalidInput("invalid ECB key".into()))?;
-    let mut result = data.to_vec();
-    for chunk in result.chunks_exact_mut(16) {
-        let block = aes::Block::from_mut_slice(chunk);
-        cipher.encrypt_block(block);
-    }
-    Ok(result)
+    ecb(key, data, true)
 }
 
 /// Decrypt with AES-128-ECB.
 pub fn aes_ecb_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    ecb(key, data, false)
+}
+
+fn ecb(key: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>, CryptoError> {
     if key.len() != 16 {
         return Err(CryptoError::InvalidInput("ECB key must be 16 bytes".into()));
     }
-    if data.is_empty() || data.len() % 16 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
         return Err(CryptoError::InvalidInput(
             "ECB data must be multiple of 16 bytes".into(),
         ));
@@ -95,75 +75,71 @@ pub fn aes_ecb_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> 
     let cipher = Aes128::new_from_slice(key)
         .map_err(|_| CryptoError::InvalidInput("invalid ECB key".into()))?;
     let mut result = data.to_vec();
-    for chunk in result.chunks_exact_mut(16) {
-        let block = aes::Block::from_mut_slice(chunk);
-        cipher.decrypt_block(block);
+    for block in result.as_chunks_mut::<16>().0 {
+        let mut value = aes::Block::from(*block);
+        if encrypt {
+            cipher.encrypt_block(&mut value);
+        } else {
+            cipher.decrypt_block(&mut value);
+        }
+        *block = value.into();
     }
     Ok(result)
 }
 
 /// Encrypt file content with AES-128-CTR.
-/// The key is 32 bytes: first 16 bytes are the AES key, last 16 bytes contain the nonce/counter.
-/// Mega uses the second 16 bytes as the initial counter block (big-endian increment).
+/// The key is 32 bytes: the first 16 are the AES key, the last 16 the initial counter block.
 pub fn aes_ctr_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     if key.len() != 32 {
         return Err(CryptoError::InvalidInput("CTR key must be 32 bytes".into()));
     }
-    let aes_key = &key[..16];
-    let counter_init = &key[16..];
-    let cipher = Aes128::new_from_slice(aes_key)
+    let cipher = Aes128::new_from_slice(&key[..16])
         .map_err(|_| CryptoError::InvalidInput("invalid CTR key".into()))?;
-    let mut result = Vec::with_capacity(data.len());
     let mut counter = [0u8; 16];
-    counter.copy_from_slice(counter_init);
+    counter.copy_from_slice(&key[16..]);
+    let mut result = Vec::with_capacity(data.len());
     for chunk in data.chunks(16) {
-        let mut ks = counter;
-        cipher.encrypt_block((&mut ks).into());
-        for (i, &byte) in chunk.iter().enumerate() {
-            result.push(byte ^ ks[i]);
+        let mut block = aes::Block::from(counter);
+        cipher.encrypt_block(&mut block);
+        let keystream: [u8; 16] = block.into();
+        for (byte, mask) in chunk.iter().zip(keystream.iter()) {
+            result.push(byte ^ mask);
         }
         increment_counter(&mut counter);
     }
     Ok(result)
 }
 
-/// Decrypt file content with AES-128-CTR (same operation as encrypt for CTR mode).
+/// Decrypt file content with AES-128-CTR (the same operation as `aes_ctr_encrypt`).
 pub fn aes_ctr_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     aes_ctr_encrypt(key, data)
 }
 
 fn increment_counter(counter: &mut [u8; 16]) {
-    for i in (0..16).rev() {
-        counter[i] = counter[i].wrapping_add(1);
-        if counter[i] != 0 {
+    for byte in counter.iter_mut().rev() {
+        *byte = byte.wrapping_add(1);
+        if *byte != 0 {
             break;
         }
     }
 }
 
-/// Encrypt attributes with AES-128-CBC using a zero IV.
-/// Input is padded to a multiple of 16 bytes with zeros.
+/// Encrypt attributes with AES-128-CBC and a zero IV, behind Mega's `MEGA` prefix.
 pub fn encrypt_attributes(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
     if key.len() != 16 {
         return Err(CryptoError::InvalidInput(
             "attribute key must be 16 bytes".into(),
         ));
     }
-    let mut padded = plaintext.to_vec();
-    let pad_len = 16 - (padded.len() % 16);
-    if pad_len < 16 {
-        padded.extend_from_slice(&vec![0u8; pad_len]);
-    }
-    // Add a full block of zeros if already aligned (Mega convention)
-    if padded.len() == plaintext.len() {
-        padded.extend_from_slice(&vec![0u8; 16]);
-    }
-    // Prefix with "MEGA" magic
+    let mut body = plaintext.to_vec();
+    let body_pad = 16 - (body.len() % 16);
+    body.resize(body.len() + body_pad, 0);
+
     let mut prefixed = b"MEGA".to_vec();
-    prefixed.extend_from_slice(&padded);
-    // Pad to multiple of 16
-    while prefixed.len() % 16 != 0 {
-        prefixed.push(0);
+    prefixed.extend_from_slice(&body);
+    let prefixed_pad = 16 - (prefixed.len() % 16);
+    if prefixed_pad < 16 {
+        prefixed.resize(prefixed.len() + prefixed_pad, 0);
     }
     aes_cbc_encrypt(key, &prefixed)
 }
@@ -179,7 +155,6 @@ pub fn decrypt_attributes(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Cryp
     if decrypted.len() < 4 || &decrypted[..4] != b"MEGA" {
         return Err(CryptoError::InvalidInput("invalid attribute magic".into()));
     }
-    // Strip trailing zeros
     let mut end = decrypted.len();
     while end > 4 && decrypted[end - 1] == 0 {
         end -= 1;
@@ -187,9 +162,9 @@ pub fn decrypt_attributes(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Cryp
     Ok(decrypted[4..end].to_vec())
 }
 
-/// AES-128-CBC encryption with zero IV.
+/// AES-128-CBC encryption with the zero IV Mega uses for attributes.
 fn aes_cbc_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    if data.len() % 16 != 0 {
+    if !data.len().is_multiple_of(16) {
         return Err(CryptoError::InvalidInput(
             "CBC data must be multiple of 16".into(),
         ));
@@ -197,22 +172,23 @@ fn aes_cbc_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let cipher = Aes128::new_from_slice(key)
         .map_err(|_| CryptoError::InvalidInput("invalid CBC key".into()))?;
     let mut result = Vec::with_capacity(data.len());
-    let mut prev = [0u8; 16];
-    for chunk in data.chunks_exact(16) {
-        let mut block = [0u8; 16];
-        for i in 0..16 {
-            block[i] = chunk[i] ^ prev[i];
+    let mut previous = [0u8; 16];
+    for block in data.as_chunks::<16>().0 {
+        let mut chained = *block;
+        for (byte, feedback) in chained.iter_mut().zip(previous.iter()) {
+            *byte ^= feedback;
         }
-        cipher.encrypt_block((&mut block).into());
-        prev = block;
-        result.extend_from_slice(&prev);
+        let mut encrypted = aes::Block::from(chained);
+        cipher.encrypt_block(&mut encrypted);
+        previous = encrypted.into();
+        result.extend_from_slice(&previous);
     }
     Ok(result)
 }
 
-/// AES-128-CBC decryption with zero IV.
+/// AES-128-CBC decryption with the zero IV Mega uses for attributes.
 fn aes_cbc_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    if data.len() % 16 != 0 {
+    if !data.len().is_multiple_of(16) {
         return Err(CryptoError::InvalidInput(
             "CBC data must be multiple of 16".into(),
         ));
@@ -220,17 +196,16 @@ fn aes_cbc_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let cipher = Aes128::new_from_slice(key)
         .map_err(|_| CryptoError::InvalidInput("invalid CBC key".into()))?;
     let mut result = Vec::with_capacity(data.len());
-    let mut prev = [0u8; 16];
-    for chunk in data.chunks_exact(16) {
-        let mut block_bytes = [0u8; 16];
-        block_bytes.copy_from_slice(chunk);
-        let saved = block_bytes;
-        cipher.decrypt_block((&mut block_bytes).into());
-        let decrypted = block_bytes;
-        for i in 0..16 {
-            result.push(decrypted[i] ^ prev[i]);
+    let mut previous = [0u8; 16];
+    for block in data.as_chunks::<16>().0 {
+        let ciphertext = *block;
+        let mut decrypted = aes::Block::from(ciphertext);
+        cipher.decrypt_block(&mut decrypted);
+        let plaintext: [u8; 16] = decrypted.into();
+        for (byte, feedback) in plaintext.iter().zip(previous.iter()) {
+            result.push(byte ^ feedback);
         }
-        prev = saved;
+        previous = ciphertext;
     }
     Ok(result)
 }
@@ -350,293 +325,6 @@ fn fill_random(buf: &mut [u8]) -> Result<(), CryptoError> {
     Ok(())
 }
 
-// ============================================================================
-// RSA key sharing (for Mega shared nodes)
-// Implemented with num-bigint since the `rsa` crate was removed due to
-// RUSTSEC-2023-0071. Uses simplified RSA without OAEP padding, matching
-// Mega's legacy key sharing format.
-// ============================================================================
-
-use num_bigint::{BigInt, BigUint, Sign};
-use num_traits::{One, Zero};
-
-/// RSA key pair for Mega key sharing.
-pub struct MegaRsaKeyPair {
-    pub n: BigUint,
-    pub e: BigUint,
-    pub d: BigUint,
-    pub p: BigUint,
-    pub q: BigUint,
-}
-
-/// RSA public key (n, e) for sharing.
-pub struct MegaRsaPublicKey {
-    pub n: BigUint,
-    pub e: BigUint,
-}
-
-impl MegaRsaKeyPair {
-    /// Extract the public key component.
-    pub fn public_key(&self) -> MegaRsaPublicKey {
-        MegaRsaPublicKey {
-            n: self.n.clone(),
-            e: self.e.clone(),
-        }
-    }
-
-    /// Serialize private key components as Mega format: p, q, d as base64url.
-    pub fn serialize_private(&self) -> String {
-        let p_bytes = self.p.to_bytes_be();
-        let q_bytes = self.q.to_bytes_be();
-        let d_bytes = self.d.to_bytes_be();
-        let mut result = Vec::new();
-        result.extend_from_slice(&(p_bytes.len() as u16).to_be_bytes());
-        result.extend_from_slice(&p_bytes);
-        result.extend_from_slice(&(q_bytes.len() as u16).to_be_bytes());
-        result.extend_from_slice(&q_bytes);
-        result.extend_from_slice(&(d_bytes.len() as u16).to_be_bytes());
-        result.extend_from_slice(&d_bytes);
-        base64_encode_urlsafe(&result)
-    }
-
-    /// Serialize public key as Mega format: n, e as base64url.
-    pub fn serialize_public(&self) -> String {
-        let n_bytes = self.n.to_bytes_be();
-        let e_bytes = self.e.to_bytes_be();
-        let mut result = Vec::new();
-        result.extend_from_slice(&(n_bytes.len() as u16).to_be_bytes());
-        result.extend_from_slice(&n_bytes);
-        result.extend_from_slice(&(e_bytes.len() as u16).to_be_bytes());
-        result.extend_from_slice(&e_bytes);
-        base64_encode_urlsafe(&result)
-    }
-}
-
-/// Generate an RSA key pair for Mega key sharing.
-/// Uses e=65537. For testing, use smaller bit sizes (512+).
-/// Note: Prime generation with Miller-Rabin is slow for large keys.
-/// Production use should use a dedicated RSA library.
-pub fn generate_rsa_keypair(bits: usize) -> Result<MegaRsaKeyPair, CryptoError> {
-    if bits < 256 || bits > 4096 {
-        return Err(CryptoError::InvalidInput(
-            "RSA bits must be 256-4096".into(),
-        ));
-    }
-    let e = BigUint::from(65537u32);
-
-    let p = generate_prime(bits / 2)?;
-    let q = generate_prime(bits / 2)?;
-    if p == q {
-        return generate_rsa_keypair(bits); // Retry with new primes
-    }
-
-    let n = &p * &q;
-    let phi = (&p - BigUint::one()) * (&q - BigUint::one());
-
-    let d = mod_inverse(&e, &phi)
-        .ok_or_else(|| CryptoError::Kdf("e is not invertible mod phi".into()))?;
-
-    Ok(MegaRsaKeyPair { n, e, d, p, q })
-}
-
-/// Encrypt data with RSA public key.
-/// Input is treated as a big-endian integer.
-pub fn rsa_encrypt(public_key: &MegaRsaPublicKey, data: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let m = BigUint::from_bytes_be(data);
-    if m >= public_key.n {
-        return Err(CryptoError::InvalidInput(
-            "message too large for RSA key".into(),
-        ));
-    }
-    let c = m.modpow(&public_key.e, &public_key.n);
-    let result = c.to_bytes_be();
-    let key_bytes = (public_key.n.bits() as usize).div_ceil(8);
-    if result.len() < key_bytes {
-        let mut padded = vec![0u8; key_bytes - result.len()];
-        padded.extend_from_slice(&result);
-        Ok(padded)
-    } else {
-        Ok(result)
-    }
-}
-
-/// Decrypt data with RSA private key.
-pub fn rsa_decrypt(keypair: &MegaRsaKeyPair, data: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let c = BigUint::from_bytes_be(data);
-    if c >= keypair.n {
-        return Err(CryptoError::InvalidInput(
-            "ciphertext too large for RSA key".into(),
-        ));
-    }
-    let m = c.modpow(&keypair.d, &keypair.n);
-    Ok(m.to_bytes_be())
-}
-
-/// Parse a Mega-format RSA public key from base64url.
-pub fn parse_rsa_public_key(data: &str) -> Result<MegaRsaPublicKey, CryptoError> {
-    let bytes = base64_decode_urlsafe(data)?;
-    if bytes.len() < 4 {
-        return Err(CryptoError::InvalidInput("RSA public key too short".into()));
-    }
-    let n_len = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
-    if bytes.len() < 2 + n_len + 2 {
-        return Err(CryptoError::InvalidInput("RSA public key truncated".into()));
-    }
-    let n = BigUint::from_bytes_be(&bytes[2..2 + n_len]);
-    let e_len_pos = 2 + n_len;
-    let e_len = u16::from_be_bytes([bytes[e_len_pos], bytes[e_len_pos + 1]]) as usize;
-    if bytes.len() < e_len_pos + 2 + e_len {
-        return Err(CryptoError::InvalidInput("RSA public key truncated".into()));
-    }
-    let e = BigUint::from_bytes_be(&bytes[e_len_pos + 2..e_len_pos + 2 + e_len]);
-    Ok(MegaRsaPublicKey { n, e })
-}
-
-/// Parse a Mega-format RSA private key from base64url.
-pub fn parse_rsa_private_key(data: &str) -> Result<MegaRsaKeyPair, CryptoError> {
-    let bytes = base64_decode_urlsafe(data)?;
-    if bytes.len() < 6 {
-        return Err(CryptoError::InvalidInput(
-            "RSA private key too short".into(),
-        ));
-    }
-    let mut offset = 2;
-    let p_len = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
-    if bytes.len() < offset + p_len + 2 {
-        return Err(CryptoError::InvalidInput(
-            "RSA private key truncated".into(),
-        ));
-    }
-    let p = BigUint::from_bytes_be(&bytes[offset..offset + p_len]);
-    offset += p_len;
-    let q_len = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as usize;
-    offset += 2;
-    if bytes.len() < offset + q_len + 2 {
-        return Err(CryptoError::InvalidInput(
-            "RSA private key truncated".into(),
-        ));
-    }
-    let q = BigUint::from_bytes_be(&bytes[offset..offset + q_len]);
-    offset += q_len;
-    let d_len = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as usize;
-    offset += 2;
-    if bytes.len() < offset + d_len {
-        return Err(CryptoError::InvalidInput(
-            "RSA private key truncated".into(),
-        ));
-    }
-    let d = BigUint::from_bytes_be(&bytes[offset..offset + d_len]);
-    let n = &p * &q;
-    let e = BigUint::from(65537u32);
-    Ok(MegaRsaKeyPair { n, e, d, p, q })
-}
-
-/// Encrypt a node key for sharing with another user's RSA public key.
-pub fn share_node_key(
-    node_key: &[u8],
-    recipient_public_key: &MegaRsaPublicKey,
-) -> Result<String, CryptoError> {
-    let encrypted = rsa_encrypt(recipient_public_key, node_key)?;
-    Ok(base64_encode_urlsafe(&encrypted))
-}
-
-/// Decrypt a shared node key using our RSA private key.
-pub fn unshare_node_key(
-    encrypted_key: &str,
-    keypair: &MegaRsaKeyPair,
-) -> Result<Vec<u8>, CryptoError> {
-    let encrypted = base64_decode_urlsafe(encrypted_key)?;
-    rsa_decrypt(keypair, &encrypted)
-}
-
-// --- Prime generation and modular arithmetic helpers ---
-
-fn generate_prime(bits: usize) -> Result<BigUint, CryptoError> {
-    use rand::RngCore;
-    let mut rng = rand::rngs::OsRng;
-    let bytes_needed = bits.div_ceil(8);
-    for _ in 0..500 {
-        let mut candidate_bytes = vec![0u8; bytes_needed];
-        rng.try_fill_bytes(&mut candidate_bytes)
-            .map_err(|e| CryptoError::Kdf(format!("randomness failed: {e}")))?;
-        candidate_bytes[0] |= 0x80;
-        let last = candidate_bytes.len() - 1;
-        candidate_bytes[last] |= 1;
-        let candidate = BigUint::from_bytes_be(&candidate_bytes);
-        if is_probable_prime(&candidate, 10) {
-            return Ok(candidate);
-        }
-    }
-    Err(CryptoError::Kdf("failed to generate prime".into()))
-}
-
-fn is_probable_prime(n: &BigUint, rounds: usize) -> bool {
-    if n < &BigUint::from(2u32) {
-        return false;
-    }
-    if n == &BigUint::from(2u32) || n == &BigUint::from(3u32) {
-        return true;
-    }
-    if n % BigUint::from(2u32) == BigUint::zero() {
-        return false;
-    }
-
-    let one = BigUint::one();
-    let two = BigUint::from(2u32);
-    let n_minus_one = n - &one;
-    let mut d = n_minus_one.clone();
-    let mut r = 0usize;
-    while &d % &two == BigUint::zero() {
-        d /= &two;
-        r += 1;
-    }
-
-    use rand::RngCore;
-    let mut rng = rand::rngs::OsRng;
-    'outer: for _ in 0..rounds {
-        let n_bytes = n.to_bytes_be();
-        let mut a_bytes = vec![0u8; n_bytes.len()];
-        if rng.try_fill_bytes(&mut a_bytes).is_err() {
-            return false;
-        }
-        let a = BigUint::from_bytes_be(&a_bytes) % (n - BigUint::from(3u32)) + &two;
-
-        let mut x = a.modpow(&d, n);
-        if x == one || x == n_minus_one {
-            continue;
-        }
-        for _ in 0..r.saturating_sub(1) {
-            x = (&x * &x) % n;
-            if x == n_minus_one {
-                continue 'outer;
-            }
-        }
-        return false;
-    }
-    true
-}
-
-fn mod_inverse(a: &BigUint, m: &BigUint) -> Option<BigUint> {
-    let a_int = BigInt::from_biguint(Sign::Plus, a.clone());
-    let m_int = BigInt::from_biguint(Sign::Plus, m.clone());
-    let (g, x, _) = extended_gcd_int(&a_int, &m_int);
-    if g != BigInt::from(1) {
-        None
-    } else {
-        let result = ((x % &m_int) + &m_int) % &m_int;
-        result.to_biguint()
-    }
-}
-
-fn extended_gcd_int(a: &BigInt, b: &BigInt) -> (BigInt, BigInt, BigInt) {
-    if b.is_zero() {
-        return (a.clone(), BigInt::from(1), BigInt::from(0));
-    }
-    let (g, x, y) = extended_gcd_int(b, &(a % b));
-    let q = a / b;
-    (g, y.clone(), x - q * y)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,76 +433,5 @@ mod tests {
             hex::encode(&hash),
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
-    }
-
-    #[test]
-    fn test_rsa_keypair_generation() {
-        // Use 512-bit keys for fast testing
-        let keypair = generate_rsa_keypair(512).unwrap();
-        assert!(keypair.n.bits() >= 511);
-        assert_eq!(keypair.e, BigUint::from(65537u32));
-        assert!(!keypair.d.is_zero());
-        assert!(!keypair.p.is_zero());
-        assert!(!keypair.q.is_zero());
-        assert_eq!(keypair.n, &keypair.p * &keypair.q);
-    }
-
-    #[test]
-    fn test_rsa_encrypt_decrypt_roundtrip() {
-        let keypair = generate_rsa_keypair(512).unwrap();
-        let public_key = keypair.public_key();
-        let message = b"hello";
-        let encrypted = rsa_encrypt(&public_key, message).unwrap();
-        assert_ne!(encrypted, message);
-        let decrypted = rsa_decrypt(&keypair, &encrypted).unwrap();
-        assert_eq!(decrypted, message);
-    }
-
-    #[test]
-    fn test_rsa_serialize_parse_public_key() {
-        let keypair = generate_rsa_keypair(512).unwrap();
-        let serialized = keypair.serialize_public();
-        let parsed = parse_rsa_public_key(&serialized).unwrap();
-        assert_eq!(parsed.n, keypair.n);
-        assert_eq!(parsed.e, keypair.e);
-    }
-
-    #[test]
-    fn test_rsa_serialize_parse_private_key() {
-        let keypair = generate_rsa_keypair(512).unwrap();
-        let serialized = keypair.serialize_private();
-        let parsed = parse_rsa_private_key(&serialized).unwrap();
-        assert_eq!(parsed.n, keypair.n);
-        assert_eq!(parsed.d, keypair.d);
-        assert_eq!(parsed.p, keypair.p);
-        assert_eq!(parsed.q, keypair.q);
-    }
-
-    #[test]
-    fn test_rsa_share_unshare_node_key() {
-        let keypair = generate_rsa_keypair(512).unwrap();
-        let public_key = keypair.public_key();
-        let node_key = generate_node_key().unwrap();
-
-        let shared = share_node_key(&node_key, &public_key).unwrap();
-        let unshared = unshare_node_key(&shared, &keypair).unwrap();
-        assert_eq!(unshared, node_key);
-    }
-
-    #[test]
-    fn test_rsa_encrypt_rejects_oversized_message() {
-        let keypair = generate_rsa_keypair(512).unwrap();
-        let public_key = keypair.public_key();
-        // Message larger than the modulus
-        let large_message = vec![0xFFu8; 128];
-        assert!(rsa_encrypt(&public_key, &large_message).is_err());
-    }
-
-    #[test]
-    fn test_rsa_parse_rejects_invalid_data() {
-        assert!(parse_rsa_public_key("invalid").is_err());
-        assert!(parse_rsa_public_key("").is_err());
-        assert!(parse_rsa_private_key("invalid").is_err());
-        assert!(parse_rsa_private_key("").is_err());
     }
 }

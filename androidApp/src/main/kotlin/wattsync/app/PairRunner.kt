@@ -14,8 +14,6 @@ import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.log.FileTransferLogStore
 import wattsync.core.local.SafLocalBackend
-import wattsync.core.mega.JniMegaCrypto
-import wattsync.core.mega.MegaBackend
 import wattsync.core.model.BackendType
 import wattsync.core.model.EndpointRef
 import wattsync.core.model.PassphraseHandling
@@ -56,7 +54,6 @@ class PairRunner(context: Context) : Closeable {
     private val secretStore = AndroidKeystoreSecretStore(appContext)
     private val vaultCrypto = JniVaultCrypto()
     private val filenCrypto = JniFilenCrypto()
-    private val megaCrypto = JniMegaCrypto()
     private val hasher = MessageDigestHasher()
 
     suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String =
@@ -198,22 +195,6 @@ class PairRunner(context: Context) : Closeable {
                 )
             }
             SftpBackend(config).also { openSftp.add(it) }
-        }
-        BackendType.MEGA_IO -> {
-            val username = endpoint.username?.takeIf { it.isNotBlank() }
-                ?: throw MissingCredentialException("Mega.io email is missing for the $side side")
-            val password = credentials.password
-                ?: secretStore.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
-                ?: throw MissingCredentialException(
-                    "Mega.io password is missing for the $side side; enter it and save it in Keystore",
-                )
-            MegaBackend.connect(
-                client,
-                megaCrypto,
-                username,
-                password,
-                rootPath = endpoint.rootPath.ifBlank { "/" },
-            )
         }
     }
 

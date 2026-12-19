@@ -3,15 +3,14 @@ package wattsync.core.mega
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.header
-import io.ktor.client.request.parameter
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.encodeURLParameter
 import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -24,8 +23,10 @@ import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ValidationException
 
 private const val DEFAULT_API_BASE = "https://g.api.mega.co.nz"
+private const val ATTRIBUTE_KEY_LEN = 16
 
 class MegaBackend private constructor(
     private val client: HttpClient,
@@ -59,8 +60,7 @@ class MegaBackend private constructor(
             .filter { it.parentHandle == parentHandle }
             .map { node ->
                 val nodePath = if (path.isEmpty()) node.name else "$path/${node.name}"
-                pathToHandle[nodePath] = node.handle
-                handleToPath[node.handle] = nodePath
+                remember(nodePath, node.handle)
                 FileEntry(
                     path = nodePath,
                     isDirectory = node.isFolder,
@@ -125,7 +125,7 @@ class MegaBackend private constructor(
         val encryptedKey = crypto.aesEcbEncrypt(masterKey, nodeKey)
         val attributes = buildJsonObject { put("n", name) }.toString()
         val encryptedAttrs = crypto.encryptAttributes(
-            nodeKey.copyOfRange(0, 16),
+            attributeKey(nodeKey),
             attributes.encodeToByteArray(),
         )
         completeUpload(
@@ -136,8 +136,7 @@ class MegaBackend private constructor(
             encrypted.size.toLong(),
         )
         val nodePath = if (parentPath.isEmpty()) name else "$parentPath/$name"
-        pathToHandle[nodePath] = fileHandle
-        handleToPath[fileHandle] = nodePath
+        remember(nodePath, fileHandle)
         nodeCache[fileHandle] = MegaNode(
             handle = fileHandle,
             parentHandle = parentHandle,
@@ -152,15 +151,17 @@ class MegaBackend private constructor(
     override suspend fun delete(path: String, recursive: Boolean) {
         ensureNodesFetched()
         val handle = resolveHandle(path)
+        val node = nodeCache[handle]
+            ?: throw NotFoundException("Node not found: $path")
+        if (node.isFolder && !recursive && hasChildren(handle)) {
+            throw ValidationException("Refusing to delete a non-empty folder without recursive: $path")
+        }
         apiRequest(buildJsonObject {
             put("a", "d")
             put("n", handle)
         })
         nodeCache.remove(handle)
-        val removedPath = handleToPath.remove(handle)
-        if (removedPath != null) {
-            pathToHandle.remove(removedPath)
-        }
+        forget(handle)
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
@@ -174,7 +175,7 @@ class MegaBackend private constructor(
         val nodeKey = node.nodeKey ?: throw BackendException("No node key for: $sourcePath")
         val attributes = buildJsonObject { put("n", targetName) }.toString()
         val encryptedAttrs = crypto.encryptAttributes(
-            nodeKey.copyOfRange(0, 16),
+            attributeKey(nodeKey),
             attributes.encodeToByteArray(),
         )
         apiRequest(buildJsonObject {
@@ -183,11 +184,9 @@ class MegaBackend private constructor(
             put("t", targetParentHandle)
             put("at", crypto.base64EncodeUrlsafe(encryptedAttrs))
         })
-        val oldPath = handleToPath[handle]
-        if (oldPath != null) pathToHandle.remove(oldPath)
         val newPath = if (targetParentPath.isEmpty()) targetName else "$targetParentPath/$targetName"
-        pathToHandle[newPath] = handle
-        handleToPath[handle] = newPath
+        forget(handle)
+        remember(newPath, handle)
         nodeCache[handle] = node.copy(
             parentHandle = targetParentHandle,
             name = targetName,
@@ -199,10 +198,13 @@ class MegaBackend private constructor(
         val parentPath = Paths.parent(path)
         val name = Paths.name(path)
         val parentHandle = resolveHandle(parentPath)
-        val nodeKey = crypto.generateRandomKey()
+        val nodeKey = crypto.generateNodeKey()
         val encryptedKey = crypto.aesEcbEncrypt(masterKey, nodeKey)
         val attributes = buildJsonObject { put("n", name) }.toString()
-        val encryptedAttrs = crypto.encryptAttributes(nodeKey, attributes.encodeToByteArray())
+        val encryptedAttrs = crypto.encryptAttributes(
+            attributeKey(nodeKey),
+            attributes.encodeToByteArray(),
+        )
         val response = apiRequest(buildJsonObject {
             put("a", "p")
             put("t", parentHandle)
@@ -215,8 +217,7 @@ class MegaBackend private constructor(
             ?.jsonObject?.get("h")?.jsonPrimitive?.content
             ?: throw BackendException("CreateDirectory failed: no handle returned")
         val nodePath = if (parentPath.isEmpty()) name else "$parentPath/$name"
-        pathToHandle[nodePath] = handle
-        handleToPath[handle] = nodePath
+        remember(nodePath, handle)
         nodeCache[handle] = MegaNode(
             handle = handle,
             parentHandle = parentHandle,
@@ -228,24 +229,48 @@ class MegaBackend private constructor(
         )
     }
 
-    private fun resolveHandle(path: String): String {
-        val normalized = Paths.normalize(path)
-        if (normalized.isEmpty()) {
-            return pathToHandle[""]
-                ?: throw BackendException("Root handle not initialized")
-        }
-        return pathToHandle[normalized]
-            ?: throw NotFoundException("Path not found: $path")
+    /** Every path this backend answers is relative to the configured root, never to the account. */
+    private fun scoped(path: String): String = Paths.normalize(Paths.join(rootPath, path))
+
+    private fun resolveHandle(path: String): String =
+        pathToHandle[scoped(path)] ?: throw NotFoundException("Path not found: $path")
+
+    private fun remember(path: String, handle: String) {
+        pathToHandle[scoped(path)] = handle
+        handleToPath[handle] = path
     }
 
+    private fun forget(handle: String) {
+        val path = handleToPath.remove(handle) ?: return
+        pathToHandle.remove(scoped(path))
+    }
+
+    private fun hasChildren(handle: String): Boolean =
+        nodeCache.values.any { it.parentHandle == handle }
+
+    /** Mega encrypts attributes with the first half of the node key, which is AES-128 regardless. */
+    private fun attributeKey(nodeKey: ByteArray): ByteArray {
+        if (nodeKey.size < ATTRIBUTE_KEY_LEN) {
+            throw BackendException("Mega node key is too short to encrypt attributes")
+        }
+        return nodeKey.copyOf(ATTRIBUTE_KEY_LEN)
+    }
+
+    /**
+     * The whole node tree is fetched once, and only a complete listing is accepted: a response
+     * without `f` used to degrade into an empty tree, which makes every target file look deleted
+     * to the engines. The flag is set last so a failed fetch is retried rather than remembered.
+     */
     private suspend fun ensureNodesFetched() {
         if (nodesFetched) return
-        nodesFetched = true
         val response = apiRequest(buildJsonObject {
             put("a", "f")
             put("c", 1)
         })
-        val files = response.jsonObject["f"]?.jsonArray ?: return
+        val files = response.jsonObject["f"]?.jsonArray
+            ?: throw BackendException("Mega node listing failed: the response carries no file list")
+
+        val fetched = mutableMapOf<String, MegaNode>()
         for (file in files) {
             val obj = file.jsonObject
             val handle = obj["h"]?.jsonPrimitive?.content ?: continue
@@ -255,30 +280,17 @@ class MegaBackend private constructor(
             val size = obj["s"]?.jsonPrimitive?.longOrNull ?: 0
             val modifiedAt = obj["ts"]?.jsonPrimitive?.longOrNull?.let { it * 1000 }
             val isFolder = obj["t"]?.jsonPrimitive?.content == "1"
-            if (parentHandle == null) {
-                pathToHandle[""] = handle
-                handleToPath[handle] = ""
+            val nodeKey = encryptedKey?.let { key ->
+                unwrapNodeKey(key) ?: throw BackendException(
+                    "Mega node $handle carries a key this client cannot unwrap; shared nodes need RSA key exchange",
+                )
             }
-            val nodeKey = if (encryptedKey != null && !isFolder) {
-                try {
-                    val keyBase64 = encryptedKey.substringAfter(':')
-                    val keyBytes = crypto.base64DecodeUrlsafe(keyBase64)
-                    crypto.unwrapNodeKey(keyBytes, masterKey)
-                } catch (e: Exception) {
-                    null
-                }
-            } else null
-            val name = if (encryptedAttrs != null && nodeKey != null) {
-                try {
-                    val attrBytes = crypto.base64DecodeUrlsafe(encryptedAttrs)
-                    val decrypted = crypto.decryptAttributes(nodeKey.copyOfRange(0, 16), attrBytes)
-                    json.parseToJsonElement(decrypted.decodeToString())
-                        .jsonObject["n"]?.jsonPrimitive?.content ?: handle
-                } catch (e: Exception) {
-                    handle
-                }
-            } else handle
-            nodeCache[handle] = MegaNode(
+            // A node whose attributes cannot be read keeps its handle as a stable name, so a run
+            // never invents a new path for it on every attempt.
+            val name = nodeKey
+                ?.let { key -> decryptName(key, encryptedAttrs) }
+                ?: handle
+            fetched[handle] = MegaNode(
                 handle = handle,
                 parentHandle = parentHandle,
                 name = name,
@@ -287,6 +299,33 @@ class MegaBackend private constructor(
                 nodeKey = nodeKey,
                 modifiedAt = modifiedAt,
             )
+        }
+
+        val root = fetched.values.firstOrNull { it.parentHandle == null }
+            ?: throw BackendException("Mega node listing failed: no root node in the response")
+        nodeCache.putAll(fetched)
+        remember("", root.handle)
+        nodesFetched = true
+    }
+
+    private fun unwrapNodeKey(encryptedKey: String): ByteArray? = try {
+        val keyBase64 = encryptedKey.substringAfter(':')
+        crypto.unwrapNodeKey(crypto.base64DecodeUrlsafe(keyBase64), masterKey)
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun decryptName(nodeKey: ByteArray, encryptedAttrs: String?): String? {
+        if (encryptedAttrs == null) return null
+        return try {
+            val decrypted = crypto.decryptAttributes(
+                attributeKey(nodeKey),
+                crypto.base64DecodeUrlsafe(encryptedAttrs),
+            )
+            json.parseToJsonElement(decrypted.decodeToString())
+                .jsonObject["n"]?.jsonPrimitive?.content
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -329,7 +368,7 @@ class MegaBackend private constructor(
     }
 
     private suspend fun apiRequest(body: JsonElement): JsonElement {
-        val response = client.request("$apiBase/cs?id=${sessionId}") {
+        val response = client.request("$apiBase/cs?id=${sessionId.encodeURLParameter()}") {
             method = HttpMethod.Post
             header(HttpHeaders.ContentType, "application/json")
             setBody("[${body}]")
@@ -360,10 +399,15 @@ class MegaBackend private constructor(
         ): MegaBackend {
             val masterKey = crypto.deriveMasterKey(email, password)
             val loginHash = crypto.deriveLoginHash(masterKey, email)
+            val login = buildJsonObject {
+                put("a", "us")
+                put("user", email)
+                put("uh", loginHash)
+            }
             val response = client.request("$apiBase/cs") {
                 method = HttpMethod.Post
                 header(HttpHeaders.ContentType, "application/json")
-                setBody("[{\"a\":\"us\",\"user\":\"${email}\",\"uh\":\"$loginHash\"}]")
+                setBody("[$login]")
             }
             if (!response.status.isSuccess()) {
                 throw BackendException("Mega login failed: ${response.status}")

@@ -5,7 +5,6 @@ enum class BackendType {
     WEBDAV,
     FILEN_IO,
     SFTP,
-    MEGA_IO,
 }
 
 enum class SyncMode {

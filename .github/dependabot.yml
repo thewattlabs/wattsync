@@ -9,6 +9,9 @@ updates:
       androidx:
         patterns:
           - "androidx.*"
+      compose:
+        patterns:
+          - "org.jetbrains.compose*"
       kotlin:
         patterns:
           - "org.jetbrains.kotlin*"
@@ -19,10 +22,18 @@ updates:
       # AGP 10+ and Gradle 10+ will require another deliberate migration.
       - dependency-name: "com.android.application"
         versions: [">=10.0.0"]
-      - dependency-name: "com.android.library"
+      - dependency-name: "com.android.kotlin.multiplatform.library"
         versions: [">=10.0.0"]
       - dependency-name: "gradle-wrapper"
         versions: [">=10.0.0"]
+      # Majors of the HTTP/TLS transport and the UI stack change behaviour, not only versions.
+      # Patches and minors stay automatic; a major needs its own reviewed change (SECURITY.md).
+      - dependency-name: "io.ktor*"
+        versions: [">=4.0.0"]
+      - dependency-name: "org.jetbrains.compose*"
+        versions: [">=2.0.0"]
+      - dependency-name: "androidx.lifecycle*"
+        versions: [">=3.0.0"]
 
   - package-ecosystem: "cargo"
     directory: "/crypto-core"

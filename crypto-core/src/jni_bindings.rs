@@ -3,6 +3,7 @@ use jni::sys::{jbyteArray, jint};
 use jni::JNIEnv;
 
 use crate::filen;
+use crate::proton;
 use crate::vault;
 use crate::vault::names;
 use crate::vault::RAW_KEY_LEN;
@@ -468,4 +469,139 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
     _class: JClass,
 ) -> jbyteArray {
     to_jbyte_array(&mut env, vault::new_uuid().as_bytes())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_derivePassphraseKey(
+    mut env: JNIEnv,
+    _class: JClass,
+    passphrase: &JByteArray,
+    salt: &JByteArray,
+    iterations: jint,
+    output_len: jint,
+) -> jbyteArray {
+    let passphrase = match get_bytes(&mut env, passphrase) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let salt = match get_bytes(&mut env, salt) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    if iterations <= 0 || output_len <= 0 {
+        return missing_argument(&mut env);
+    }
+    respond(
+        &mut env,
+        proton::derive_passphrase_key(&passphrase, &salt, iterations as u32, output_len as usize),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_hmacSha256(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: &JByteArray,
+    data: &JByteArray,
+) -> jbyteArray {
+    let key = match get_bytes(&mut env, key) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let data = match get_bytes(&mut env, data) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, proton::hmac_sha256(&key, &data))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_encryptContent(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: &JByteArray,
+    plaintext: &JByteArray,
+) -> jbyteArray {
+    let key = match get_bytes(&mut env, key) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let plaintext = match get_bytes(&mut env, plaintext) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, proton::encrypt_content(&key, &plaintext))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_decryptContent(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: &JByteArray,
+    ciphertext: &JByteArray,
+) -> jbyteArray {
+    let key = match get_bytes(&mut env, key) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let ciphertext = match get_bytes(&mut env, ciphertext) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, proton::decrypt_content(&key, &ciphertext))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_generateSessionKey(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jbyteArray {
+    respond(&mut env, proton::generate_session_key())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_generateSalt(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jbyteArray {
+    respond(&mut env, proton::generate_salt())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_sha256(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: &JByteArray,
+) -> jbyteArray {
+    let data = match get_bytes(&mut env, data) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    to_jbyte_array(&mut env, &proton::sha256(&data))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_base64Encode(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: &JByteArray,
+) -> jbyteArray {
+    let data = match get_bytes(&mut env, data) {
+        Ok(b) => b,
+        Err(_) => return missing_argument(&mut env),
+    };
+    to_jbyte_array(&mut env, proton::base64_encode(&data).as_bytes())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_base64Decode(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: &JByteArray,
+) -> jbyteArray {
+    let data = match get_string(&mut env, data) {
+        Ok(s) => s,
+        Err(_) => return missing_argument(&mut env),
+    };
+    respond(&mut env, proton::base64_decode(&data))
 }

@@ -491,6 +491,42 @@ private fun EndpointEditor(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            BackendType.PROTON_DRIVE -> {
+                Text(
+                    "Proton Drive with end-to-end encryption (SRP auth, OpenPGP keys).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                    label = { Text("Proton Drive email") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Root path (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            BackendType.MEGA_IO -> {
+                Text(
+                    "Mega.io with end-to-end encryption. (Coming soon)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                    label = { Text("Mega.io email") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Root path (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             BackendType.SFTP -> {
                 OutlinedTextField(
                     value = endpoint.location,
@@ -568,6 +604,13 @@ private fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, s
             SecretField(state.password, "$side filen.io password")
             SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
         }
+        BackendType.PROTON_DRIVE -> {
+            SecretField(state.password, "$side Proton Drive password")
+            SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
+        }
+        BackendType.MEGA_IO -> {
+            SecretField(state.password, "$side Mega.io password")
+        }
         BackendType.SFTP -> when (endpoint.authMode) {
             SftpAuthMode.PASSWORD -> SecretField(state.password, "$side SFTP password")
             SftpAuthMode.PRIVATE_KEY -> {
@@ -610,9 +653,13 @@ private fun defaultEndpoint(type: BackendType) = StoredEndpoint(
     location = when (type) {
         BackendType.WEBDAV -> "https://"
         BackendType.FILEN_IO -> "filen.io"
+        BackendType.PROTON_DRIVE -> "drive.proton.me"
+        BackendType.MEGA_IO -> "mega.io"
         else -> ""
     },
-    rootPath = if (type == BackendType.FILEN_IO || type == BackendType.SFTP) "/" else "",
+    rootPath = if (type == BackendType.FILEN_IO || type == BackendType.SFTP ||
+        type == BackendType.PROTON_DRIVE || type == BackendType.MEGA_IO
+    ) "/" else "",
 )
 
 private fun BackendType.label(): String = when (this) {
@@ -620,12 +667,14 @@ private fun BackendType.label(): String = when (this) {
     BackendType.WEBDAV -> "WebDAV"
     BackendType.FILEN_IO -> "filen.io"
     BackendType.SFTP -> "SFTP"
+    BackendType.PROTON_DRIVE -> "Proton Drive"
+    BackendType.MEGA_IO -> "Mega.io"
 }
 
 private fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {
     BackendType.LOCAL -> false
     BackendType.WEBDAV -> username != null
-    BackendType.FILEN_IO, BackendType.SFTP -> true
+    BackendType.FILEN_IO, BackendType.SFTP, BackendType.PROTON_DRIVE, BackendType.MEGA_IO -> true
 }
 
 private fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput()
@@ -644,6 +693,16 @@ private fun endpointError(endpoint: StoredEndpoint): String? {
         }
         BackendType.FILEN_IO -> if (endpoint.username.isNullOrBlank()) {
             "Enter the filen.io account email."
+        } else {
+            null
+        }
+        BackendType.PROTON_DRIVE -> if (endpoint.username.isNullOrBlank()) {
+            "Enter the Proton Drive account email."
+        } else {
+            null
+        }
+        BackendType.MEGA_IO -> if (endpoint.username.isNullOrBlank()) {
+            "Enter the Mega.io account email."
         } else {
             null
         }
@@ -674,6 +733,16 @@ private fun credentialsError(
         BackendType.LOCAL, BackendType.WEBDAV -> null
         BackendType.FILEN_IO -> if (state.password.text.isBlank()) {
             "$side filen.io password is required."
+        } else {
+            null
+        }
+        BackendType.PROTON_DRIVE -> if (state.password.text.isBlank()) {
+            "$side Proton Drive password is required."
+        } else {
+            null
+        }
+        BackendType.MEGA_IO -> if (state.password.text.isBlank()) {
+            "$side Mega.io password is required."
         } else {
             null
         }

@@ -111,6 +111,7 @@ class ProtonBackend private constructor(
 
     override suspend fun read(path: String): ByteArray {
         val nodeId = resolveNodeId(path)
+        println("DEBUG read: path=$path resolved nodeId=$nodeId")
         val node = nodeCache[nodeId]
             ?: throw NotFoundException("Node not found: $path")
         if (node.type == 1) {
@@ -125,9 +126,13 @@ class ProtonBackend private constructor(
             throw BackendException("Download failed: ${response.status}")
         }
         val encrypted = response.body<ByteArray>()
+        println("DEBUG read: path=$path downloaded ${encrypted.size}B")
         val sessionKey = sessionKeys[nodeId]
             ?: throw BackendException("No session key for node: $path")
-        return crypto.decryptContent(sessionKey, encrypted)
+        println("DEBUG read: path=$path sessionKey=${sessionKey.size}B, decrypting...")
+        val decrypted = crypto.decryptContent(sessionKey, encrypted)
+        println("DEBUG read: path=$path decrypted=${decrypted.size}B")
+        return decrypted
     }
 
     override suspend fun write(path: String, content: ByteArray) {
@@ -136,6 +141,7 @@ class ProtonBackend private constructor(
         val parentNodeId = resolveNodeId(parentPath)
         val sessionKey = crypto.generateSessionKey()
         val encrypted = crypto.encryptContent(sessionKey, content)
+        println("DEBUG write: path=$path nodeId pending, sessionKey=${sessionKey.size}B, content=${content.size}B, encrypted=${encrypted.size}B")
         val body = buildJsonObject {
             put("ParentNodeID", parentNodeId)
             put("Name", crypto.base64Encode(name.encodeToByteArray()))
@@ -145,6 +151,7 @@ class ProtonBackend private constructor(
         val response = apiRequest("/volumes/$volumeId/nodes", HttpMethod.Post, body)
         val nodeId = response.jsonObject["NodeID"]?.jsonPrimitive?.content
             ?: throw BackendException("Upload failed: no node ID returned")
+        println("DEBUG write: path=$path got nodeId=$nodeId")
         val uploadResponse = client.request("$apiBase/volumes/$volumeId/nodes/$nodeId/upload") {
             method = HttpMethod.Post
             header(HttpHeaders.Authorization, "Bearer $accessToken")
@@ -164,6 +171,7 @@ class ProtonBackend private constructor(
             type = 0,
             size = encrypted.size.toLong(),
         )
+        println("DEBUG write: path=$path stored sessionKeys[$nodeId], pathToNodeId[$path]=$nodeId")
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {

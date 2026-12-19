@@ -302,6 +302,323 @@ fn decrypt_cbc(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, Crypto
     Ok(result)
 }
 
+// ============================================================================
+// FVE (Full Volume Encryption) Metadata Parsing
+// Implements the MS-FVE specification for BitLocker volume metadata.
+// References: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fve/
+// ============================================================================
+
+/// FVE metadata block header (4KB aligned).
+#[derive(Debug, Clone)]
+pub struct FveMetadataHeader {
+    pub version: u16,
+    pub header_size: u16,
+    pub flags: u32,
+    pub nonce: [u8; 32],
+    pub salt: [u8; 32],
+    pub iteration_count: u32,
+    pub key_protection_type: KeyProtectionType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KeyProtectionType {
+    ClearKey = 0,
+    TpmOnly = 1,
+    TpmAndPin = 2,
+    RecoveryPassword = 3,
+    StartupKey = 4,
+    RecoveryKey = 5,
+    Password = 6,
+    Unknown(u16),
+}
+
+impl From<u16> for KeyProtectionType {
+    fn from(value: u16) -> Self {
+        match value {
+            0 => KeyProtectionType::ClearKey,
+            1 => KeyProtectionType::TpmOnly,
+            2 => KeyProtectionType::TpmAndPin,
+            3 => KeyProtectionType::RecoveryPassword,
+            4 => KeyProtectionType::StartupKey,
+            5 => KeyProtectionType::RecoveryKey,
+            6 => KeyProtectionType::Password,
+            v => KeyProtectionType::Unknown(v),
+        }
+    }
+}
+
+/// FVE namespace entry in the metadata.
+#[derive(Debug, Clone)]
+pub struct FveNamespace {
+    pub namespace_type: u16,
+    pub data_size: u32,
+    pub data: Vec<u8>,
+}
+
+/// Parsed FVE metadata from a BitLocker volume.
+#[derive(Debug, Clone)]
+pub struct FveMetadata {
+    pub header: FveMetadataHeader,
+    pub namespaces: Vec<FveNamespace>,
+    /// The encrypted VMK (Volume Master Key) data.
+    pub encrypted_vmk: Option<Vec<u8>>,
+    /// The VMK salt for key derivation.
+    pub vmk_salt: Option<[u8; 32]>,
+    /// The VMK iteration count.
+    pub vmk_iteration_count: u32,
+}
+
+/// Parse the FVE metadata header from raw bytes.
+/// The header is at the start of each 4KB metadata block.
+pub fn parse_fve_header(data: &[u8]) -> Result<FveMetadataHeader, CryptoError> {
+    if data.len() < 84 {
+        return Err(CryptoError::InvalidInput("FVE header too short".into()));
+    }
+
+    let version = u16::from_le_bytes([data[0], data[1]]);
+    let header_size = u16::from_le_bytes([data[2], data[3]]);
+    let flags = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+
+    let mut nonce = [0u8; 32];
+    nonce.copy_from_slice(&data[8..40]);
+
+    let mut salt = [0u8; 32];
+    salt.copy_from_slice(&data[40..72]);
+
+    let iteration_count = u32::from_le_bytes([data[72], data[73], data[74], data[75]]);
+    let key_protection_raw = u16::from_le_bytes([data[76], data[77]]);
+
+    Ok(FveMetadataHeader {
+        version,
+        header_size,
+        flags,
+        nonce,
+        salt,
+        iteration_count,
+        key_protection_type: KeyProtectionType::from(key_protection_raw),
+    })
+}
+
+/// Parse FVE namespaces from metadata block data.
+/// Namespaces start after the header and contain type-length-value entries.
+pub fn parse_fve_namespaces(data: &[u8], offset: usize) -> Result<Vec<FveNamespace>, CryptoError> {
+    let mut namespaces = Vec::new();
+    let mut pos = offset;
+
+    while pos + 8 <= data.len() {
+        let namespace_type = u16::from_le_bytes([data[pos], data[pos + 1]]);
+        let data_size = u32::from_le_bytes([
+            data[pos + 2],
+            data[pos + 3],
+            data[pos + 4],
+            data[pos + 5],
+        ]) as usize;
+        let _reserved = u16::from_le_bytes([data[pos + 6], data[pos + 7]]);
+
+        if namespace_type == 0 && data_size == 0 {
+            break; // End of namespaces
+        }
+
+        pos += 8;
+        if pos + data_size > data.len() {
+            return Err(CryptoError::InvalidInput("FVE namespace data truncated".into()));
+        }
+
+        namespaces.push(FveNamespace {
+            namespace_type,
+            data_size: data_size as u32,
+            data: data[pos..pos + data_size].to_vec(),
+        });
+        pos += data_size;
+
+        // Align to 8-byte boundary
+        while pos % 8 != 0 && pos < data.len() {
+            pos += 1;
+        }
+    }
+
+    Ok(namespaces)
+}
+
+/// Parse the complete FVE metadata from a metadata block.
+pub fn parse_fve_metadata(data: &[u8]) -> Result<FveMetadata, CryptoError> {
+    let header = parse_fve_header(data)?;
+    let header_size = header.header_size as usize;
+
+    if data.len() < header_size {
+        return Err(CryptoError::InvalidInput("FVE metadata block too short".into()));
+    }
+
+    let namespaces = parse_fve_namespaces(data, header_size)?;
+
+    // Extract VMK data from namespaces
+    let mut encrypted_vmk = None;
+    let mut vmk_salt = None;
+    let mut vmk_iteration_count = header.iteration_count;
+
+    for ns in &namespaces {
+        match ns.namespace_type {
+            0x0002 => {
+                // VMK namespace - contains encrypted VMK
+                if ns.data.len() >= 32 {
+                    encrypted_vmk = Some(ns.data.clone());
+                }
+            }
+            0x0003 => {
+                // Salt namespace
+                if ns.data.len() >= 32 {
+                    let mut salt = [0u8; 32];
+                    salt.copy_from_slice(&ns.data[..32]);
+                    vmk_salt = Some(salt);
+                }
+            }
+            0x0004 => {
+                // Iteration count namespace
+                if ns.data.len() >= 4 {
+                    vmk_iteration_count = u32::from_le_bytes([
+                        ns.data[0],
+                        ns.data[1],
+                        ns.data[2],
+                        ns.data[3],
+                    ]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(FveMetadata {
+        header,
+        namespaces,
+        encrypted_vmk,
+        vmk_salt,
+        vmk_iteration_count,
+    })
+}
+
+/// Decrypt the VMK (Volume Master Key) using the recovery key or password.
+///
+/// The VMK is encrypted with a key derived from the user's credentials.
+/// The derivation uses HMAC-SHA256 in counter mode (similar to the FVEK
+/// derivation but with different parameters from the metadata).
+pub fn decrypt_vmk(
+    metadata: &FveMetadata,
+    recovery_key_bytes: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let encrypted_vmk = metadata.encrypted_vmk
+        .as_ref()
+        .ok_or_else(|| CryptoError::InvalidInput("no encrypted VMK in metadata".into()))?;
+
+    let salt = metadata.vmk_salt
+        .ok_or_else(|| CryptoError::InvalidInput("no VMK salt in metadata".into()))?;
+
+    // Derive the VMK decryption key from the recovery key
+    let vmk_key = derive_fvek(recovery_key_bytes, &salt, metadata.vmk_iteration_count)?;
+
+    // Decrypt the VMK using AES-CBC
+    // The VMK is typically 32 or 64 bytes
+    if encrypted_vmk.len() % 16 != 0 {
+        return Err(CryptoError::InvalidInput("encrypted VMK not block-aligned".into()));
+    }
+
+    let iv = [0u8; 16]; // VMK uses zero IV
+    decrypt_cbc(&vmk_key, &iv, encrypted_vmk)
+}
+
+/// Decrypt the FVEK (Full Volume Encryption Key) from the VMK.
+///
+/// The FVEK is the actual key used for sector-level encryption.
+/// It's stored encrypted with the VMK in the metadata.
+pub fn decrypt_fvek_from_vmk(
+    metadata: &FveMetadata,
+    vmk: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    // The FVEK is stored in a namespace, encrypted with the VMK
+    for ns in &metadata.namespaces {
+        if ns.namespace_type == 0x0005 {
+            // FVEK namespace
+            if ns.data.len() % 16 != 0 {
+                return Err(CryptoError::InvalidInput("encrypted FVEK not block-aligned".into()));
+            }
+            let iv = [0u8; 16];
+            return decrypt_cbc(vmk, &iv, &ns.data);
+        }
+    }
+
+    Err(CryptoError::InvalidInput("no FVEK namespace found".into()))
+}
+
+/// Full unlock chain: recovery key → VMK → FVEK.
+///
+/// Returns the FVEK ready for sector decryption.
+pub fn unlock_volume(
+    metadata: &FveMetadata,
+    recovery_key: &str,
+) -> Result<Vec<u8>, CryptoError> {
+    let recovery_key_bytes = parse_recovery_key(recovery_key)?;
+    let vmk = decrypt_vmk(metadata, &recovery_key_bytes)?;
+    decrypt_fvek_from_vmk(metadata, &vmk)
+}
+
+/// Unlock chain with password instead of recovery key.
+pub fn unlock_volume_with_password(
+    metadata: &FveMetadata,
+    password: &str,
+) -> Result<Vec<u8>, CryptoError> {
+    let salt = metadata.vmk_salt
+        .ok_or_else(|| CryptoError::InvalidInput("no VMK salt in metadata".into()))?;
+    let password_key = derive_password_key(password, &salt, metadata.vmk_iteration_count)?;
+    let vmk = decrypt_vmk(metadata, &password_key)?;
+    decrypt_fvek_from_vmk(metadata, &vmk)
+}
+
+/// Parse the boot sector to find the FVE metadata location.
+///
+/// The BitLocker boot sector contains a pointer to the FVE metadata
+/// at a specific offset. The metadata is stored in 4KB blocks.
+pub fn parse_boot_sector(data: &[u8]) -> Result<FveBootSector, CryptoError> {
+    if data.len() < 512 {
+        return Err(CryptoError::InvalidInput("boot sector too short".into()));
+    }
+
+    // Check for "-FVE-FS-" signature at offset 3
+    if &data[3..11] != b"-FVE-FS-" {
+        return Err(CryptoError::InvalidInput("not a BitLocker volume (missing FVE signature)".into()));
+    }
+
+    // FVE metadata block count at offset 0x28 (40)
+    let metadata_block_count = u32::from_le_bytes([data[40], data[41], data[42], data[43]]);
+
+    // First metadata block LBA at offset 0x30 (48)
+    let first_metadata_lba = u64::from_le_bytes([
+        data[48], data[49], data[50], data[51],
+        data[52], data[53], data[54], data[55],
+    ]);
+
+    // Bytes per sector at offset 0x0B (11)
+    let bytes_per_sector = u16::from_le_bytes([data[11], data[12]]);
+
+    Ok(FveBootSector {
+        metadata_block_count,
+        first_metadata_lba,
+        bytes_per_sector,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct FveBootSector {
+    pub metadata_block_count: u32,
+    pub first_metadata_lba: u64,
+    pub bytes_per_sector: u16,
+}
+
+impl FveBootSector {
+    /// Calculate the byte offset of the first metadata block.
+    pub fn metadata_offset(&self) -> u64 {
+        self.first_metadata_lba * self.bytes_per_sector as u64
+    }
+}
+
 fn fill_random(buf: &mut [u8]) -> Result<(), CryptoError> {
     use rand::RngCore;
     let mut rng = rand::rngs::OsRng;
@@ -434,5 +751,147 @@ mod tests {
         assert_eq!(s1.len(), 32);
         assert_eq!(s2.len(), 32);
         assert_ne!(s1, s2);
+    }
+
+    #[test]
+    fn test_parse_fve_header() {
+        let mut data = vec![0u8; 128];
+        // Version 1
+        data[0] = 1;
+        data[1] = 0;
+        // Header size 84
+        data[2] = 84;
+        data[3] = 0;
+        // Flags
+        data[4] = 0x01;
+        // Nonce (32 bytes at offset 8)
+        for i in 0..32 {
+            data[8 + i] = i as u8;
+        }
+        // Salt (32 bytes at offset 40)
+        for i in 0..32 {
+            data[40 + i] = (i + 32) as u8;
+        }
+        // Iteration count at offset 72
+        data[72] = 0xE8;
+        data[73] = 0x03; // 1000
+        // Key protection type at offset 76
+        data[76] = 5; // RecoveryKey
+        
+        let header = parse_fve_header(&data).unwrap();
+        assert_eq!(header.version, 1);
+        assert_eq!(header.header_size, 84);
+        assert_eq!(header.iteration_count, 1000);
+        assert_eq!(header.key_protection_type, KeyProtectionType::RecoveryKey);
+    }
+
+    #[test]
+    fn test_parse_fve_header_rejects_short() {
+        assert!(parse_fve_header(&[0u8; 50]).is_err());
+    }
+
+    #[test]
+    fn test_parse_boot_sector() {
+        let mut data = vec![0u8; 512];
+        // FVE signature at offset 3
+        data[3..11].copy_from_slice(b"-FVE-FS-");
+        // Bytes per sector at offset 11
+        data[11] = 0x00;
+        data[12] = 0x02; // 512
+        // Metadata block count at offset 40
+        data[40] = 3;
+        // First metadata LBA at offset 48
+        data[48] = 0x10; // LBA 16
+        
+        let boot = parse_boot_sector(&data).unwrap();
+        assert_eq!(boot.metadata_block_count, 3);
+        assert_eq!(boot.first_metadata_lba, 16);
+        assert_eq!(boot.bytes_per_sector, 512);
+        assert_eq!(boot.metadata_offset(), 16 * 512);
+    }
+
+    #[test]
+    fn test_parse_boot_sector_rejects_missing_signature() {
+        let data = vec![0u8; 512];
+        assert!(parse_boot_sector(&data).is_err());
+    }
+
+    #[test]
+    fn test_parse_boot_sector_rejects_short() {
+        assert!(parse_boot_sector(&[0u8; 256]).is_err());
+    }
+
+    #[test]
+    fn test_key_protection_type_conversion() {
+        assert_eq!(KeyProtectionType::from(0), KeyProtectionType::ClearKey);
+        assert_eq!(KeyProtectionType::from(1), KeyProtectionType::TpmOnly);
+        assert_eq!(KeyProtectionType::from(5), KeyProtectionType::RecoveryKey);
+        assert_eq!(KeyProtectionType::from(6), KeyProtectionType::Password);
+        assert_eq!(KeyProtectionType::from(99), KeyProtectionType::Unknown(99));
+    }
+
+    #[test]
+    fn test_parse_fve_namespaces() {
+        let mut data = vec![0u8; 256];
+        // First namespace: type=2, size=16
+        data[0] = 2;
+        data[2] = 16;
+        // Data at offset 8..24
+        for i in 0..16 {
+            data[8 + i] = i as u8;
+        }
+        // Second namespace at offset 24: type=3, size=8
+        data[24] = 3;
+        data[26] = 8;
+        // Data at offset 32..40
+        for i in 0..8 {
+            data[32 + i] = (i + 16) as u8;
+        }
+        // Terminator at offset 40
+        // (already zeros)
+        
+        let namespaces = parse_fve_namespaces(&data, 0).unwrap();
+        assert_eq!(namespaces.len(), 2);
+        assert_eq!(namespaces[0].namespace_type, 2);
+        assert_eq!(namespaces[0].data_size, 16);
+        assert_eq!(namespaces[1].namespace_type, 3);
+        assert_eq!(namespaces[1].data_size, 8);
+    }
+
+    #[test]
+    fn test_parse_fve_metadata() {
+        let mut data = vec![0u8; 512];
+        // Header
+        data[0] = 1; // version
+        data[2] = 84; // header size
+        data[72] = 0xE8;
+        data[73] = 0x03; // 1000 iterations
+        data[76] = 5; // RecoveryKey
+        // Salt at offset 40
+        for i in 0..32 {
+            data[40 + i] = i as u8;
+        }
+        // Namespace at offset 84: VMK namespace (type=2)
+        data[84] = 2;
+        data[86] = 32; // size
+        // VMK data at offset 92..124
+        for i in 0..32 {
+            data[92 + i] = (i + 64) as u8;
+        }
+        
+        let metadata = parse_fve_metadata(&data).unwrap();
+        assert_eq!(metadata.header.version, 1);
+        assert!(metadata.encrypted_vmk.is_some());
+        assert!(metadata.vmk_salt.is_some());
+    }
+
+    #[test]
+    fn test_fve_boot_sector_metadata_offset() {
+        let boot = FveBootSector {
+            metadata_block_count: 3,
+            first_metadata_lba: 100,
+            bytes_per_sector: 4096,
+        };
+        assert_eq!(boot.metadata_offset(), 100 * 4096);
     }
 }

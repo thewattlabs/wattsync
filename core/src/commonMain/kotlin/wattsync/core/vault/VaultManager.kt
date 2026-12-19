@@ -3,6 +3,8 @@ package wattsync.core.vault
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import wattsync.core.spi.Backend
+import wattsync.core.spi.BackendException
+import wattsync.core.spi.exists
 
 @OptIn(ExperimentalEncodingApi::class)
 object VaultManager {
@@ -23,5 +25,29 @@ object VaultManager {
         require(result.format == 8) { "Unsupported vault format: ${result.format}" }
         require(result.cipherCombo == "SIV_GCM") { "Unsupported cipher combo: ${result.cipherCombo}" }
         return Vault(Base64.Default.decode(result.rawKey), crypto, result.shorteningThreshold)
+    }
+
+    suspend fun resolve(
+        backend: Backend,
+        crypto: VaultCrypto,
+        passphrase: String?,
+        createIfMissing: Boolean,
+    ): Vault {
+        val vaultExists = backend.exists(Vault.MASTERKEY_FILE_NAME)
+        return when {
+            vaultExists -> unlock(
+                backend,
+                crypto,
+                passphrase ?: throw BackendException("vault passphrase is not stored"),
+            )
+            createIfMissing -> create(
+                backend,
+                crypto,
+                passphrase ?: throw BackendException("vault passphrase is required to create a vault"),
+            )
+            else -> throw BackendException(
+                "no vault found at this location; enable 'create new vault' when adding the pair",
+            )
+        }
     }
 }

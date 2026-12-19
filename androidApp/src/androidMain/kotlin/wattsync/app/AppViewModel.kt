@@ -45,6 +45,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         mode: SyncMode,
         conflictPolicy: ConflictPolicy,
         schedule: Schedule?,
+        sourceVault: Boolean,
+        targetVault: Boolean,
+        vaultMode: VaultMode,
+        sourceVaultPassphrase: String?,
+        targetVaultPassphrase: String?,
     ) {
         val pair = StoredPair(
             id = UUID.randomUUID().toString(),
@@ -56,9 +61,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             mode = mode,
             conflictPolicy = conflictPolicy,
             schedule = schedule,
+            sourceVault = sourceVault,
+            targetVault = targetVault,
+            vaultMode = vaultMode,
         )
         pairs.add(pair)
         pairStore.save(pairs.toList())
+        viewModelScope.launch(Dispatchers.IO) {
+            if (sourceVault && sourceVaultPassphrase != null) {
+                secretStore.put(vaultSecretKey(pair.id, PairRunner.SOURCE_SIDE), sourceVaultPassphrase)
+            }
+            if (targetVault && targetVaultPassphrase != null) {
+                secretStore.put(vaultSecretKey(pair.id, PairRunner.TARGET_SIDE), targetVaultPassphrase)
+            }
+        }
         PairScheduler.schedule(context, pair)
     }
 
@@ -68,6 +84,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         PairScheduler.cancel(context, id)
         viewModelScope.launch(Dispatchers.IO) {
             secretStore.remove(secretKey(id))
+            secretStore.remove(vaultSecretKey(id, PairRunner.SOURCE_SIDE))
+            secretStore.remove(vaultSecretKey(id, PairRunner.TARGET_SIDE))
         }
     }
 

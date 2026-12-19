@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import wattsync.core.model.ConflictPolicy
@@ -87,8 +88,12 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
     if (showAddDialog) {
         AddPairDialog(
             onDismiss = { showAddDialog = false },
-            onAdd = { name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule ->
-                appViewModel.addPair(name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule)
+            onAdd = { name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule,
+                sourceVault, targetVault, vaultMode, sourceVaultPassphrase, targetVaultPassphrase ->
+                appViewModel.addPair(
+                    name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule,
+                    sourceVault, targetVault, vaultMode, sourceVaultPassphrase, targetVaultPassphrase,
+                )
                 showAddDialog = false
             },
         )
@@ -107,6 +112,18 @@ fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
                 "mode: ${pair.mode}, conflicts: ${pair.conflictPolicy}, on delete: ${pair.deletionPolicy}",
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (pair.sourceVault || pair.targetVault) {
+                val sides = buildList {
+                    if (pair.sourceVault) add("source")
+                    if (pair.targetVault) add("target")
+                }
+                Text(
+                    "Cryptomator vault: ${sides.joinToString(", ")} " +
+                        (if (pair.vaultMode == VaultMode.CREATE_NEW) "(created on first run)" else ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             pair.schedule?.let {
                 Text(
                     "scheduled every ${it.intervalMinutes} min" +
@@ -118,12 +135,13 @@ fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Password") },
+                    label = { Text("WebDAV password") },
+                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Checkbox(checked = savePassword, onCheckedChange = { savePassword = it })
-                    Text("Save password in Android Keystore (needed for scheduled runs)")
+                    Text("Save WebDAV password in Android Keystore (needed for scheduled runs)")
                 }
             }
             Row {
@@ -146,7 +164,10 @@ fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
 @Composable
 fun AddPairDialog(
     onDismiss: () -> Unit,
-    onAdd: (String, String, String, String?, DeletionPolicy, SyncMode, ConflictPolicy, Schedule?) -> Unit,
+    onAdd: (
+        String, String, String, String?, DeletionPolicy, SyncMode, ConflictPolicy, Schedule?,
+        Boolean, Boolean, VaultMode, String?, String?,
+    ) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var treeUri by remember { mutableStateOf<String?>(null) }
@@ -158,6 +179,11 @@ fun AddPairDialog(
     var scheduleEnabled by remember { mutableStateOf(false) }
     var intervalText by remember { mutableStateOf("60") }
     var unmeteredOnly by remember { mutableStateOf(true) }
+    var sourceVault by remember { mutableStateOf(false) }
+    var targetVault by remember { mutableStateOf(false) }
+    var vaultMode by remember { mutableStateOf(VaultMode.EXISTING) }
+    var sourceVaultPassphrase by remember { mutableStateOf("") }
+    var targetVaultPassphrase by remember { mutableStateOf("") }
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -182,6 +208,19 @@ fun AddPairDialog(
                 Button(onClick = { picker.launch(null) }) {
                     Text(if (treeUri == null) "Pick local folder" else "Local folder picked")
                 }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(checked = sourceVault, onCheckedChange = { sourceVault = it })
+                    Text("Local folder is a Cryptomator vault")
+                }
+                if (sourceVault) {
+                    OutlinedTextField(
+                        value = sourceVaultPassphrase,
+                        onValueChange = { sourceVaultPassphrase = it },
+                        label = { Text("Source vault passphrase") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
@@ -191,9 +230,37 @@ fun AddPairDialog(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("Username (optional)") },
+                    label = { Text("WebDAV username (optional)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(checked = targetVault, onCheckedChange = { targetVault = it })
+                    Text("Store target as a Cryptomator vault")
+                }
+                if (targetVault) {
+                    OutlinedTextField(
+                        value = targetVaultPassphrase,
+                        onValueChange = { targetVaultPassphrase = it },
+                        label = { Text("Target vault passphrase") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (sourceVault || targetVault) {
+                    Text("Vault passphrases are stored in Android Keystore.", style = MaterialTheme.typography.bodySmall)
+                    Text("Vault mode:", style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        VaultMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = vaultMode == m,
+                                onClick = { vaultMode = m },
+                                label = {
+                                    Text(if (m == VaultMode.EXISTING) "Existing vault" else "Create new vault")
+                                },
+                            )
+                        }
+                    }
+                }
                 Text("Mode:", style = MaterialTheme.typography.bodySmall)
                 Row {
                     SyncMode.entries.forEach { m ->
@@ -251,9 +318,25 @@ fun AddPairDialog(
                     } else {
                         null
                     }
-                    onAdd(name, treeUri!!, url, username.ifBlank { null }, deletionPolicy, mode, conflictPolicy, schedule)
+                    onAdd(
+                        name,
+                        treeUri!!,
+                        url,
+                        username.ifBlank { null },
+                        deletionPolicy,
+                        mode,
+                        conflictPolicy,
+                        schedule,
+                        sourceVault,
+                        targetVault,
+                        vaultMode,
+                        sourceVaultPassphrase.ifBlank { null },
+                        targetVaultPassphrase.ifBlank { null },
+                    )
                 },
-                enabled = name.isNotBlank() && treeUri != null && url.isNotBlank(),
+                enabled = name.isNotBlank() && treeUri != null && url.isNotBlank() &&
+                    (!sourceVault || sourceVaultPassphrase.isNotBlank()) &&
+                    (!targetVault || targetVaultPassphrase.isNotBlank()),
             ) {
                 Text("Add")
             }

@@ -68,7 +68,7 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
 0. **Scaffold**: done — Rust crypto-core primitives with tests, JNI/Wasm binding skeletons, KMP module structure
 1. **Android MVP**: done — local + WebDAV backends, one-way backup plain→plain, manual run, transfer log
 2. **Two-way sync, conflicts, scheduling, secrets**: done — see status below
-3. **Cryptomator vaults** (create/unlock, plain↔encrypted) with cryptofs interop proof: done at core level, app UI wiring open
+3. **Cryptomator vaults** (create/unlock, plain↔encrypted) with cryptofs interop proof: done, incl. app UI wiring
 4. **filen.io and SFTP backends**
 5. **Desktop shell** (Windows/macOS)
 6. **Web shell** (Wasm), using the Rust crypto-core via wasm-bindgen
@@ -98,5 +98,10 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
   - **Interop proof (both directions, against org.cryptomator:cryptofs:2.6.0)**: cryptofs-created vaults unlock and read correctly in wattsync (names, nested dirs, empty files, 100 KB multi-chunk files); wattsync-created vaults open in cryptofs and read correctly, including shortened long names; wrong passphrases are rejected by both
   - **Android native packaging**: `cargo ndk` builds `libwattsync_crypto.so` for arm64-v8a/armeabi-v7a/x86/x86_64; the APK packages all four ABIs (Gradle task `cargoNdkBuildCryptoCore`, skipped when ANDROID_NDK_ROOT is unset)
   - **Verification**: 89 JVM tests pass (`:core:jvmTest`) incl. both interop directions, `VaultBackend` roundtrips (nesting, shortening, move, delete, metadata), and an engine-level plain→encrypted incremental backup test; 38 Rust tests pass; debug APK assembles with native libs
-- **Known phase-3 limitations**: only SIV_GCM vaults are supported (legacy SIV_CTRMAC vaults are refused with a clear error); symlinks are skipped; whole files are held in memory (streaming later); the Android app has no vault UI wiring yet (pair dialog/passphrase flow) — `VaultManager`/`VaultBackend` are ready to wire; on-device behavior is compile- and packaging-verified but not runtime-tested (no emulator)
-- **Next**: phase 3 follow-up (app UI wiring for vault pairs) or phase 4 (filen.io/SFTP backends)
+- **Phase 3 follow-up (vault UI)**: done.
+  - Pairs can mark either side as a Cryptomator vault (`sourceVault`/`targetVault` + `VaultMode` existing/create-new); vault passphrases are stored in the Android Keystore secret store (per pair and side) at pair creation, so scheduled runs work unattended
+  - `PairRunner` wraps either backend in `VaultBackend` via `VaultManager.resolve` (unlock existing, or create on first run in CREATE_NEW mode); `SyncWorker` needs no changes — vault passphrases come from the secret store
+  - UI: vault checkboxes with passphrase fields per side in the pair dialog, existing/create-new mode selector, vault badge on pair cards, passphrase cleanup on pair removal
+  - `VaultManager.resolve` covered by JVM tests (create-if-missing, unlock existing, wrong/missing passphrase errors)
+- **Known phase-3 limitations**: only SIV_GCM vaults are supported (legacy SIV_CTRMAC vaults are refused with a clear error); symlinks are skipped; whole files are held in memory (streaming later); UI, Keystore store and worker are compile- and packaging-verified but not runtime-tested on a device/emulator
+- **Next**: phase 4 (filen.io/SFTP backends), then desktop (5) and web (6) shells

@@ -11,7 +11,7 @@
 //! - https://crates.io/crates/proton-sdk (pure-Rust implementation)
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::Aes256Gcm;
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
 use sha2::{Sha256, Sha512};
@@ -70,10 +70,9 @@ pub fn encrypt_content(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoEr
         .map_err(|_| CryptoError::InvalidInput("invalid key".into()))?;
     let mut nonce_bytes = [0u8; 12];
     fill_random(&mut nonce_bytes)?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            (&nonce_bytes).into(),
             Payload {
                 msg: plaintext,
                 aad: b"",
@@ -99,10 +98,11 @@ pub fn decrypt_content(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoE
     }
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|_| CryptoError::InvalidInput("invalid key".into()))?;
-    let nonce = Nonce::from_slice(&ciphertext[..12]);
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes.copy_from_slice(&ciphertext[..12]);
     cipher
         .decrypt(
-            nonce,
+            (&nonce_bytes).into(),
             Payload {
                 msg: &ciphertext[12..],
                 aad: b"",
@@ -551,7 +551,7 @@ pub fn parse_content_key_packet(data: &[u8]) -> Result<EncryptedKey, CryptoError
         return Err(CryptoError::InvalidInput("PKESK missing MPI".into()));
     }
     let mpi_bits = u16::from_be_bytes([data[10], data[11]]);
-    let mpi_bytes = ((mpi_bits as usize) + 7) / 8;
+    let mpi_bytes = (mpi_bits as usize).div_ceil(8);
     if data.len() < 12 + mpi_bytes {
         return Err(CryptoError::InvalidInput("PKESK MPI truncated".into()));
     }
@@ -651,8 +651,8 @@ fn aes_cfb_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
         } else {
             let remaining = &data[offset..];
             iv[..remaining.len()].copy_from_slice(remaining);
-            for i in remaining.len()..16 {
-                iv[i] = 0;
+            for byte in iv.iter_mut().skip(remaining.len()) {
+                *byte = 0;
             }
         }
         offset += chunk_len;
@@ -689,8 +689,8 @@ fn aes_cfb_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
             iv = ciphertext_block;
         } else {
             iv[..chunk_len].copy_from_slice(&ciphertext_block[..chunk_len]);
-            for i in chunk_len..16 {
-                iv[i] = 0;
+            for byte in iv.iter_mut().skip(chunk_len) {
+                *byte = 0;
             }
         }
         offset += chunk_len;

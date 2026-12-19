@@ -44,4 +44,12 @@ described:
   the per-pair override is off by default
 - WebDAV refuses Basic credentials over plain `http://`, and vault KDF parameters from untrusted masterkey files are
   clamped
-- `cargo deny`, `cargo clippy -D warnings`, `cargo fmt --check` and Android lint run in CI
+- The Gradle distribution is pinned by SHA-256 in `gradle-wrapper.properties`, and every GitHub Action is pinned to a
+  commit SHA, so a retagged action or a redirected distribution cannot change what a build runs
+- The HTTP/TLS transport and the UI stack accept patch and minor updates automatically, but their major versions are
+  held back in `.github/dependabot.yml` and need a reviewed change, since a major can alter TLS or redirect behaviour
+- `androidApp` compiles with the Kotlin version pinned at the root, not with the Kotlin Gradle plugin AGP bundles
+- CI verifies the packaged APK contains `com/jcraft/jsch` and `core`'s Android classes alongside all four native
+  ABIs, so a dependency that is only on the compile classpath fails the build instead of failing on a user's device
+- `cargo deny`, `cargo clippy -D warnings`, `cargo fmt --check` and Android lint run in CI, and lint also analyses the
+  sources of the modules the app depends on

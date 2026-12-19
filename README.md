@@ -33,11 +33,13 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
 
 Requirements:
 
-- JDK 21 (Gradle toolchain, also used by the Kotlin/JVM tests)
+- JDK 21 (Gradle toolchain, also used by the Kotlin/JVM tests); the Android modules emit Java 17 bytecode
 - Rust stable with the Android targets, `cargo-ndk`, and the Android NDK — the build **fails** without them, because an
   APK without `libwattsync_crypto.so` would crash as soon as a vault or filen account is used.
   Pass `-PskipNativeCrypto=true` only when you deliberately want a crypto-less build.
 - Android SDK with `platforms;android-37.1`
+
+The Gradle wrapper is pinned by SHA-256, so a build runs the distribution this repository actually reviewed.
 
 ```bash
 cargo test --manifest-path crypto-core/Cargo.toml --all-features

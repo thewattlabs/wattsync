@@ -894,4 +894,155 @@ mod tests {
         };
         assert_eq!(boot.metadata_offset(), 100 * 4096);
     }
+
+    // ========================================================================
+    // Synthetic volume fixtures for end-to-end unlock chain testing
+    // ========================================================================
+
+    /// Build a synthetic FVE metadata block with known parameters.
+    /// Returns (metadata_bytes, recovery_key, expected_fvek).
+    fn build_synthetic_volume() -> (Vec<u8>, String, Vec<u8>) {
+        // Generate known keys
+        let recovery_key_str = "123456-123456-123456-123456-123456-123456-123456-123456";
+        let recovery_key_bytes = parse_recovery_key(recovery_key_str).unwrap();
+        
+        let salt = [0xAAu8; 32];
+        let iterations = 1000u32;
+        
+        // Derive the VMK encryption key
+        let vmk_encryption_key = derive_fvek(&recovery_key_bytes, &salt, iterations).unwrap();
+        
+        // Create a known VMK (32 bytes)
+        let vmk = [0xBBu8; 32];
+        
+        // Encrypt the VMK
+        let iv = [0u8; 16];
+        let encrypted_vmk = encrypt_cbc(&vmk_encryption_key, &iv, &vmk).unwrap();
+        
+        // Create a known FVEK (32 bytes)
+        let fvek = [0xCCu8; 32];
+        
+        // Encrypt the FVEK with the VMK
+        let encrypted_fvek = encrypt_cbc(&vmk, &iv, &fvek).unwrap();
+        
+        // Build the metadata block
+        let mut metadata = vec![0u8; 1024];
+        
+        // Header
+        metadata[0] = 1; // version
+        metadata[2] = 84; // header size
+        metadata[72] = (iterations & 0xFF) as u8;
+        metadata[73] = ((iterations >> 8) & 0xFF) as u8;
+        metadata[76] = 5; // RecoveryKey protection
+        
+        // Salt at offset 40
+        metadata[40..72].copy_from_slice(&salt);
+        
+        // Namespace 1: VMK (type=2) at offset 84
+        let ns1_offset = 84;
+        metadata[ns1_offset] = 2; // type
+        metadata[ns1_offset + 2] = (encrypted_vmk.len() & 0xFF) as u8;
+        metadata[ns1_offset + 3] = ((encrypted_vmk.len() >> 8) & 0xFF) as u8;
+        metadata[ns1_offset + 8..ns1_offset + 8 + encrypted_vmk.len()]
+            .copy_from_slice(&encrypted_vmk);
+        
+        // Namespace 2: Salt (type=3)
+        let ns2_offset = ns1_offset + 8 + encrypted_vmk.len();
+        let ns2_offset = (ns2_offset + 7) / 8 * 8; // align to 8
+        metadata[ns2_offset] = 3; // type
+        metadata[ns2_offset + 2] = 32; // size
+        metadata[ns2_offset + 8..ns2_offset + 40].copy_from_slice(&salt);
+        
+        // Namespace 3: FVEK (type=5)
+        let ns3_offset = ns2_offset + 8 + 32;
+        let ns3_offset = (ns3_offset + 7) / 8 * 8; // align to 8
+        metadata[ns3_offset] = 5; // type
+        metadata[ns3_offset + 2] = (encrypted_fvek.len() & 0xFF) as u8;
+        metadata[ns3_offset + 3] = ((encrypted_fvek.len() >> 8) & 0xFF) as u8;
+        metadata[ns3_offset + 8..ns3_offset + 8 + encrypted_fvek.len()]
+            .copy_from_slice(&encrypted_fvek);
+        
+        (metadata, recovery_key_str.to_string(), fvek.to_vec())
+    }
+
+    #[test]
+    fn test_synthetic_volume_unlock_chain() {
+        let (metadata_bytes, recovery_key, expected_fvek) = build_synthetic_volume();
+        
+        // Parse the metadata
+        let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
+        
+        // Unlock the volume
+        let fvek = unlock_volume(&metadata, &recovery_key).unwrap();
+        
+        assert_eq!(fvek, expected_fvek);
+    }
+
+    #[test]
+    fn test_synthetic_volume_wrong_recovery_key() {
+        let (metadata_bytes, _recovery_key, _expected_fvek) = build_synthetic_volume();
+        let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
+        
+        // Try with a different recovery key
+        let wrong_key = "999999-999999-999999-999999-999999-999999-999999-999999";
+        let result = unlock_volume(&metadata, wrong_key);
+        
+        // Should fail (checksum mismatch or decryption error)
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_synthetic_volume_decrypt_sector() {
+        let (metadata_bytes, recovery_key, expected_fvek) = build_synthetic_volume();
+        let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
+        let fvek = unlock_volume(&metadata, &recovery_key).unwrap();
+        
+        // Encrypt a sector with the FVEK
+        let plaintext_sector = [0xDDu8; 512];
+        let encrypted_sector = aes_cbc_encrypt_sector(&fvek, &plaintext_sector, 0).unwrap();
+        
+        // Decrypt it back
+        let decrypted_sector = aes_cbc_decrypt_sector(&fvek, &encrypted_sector, 0).unwrap();
+        assert_eq!(decrypted_sector, plaintext_sector);
+        
+        // Verify the FVEK matches expected
+        assert_eq!(fvek, expected_fvek);
+    }
+
+    #[test]
+    fn test_synthetic_volume_full_roundtrip() {
+        let (metadata_bytes, recovery_key, expected_fvek) = build_synthetic_volume();
+        let metadata = parse_fve_metadata(&metadata_bytes).unwrap();
+        
+        // Step 1: Parse boot sector (synthetic)
+        let mut boot_data = vec![0u8; 512];
+        boot_data[3..11].copy_from_slice(b"-FVE-FS-");
+        boot_data[11] = 0x00;
+        boot_data[12] = 0x02; // 512 bytes/sector
+        boot_data[48] = 0x01; // LBA 1
+        let boot = parse_boot_sector(&boot_data).unwrap();
+        assert_eq!(boot.bytes_per_sector, 512);
+        
+        // Step 2: Parse metadata
+        assert!(metadata.encrypted_vmk.is_some());
+        assert!(metadata.vmk_salt.is_some());
+        
+        // Step 3: Unlock volume
+        let fvek = unlock_volume(&metadata, &recovery_key).unwrap();
+        assert_eq!(fvek, expected_fvek);
+        
+        // Step 4: Encrypt and decrypt a sector
+        let sector_data = [0xEEu8; 512];
+        let encrypted = aes_cbc_encrypt_sector(&fvek, &sector_data, 42).unwrap();
+        let decrypted = aes_cbc_decrypt_sector(&fvek, &encrypted, 42).unwrap();
+        assert_eq!(decrypted, sector_data);
+        
+        // Step 5: Apply Elephant diffuser
+        let mut diffuser_sector = [0xFFu8; 512];
+        let original = diffuser_sector;
+        elephant_diffuser_encrypt(&fvek, &mut diffuser_sector).unwrap();
+        assert_ne!(diffuser_sector, original);
+        elephant_diffuser_decrypt(&fvek, &mut diffuser_sector).unwrap();
+        assert_eq!(diffuser_sector, original);
+    }
 }

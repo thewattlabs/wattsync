@@ -20,7 +20,7 @@ away for a passing build.
 - Rust stable with the four Android targets, `cargo-ndk`, and the Android NDK — the Android build fails without
   them on purpose, since an APK without `libwattsync_crypto.so` would crash as soon as a vault or filen account is
   used
-- Android SDK with `platforms;android-36`
+- Android SDK with `platforms;android-37`
 
 ## Build and test
 

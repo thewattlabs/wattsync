@@ -1,0 +1,79 @@
+# wattsync — plan
+
+Privacy-friendly folder and file synchronisation across cloud and local drives, Cryptomator compatible.
+
+## Decisions (confirmed)
+
+- **Repository**: `thewattlabs/wattsync` (this repo)
+- **Architecture**: Kotlin Multiplatform + Compose Multiplatform for the app; **Rust `crypto-core`** for all Cryptomator vault cryptography (option 1: shared Rust core from day one)
+  - Android + desktop (JVM): Rust compiled as native library, called via JNI
+  - Web (later): Rust compiled to Wasm (`wasm-bindgen`), called from Kotlin/Wasm via JS interop
+  - Rationale: vault format 8 needs AES-SIV, XChaCha20-Poly1305 and scrypt/Argon2id, none of which exist in browser WebCrypto; a single Rust implementation keeps all platforms interoperable
+- **Backends**: all of local storage, WebDAV, filen.io and SFTP are in scope. Suggested implementation order: local → WebDAV (proves the backend SPI against a standard) → filen.io → SFTP
+- **Sync pairs**: the user creates sync pairs and defines the behaviour **per pair**:
+  - mode: two-way sync or one-way backup
+  - conflict policy: newest-wins, source-wins, target-wins, keep-both, manual
+  - deletion/backup semantics: propagate, keep-on-target (additive), versioned
+  - encryption per side: plain or Cryptomator vault
+  - vault passphrase handling: cached in the platform secret store or prompt before each run
+  - schedule
+
+## Module layout
+
+```
+crypto-core/   Rust crate: vault crypto primitives, JNI + Wasm bindings (feature-gated)
+core/          KMP shared module: sync pair model, backend SPI, transfer log, sync engine (later)
+androidApp/    Android app (Compose Multiplatform, androidTarget)
+desktopApp/    planned: Compose for Desktop (jvm target of core)
+webApp/        planned: Compose for Web/Wasm
+```
+
+## Backend SPI
+
+`list / metadata / read (chunked) / write / delete / move / createDirectory` with etag, mtime and size metadata where the backend provides them. All transfers stream in chunks; whole files are never held in memory.
+
+- **Local**: Android SAF + MediaStore; `java.nio.file` on desktop; OPFS on web
+- **WebDAV**: PROPFIND/PUT/DELETE/MKCOL, `getetag` for change detection
+- **filen.io**: REST API (JWT auth, 2FA/TOTP); spike whether S3/WebDAV endpoints can be reused
+- **SFTP**: JSch/MINA SSHD with host-key pinning; no etags, so change detection uses size + mtime + hash; not possible in a browser without a relay (out of scope for web)
+
+## Sync engine (planned)
+
+State-based (Unison-style): the database stores the last-known hash/size/mtime per path per side; each run compares current state against the baseline and applies the pair's policies. First run creates the baseline. Deletes propagate in two-way mode only against a baseline, never on first run. Atomic writes (temp name → rename), SHA-256 verification after every transfer, retry with backoff.
+
+## Cryptomator integration (planned)
+
+Vault format 8, implemented in `crypto-core` exactly per the official cryptofs specification:
+
+- New vault: generate `vault.cryptomator` + `masterkey.cryptomator` (JWE, KEK from passphrase via scrypt/Argon2id)
+- Existing vault: passphrase unwraps the vault key; unknown newer format versions are refused
+- Name encryption is deterministic (AES-SIV) — stable ciphertext names, good for incremental sync
+- Content keys are random per file — incremental logic must compare plaintext hashes; the transfer log stores both plaintext and ciphertext hashes
+- **Interop is an explicit acceptance criterion**: JVM tests cross-check against Cryptomator's `cryptofs` library, plus manual tests with the Cryptomator desktop app (vaults created by wattsync must open in Cryptomator and vice versa)
+
+## Transfer log (planned)
+
+Append-only log per sync pair: UTC timestamp, direction, path, size, SHA-256 (plaintext and ciphertext), action, result, error, duration. Reruns are incremental: a file whose current hash matches the logged hash is skipped. Exportable as CSV/JSON, with a filterable log viewer in the UI.
+
+## Scheduling (planned)
+
+Schedule as data in `core` with platform actuals: Android WorkManager (network/charging constraints) + foreground service with progress notification for manual runs; desktop scheduler later; web limited to while the tab is open.
+
+## Secrets (planned)
+
+Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Credential Manager, macOS Keychain; web memory-only per session. SFTP private keys and vault passphrases live here; strict log redaction so secrets never appear in logs.
+
+## Phases
+
+0. **Scaffold** (this PR): Rust crypto-core primitives with tests, JNI/Wasm binding skeletons, KMP module structure, plan
+1. Android MVP: local + WebDAV backends, one-way backup plain→plain, manual run, transfer log
+2. Two-way sync, conflict policies, scheduling, secret store
+3. Cryptomator vaults (create/unlock, plain↔encrypted) with cryptofs interop proof
+4. filen.io and SFTP backends
+5. Desktop shell (Windows/macOS)
+6. Web shell (Wasm), using the Rust crypto-core via wasm-bindgen
+
+## Current status
+
+- `crypto-core`: scrypt/Argon2id KEK derivation, HKDF subkey derivation, AES-SIV name encryption (deterministic), XChaCha20-Poly1305 content encryption, AES-KW key wrapping — all with unit tests, plus end-to-end pipeline tests. JNI and Wasm binding skeletons compile behind feature flags. **Not yet Cryptomator-interoperable**: file header layout, `vault.cryptomator`/`masterkey.cryptomator` formats and cryptofs cross-validation are phase 3 work.
+- `core` / `androidApp`: Gradle scaffold with the sync pair model (per-pair settings as decided), backend SPI and transfer log entry types. **Not yet built**: no JDK/Android SDK was available in the authoring sandbox. Next step on a dev machine: generate the Gradle wrapper (`gradle wrapper`) and run `./gradlew build`.

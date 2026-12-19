@@ -31,6 +31,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         pairs.addAll(pairStore.load())
+        pairStore.lastError?.let { errorMessage.value = it }
         refreshLog()
     }
 
@@ -51,6 +52,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             vaultMode = request.vaultMode,
             sourceEndpoint = request.source,
             targetEndpoint = request.target,
+            exclusions = request.exclusions,
         )
         pairs.add(pair)
         pairStore.save(pairs.toList())
@@ -95,6 +97,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         errorMessage.value = null
         warningMessage.value = null
         lastSummary.value = null
+        val anchored = startForegroundAnchor(pair)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 storeCredentials(pair.id, pair.sourceConfig(), PairRunner.SOURCE_SIDE, credentials, true, saveCredentials)
@@ -105,10 +108,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 errorMessage.value = e.message ?: "Run failed"
             } finally {
+                if (anchored) SyncForegroundService.stop(context)
                 runningPairId.value = null
                 refreshLog()
             }
         }
+    }
+
+    /**
+     * Manual runs carry credentials the user may not have stored, so they cannot be handed to a
+     * service through an Intent. The service is started alongside them to hold the foreground slot,
+     * the wake lock and the notification while the ViewModel does the work.
+     */
+    private fun startForegroundAnchor(pair: StoredPair): Boolean = try {
+        SyncForegroundService.start(context, "Syncing ${pair.name}…")
+        true
+    } catch (e: IllegalStateException) {
+        warningMessage.value =
+            "Android refused to keep this run in the foreground; keep the app open until it finishes."
+        false
     }
 
     fun refreshLog() {

@@ -146,4 +146,62 @@ class WebDavBackendTest {
         assertFalse(file.isCollection)
         assertTrue(entries.first { it.href == "/dav/sub" }.isCollection)
     }
+
+    @Test
+    fun streamingUploadSendsTheWholeFileAndReportsItsLength() = runTest {
+        val content = ByteArray(256 * 1024) { (it % 251).toByte() }
+
+        val stream = backend.openOutputStream("big.bin", content.size.toLong())
+        var offset = 0
+        while (offset < content.size) {
+            val chunk = minOf(64 * 1024, content.size - offset)
+            stream.write(content, offset, chunk)
+            offset += chunk
+        }
+        stream.close()
+
+        assertContentEquals(content, backend.read("big.bin"))
+        assertEquals(content.size.toLong(), server.lastUploadLength)
+        assertEquals(content.size.toLong(), backend.metadata("big.bin").sizeBytes)
+    }
+
+    @Test
+    fun aStreamingUploadReplacesThePreviousContent() = runTest {
+        backend.write("log.txt", "old content that is longer".encodeToByteArray())
+
+        val stream = backend.openOutputStream("log.txt", 3)
+        stream.write("new".encodeToByteArray(), 0, 3)
+        stream.close()
+
+        assertContentEquals("new".encodeToByteArray(), backend.read("log.txt"))
+    }
+
+    @Test
+    fun aStreamingUploadCreatesTheParentFolder() = runTest {
+        val stream = backend.openOutputStream("deep/nested/file.txt", null)
+        stream.write("data".encodeToByteArray(), 0, 4)
+        stream.close()
+
+        assertContentEquals("data".encodeToByteArray(), backend.read("deep/nested/file.txt"))
+    }
+
+    @Test
+    fun aRejectedUploadFailsInsteadOfBlockingTheWriter() = runTest {
+        server.rejectPutsWith = 507
+
+        val failure = assertFailsWith<BackendException> {
+            val stream = backend.openOutputStream("big.bin", 4 * 1024 * 1024)
+            try {
+                repeat(64) { stream.write(ByteArray(64 * 1024), 0, 64 * 1024) }
+            } finally {
+                stream.close()
+            }
+        }
+
+        assertTrue(
+            failure.message!!.contains("507") || failure.message!!.contains("stopped accepting"),
+            "unexpected message: ${failure.message}",
+        )
+        assertFalse(server.files.containsKey("big.bin"))
+    }
 }

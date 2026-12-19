@@ -6,11 +6,32 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.copyTo
+import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.writeFully
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
+import wattsync.core.spi.BackendOutputStream
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -26,6 +47,7 @@ class WebDavBackend(
 ) : Backend {
 
     private val rootUrl = baseUrl.trimEnd('/')
+    private val uploads = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val secure: Boolean = rootUrl.startsWith("https://")
 
     init {
@@ -144,6 +166,67 @@ class WebDavBackend(
         }
     }
 
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream {
+        val normalized = Paths.normalize(path)
+        val parent = Paths.parent(normalized)
+        if (parent.isNotEmpty()) {
+            createDirectory(parent)
+        }
+        val body = StreamingPutBody(sizeBytes)
+        val outcome = CompletableDeferred<Int>()
+        uploads.launch {
+            try {
+                val response = client.request(urlFor(normalized)) {
+                    method = HttpMethod.Put
+                    applyAuth()
+                    setBody(body)
+                }
+                outcome.complete(response.status.value)
+            } catch (e: Throwable) {
+                outcome.completeExceptionally(e)
+            } finally {
+                body.sink.cancel(CancellationException("PUT $normalized is finished"))
+            }
+        }
+        return object : BackendOutputStream {
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                try {
+                    body.sink.writeFully(buffer, offset, offset + length)
+                } catch (e: CancellationException) {
+                    if (currentCoroutineContext().isActive) {
+                        throw BackendException("PUT $normalized stopped accepting the body", e)
+                    }
+                    throw e
+                }
+            }
+
+            override suspend fun close() {
+                try {
+                    body.sink.flush()
+                } catch (_: Exception) {
+                }
+                try {
+                    body.sink.close()
+                } catch (_: Exception) {
+                }
+                val status = withContext(Dispatchers.IO) {
+                    withTimeoutOrNull(UPLOAD_COMPLETION_TIMEOUT_MILLIS) { outcome.await() }
+                } ?: throw BackendException("PUT $normalized did not complete; the transfer was abandoned")
+                requireSuccess(status, "PUT $normalized")
+            }
+        }
+    }
+
+    override suspend fun openInputStream(path: String): BackendInputStream {
+        val normalized = Paths.normalize(path)
+        val response = client.request(urlFor(normalized)) {
+            method = HttpMethod.Get
+            applyAuth()
+        }
+        requireSuccess(response.status.value, "GET $normalized")
+        return KtorChannelInputStream(response.bodyAsChannel())
+    }
+
     private suspend fun propfind(path: String, depth: Int): List<DavEntry> {
         val response = client.request(urlFor(path)) {
             method = HttpMethod.parse("PROPFIND")
@@ -204,6 +287,8 @@ class WebDavBackend(
             """<?xml version="1.0" encoding="utf-8"?>""" +
                 """<propfind xmlns="DAV:"><prop><getetag/><getlastmodified/><getcontentlength/><resourcetype/><displayname/></prop></propfind>"""
 
+        private const val UPLOAD_COMPLETION_TIMEOUT_MILLIS = 30 * 60 * 1000L
+
         fun parseLastModified(value: String?): Long? {
             if (value.isNullOrBlank()) return null
             return try {
@@ -222,3 +307,28 @@ fun DavEntry.toFileEntry(path: String): FileEntry = FileEntry(
     modifiedAtEpochMillis,
     etag,
 )
+
+private class KtorChannelInputStream(private val channel: ByteReadChannel) : BackendInputStream {
+    override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (channel.isClosedForRead) return -1
+        val read = channel.readAvailable(buffer, offset, length)
+        if (read <= 0 && channel.isClosedForRead) return -1
+        return read
+    }
+
+    override suspend fun close() {
+        channel.cancel(null)
+    }
+}
+
+private class StreamingPutBody(private val length: Long?) : OutgoingContent.WriteChannelContent() {
+    val sink = ByteChannel(autoFlush = true)
+
+    override val contentType: ContentType = ContentType.Application.OctetStream
+
+    override val contentLength: Long? get() = length
+
+    override suspend fun writeTo(channel: ByteWriteChannel) {
+        sink.copyTo(channel)
+    }
+}

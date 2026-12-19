@@ -3,6 +3,9 @@ package wattsync.core.vault
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
+import wattsync.core.spi.BackendOutputStream
+import wattsync.core.spi.DEFAULT_CHUNK_SIZE
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -99,27 +102,198 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
     }
 
     override suspend fun read(path: String): ByteArray {
-        val normalized = Paths.normalize(path)
-        val resolved = resolveDir(Paths.parent(normalized), create = false)
-            ?: throw NotFoundException("not found: $path")
-        val encrypted = inner.read(fileContentPath(resolved, Paths.name(normalized)))
-        return vault.decryptContent(encrypted)
+        val input = openInputStream(path)
+        val chunks = mutableListOf<ByteArray>()
+        var total = 0
+        val buffer = ByteArray(DEFAULT_CHUNK_SIZE)
+        try {
+            while (true) {
+                val read = input.read(buffer, 0, buffer.size)
+                if (read < 0) break
+                if (read == 0) continue
+                chunks.add(buffer.copyOf(read))
+                total += read
+            }
+        } finally {
+            input.close()
+        }
+        val out = ByteArray(total)
+        var offset = 0
+        for (chunk in chunks) {
+            chunk.copyInto(out, offset)
+            offset += chunk.size
+        }
+        return out
     }
 
     override suspend fun write(path: String, content: ByteArray) {
         val normalized = Paths.normalize(path)
+        val target = prepareFileWrite(normalized)
+        inner.write(target, vault.encryptContent(content))
+    }
+
+    override suspend fun openInputStream(path: String): BackendInputStream {
+        val normalized = Paths.normalize(path)
+        val resolved = resolveDir(Paths.parent(normalized), create = false)
+            ?: throw NotFoundException("not found: $path")
+        val source = inner.openInputStream(fileContentPath(resolved, Paths.name(normalized)))
+        val header = ByteArray(Vault.HEADER_LEN.toInt())
+        try {
+            readFully(source, header)
+        } catch (e: Exception) {
+            try {
+                source.close()
+            } catch (cleanupFailure: Exception) {
+                e.addSuppressed(cleanupFailure)
+            }
+            throw e
+        }
+        return VaultContentInputStream(source, header)
+    }
+
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream {
+        val target = prepareFileWrite(Paths.normalize(path))
+        val ciphertextSize = sizeBytes?.let { size ->
+            if (size == 0L) {
+                Vault.HEADER_LEN
+            } else {
+                val chunks = (size + Vault.CHUNK_CLEARTEXT_LEN - 1) / Vault.CHUNK_CLEARTEXT_LEN
+                Vault.HEADER_LEN + size + chunks * (Vault.CHUNK_CIPHERTEXT_LEN - Vault.CHUNK_CLEARTEXT_LEN)
+            }
+        }
+        val sink = inner.openOutputStream(target, ciphertextSize)
+        val header = vault.newContentHeader()
+        try {
+            sink.write(header, 0, header.size)
+        } catch (e: Exception) {
+            try {
+                sink.close()
+            } catch (cleanupFailure: Exception) {
+                e.addSuppressed(cleanupFailure)
+            }
+            throw e
+        }
+        return VaultContentOutputStream(sink, header)
+    }
+
+    /**
+     * Resolves the stored name of [normalized] for writing, creating the parent and the shortened
+     * name node exactly like a buffered write does.
+     */
+    private suspend fun prepareFileWrite(normalized: String): String {
         val resolved = resolveDir(Paths.parent(normalized), create = true)
-            ?: throw BackendException("cannot resolve parent of $path")
+            ?: throw BackendException("cannot resolve parent of $normalized")
         val name = Paths.name(normalized)
         val encryptedName = vault.encryptName(resolved.dirId, name) + Vault.FILE_SUFFIX
-        val encrypted = vault.encryptContent(content)
         if (encryptedName.length > vault.shorteningThreshold) {
             val nodePath = Paths.join(resolved.cipherPath, vault.shortenName(encryptedName))
             inner.createDirectory(nodePath)
             inner.write(Paths.join(nodePath, Vault.INFLATED_FILE_NAME), encryptedName.encodeToByteArray())
-            inner.write(Paths.join(nodePath, Vault.CONTENTS_FILE_NAME), encrypted)
-        } else {
-            inner.write(Paths.join(resolved.cipherPath, encryptedName), encrypted)
+            return Paths.join(nodePath, Vault.CONTENTS_FILE_NAME)
+        }
+        return Paths.join(resolved.cipherPath, encryptedName)
+    }
+
+    private suspend fun readFully(stream: BackendInputStream, target: ByteArray) {
+        var offset = 0
+        while (offset < target.size) {
+            val read = stream.read(target, offset, target.size - offset)
+            if (read < 0) {
+                throw BackendException("vault file is shorter than its header")
+            }
+            if (read == 0) continue
+            offset += read
+        }
+    }
+
+    /**
+     * Decrypts one 32 KiB chunk at a time, so a vault file of any size costs two chunk buffers
+     * instead of a copy of the file.
+     */
+    private inner class VaultContentInputStream(
+        private val source: BackendInputStream,
+        private val header: ByteArray,
+    ) : BackendInputStream {
+        private var plaintext = ByteArray(0)
+        private var position = 0
+        private var index = 0L
+        private var exhausted = false
+        private val ciphertext = ByteArray(Vault.CHUNK_CIPHERTEXT_LEN.toInt())
+
+        override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            while (position >= plaintext.size) {
+                if (exhausted) return -1
+                if (!loadNextChunk()) return -1
+            }
+            val count = minOf(length, plaintext.size - position)
+            plaintext.copyInto(buffer, offset, position, position + count)
+            position += count
+            return count
+        }
+
+        private suspend fun loadNextChunk(): Boolean {
+            var filled = 0
+            while (filled < ciphertext.size) {
+                val read = source.read(ciphertext, filled, ciphertext.size - filled)
+                if (read < 0) break
+                if (read == 0) continue
+                filled += read
+            }
+            if (filled == 0) {
+                exhausted = true
+                return false
+            }
+            plaintext = vault.decryptContentChunk(header, index, ciphertext.copyOf(filled))
+            position = 0
+            index++
+            return true
+        }
+
+        override suspend fun close() {
+            source.close()
+        }
+    }
+
+    /**
+     * Encrypts as the caller writes: 32 KiB of cleartext becomes one chunk on the wire, and the
+     * final short chunk is flushed on close.
+     */
+    private inner class VaultContentOutputStream(
+        private val sink: BackendOutputStream,
+        private val header: ByteArray,
+    ) : BackendOutputStream {
+        private val pending = ByteArray(Vault.CHUNK_CLEARTEXT_LEN.toInt())
+        private var pendingSize = 0
+        private var index = 0L
+
+        override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+            var consumed = 0
+            while (consumed < length) {
+                val take = minOf(length - consumed, pending.size - pendingSize)
+                buffer.copyInto(pending, pendingSize, offset + consumed, offset + consumed + take)
+                pendingSize += take
+                consumed += take
+                if (pendingSize == pending.size) {
+                    flushChunk(pending.size)
+                }
+            }
+        }
+
+        private suspend fun flushChunk(length: Int) {
+            if (length == 0) return
+            val encrypted = vault.encryptContentChunk(header, index, pending.copyOf(length))
+            sink.write(encrypted, 0, encrypted.size)
+            index++
+            pendingSize = 0
+        }
+
+        override suspend fun close() {
+            try {
+                flushChunk(pendingSize)
+            } finally {
+                sink.close()
+            }
         }
     }
 

@@ -208,4 +208,91 @@ class FilenBackendTest {
             ingestUrl = server.url,
             egestUrl = server.url,
         )
+
+    @Test
+    fun aStreamedUploadProducesTheSameFileAndDigestsAsABufferedWrite() = runTest {
+        val content = ByteArray(2 * 1024 * 1024 + 4096) { (it % 251).toByte() }
+
+        backend.write("buffered.bin", content)
+        val stream = backend.openOutputStream("streamed.bin", content.size.toLong())
+        var offset = 0
+        while (offset < content.size) {
+            val chunk = minOf(64 * 1024, content.size - offset)
+            stream.write(content, offset, chunk)
+            offset += chunk
+        }
+        stream.close()
+
+        assertContentEquals(content, backend.read("streamed.bin"))
+        assertEquals(
+            backend.metadata("buffered.bin").etag,
+            backend.metadata("streamed.bin").etag,
+            "the streamed upload must record the same plaintext digest",
+        )
+        assertEquals(content.size.toLong(), backend.metadata("streamed.bin").sizeBytes)
+    }
+
+    @Test
+    fun aStreamedUploadOfAnEmptyFileUsesTheEmptyUpload() = runTest {
+        val stream = backend.openOutputStream("empty.bin", 0)
+        stream.close()
+
+        assertContentEquals(ByteArray(0), backend.read("empty.bin"))
+        assertEquals(0L, backend.metadata("empty.bin").sizeBytes)
+    }
+
+    @Test
+    fun streamingWithoutAKnownSizeFallsBackToABufferedWrite() = runTest {
+        val stream = backend.openOutputStream("unknown.bin", null)
+        stream.write("payload".encodeToByteArray(), 0, 7)
+        stream.close()
+
+        assertContentEquals("payload".encodeToByteArray(), backend.read("unknown.bin"))
+    }
+
+    @Test
+    fun aDownloadCanBeReadInChunksAcrossChunkBoundaries() = runTest {
+        val content = ByteArray(1024 * 1024 + 123) { (it % 251).toByte() }
+        backend.write("big.bin", content)
+
+        val input = backend.openInputStream("big.bin")
+        val collected = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(7 * 4096)
+        try {
+            while (true) {
+                val read = input.read(buffer, 0, buffer.size)
+                if (read < 0) break
+                collected.write(buffer, 0, read)
+            }
+        } finally {
+            input.close()
+        }
+
+        assertContentEquals(content, collected.toByteArray())
+    }
+
+    @Test
+    fun anAccountThatNeedsATwoFactorCodeExplainsWhatToDo() = runTest {
+        val guarded = MockFilenServer(requiredTwoFactorCode = "123456")
+        try {
+            val error = assertFailsWith<FilenLoginRejectedException> { connect(guarded) }
+            assertTrue(error.message.orEmpty().contains("two-factor"))
+            assertTrue(error.message.orEmpty().contains("code"))
+
+            val backendWithCode = FilenBackend.connect(
+                client,
+                crypto,
+                guarded.email,
+                guarded.password,
+                twoFactorCode = "123456",
+                gatewayUrl = guarded.url,
+                ingestUrl = guarded.url,
+                egestUrl = guarded.url,
+            )
+            backendWithCode.write("file.txt", "content".encodeToByteArray())
+            assertContentEquals("content".encodeToByteArray(), backendWithCode.read("file.txt"))
+        } finally {
+            guarded.close()
+        }
+    }
 }

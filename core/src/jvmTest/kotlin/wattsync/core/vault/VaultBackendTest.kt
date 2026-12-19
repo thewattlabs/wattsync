@@ -124,4 +124,80 @@ class VaultBackendTest {
         assertEquals(0, vaultBackend.read("empty.txt").size)
         assertEquals(0, vaultBackend.metadata("empty.txt").sizeBytes)
     }
+
+    private fun isContentFile(path: String): Boolean =
+        Vault.TYPE_FILES.none { it == Paths.name(path) } &&
+            !Paths.name(path).endsWith("cryptomator")
+
+    @Test
+    fun streamingRoundTripsAcrossChunkBoundaries() = runTest {
+        val sizes = listOf(0, 1, 32767, 32768, 32769, 65536, 100_000)
+        for (size in sizes) {
+            val content = ByteArray(size) { (it % 251).toByte() }
+            val path = "chunked/$size.bin"
+
+            val stream = vaultBackend.openOutputStream(path, size.toLong())
+            var offset = 0
+            while (offset < content.size) {
+                val chunk = minOf(7 * 1024, content.size - offset)
+                stream.write(content, offset, chunk)
+                offset += chunk
+            }
+            stream.close()
+
+            assertEquals(size.toLong(), vaultBackend.metadata(path).sizeBytes)
+            assertContentEquals(content, vaultBackend.read(path), "read back $size bytes")
+
+            val input = vaultBackend.openInputStream(path)
+            val collected = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(5 * 1024)
+            try {
+                while (true) {
+                    val read = input.read(buffer, 0, buffer.size)
+                    if (read < 0) break
+                    collected.write(buffer, 0, read)
+                }
+            } finally {
+                input.close()
+            }
+            assertContentEquals(content, collected.toByteArray(), "streamed read of $size bytes")
+        }
+    }
+
+    @Test
+    fun aStreamedWriteStoresOneHeaderAndOneChunkPer32KiB() = runTest {
+        val content = ByteArray(Vault.CHUNK_CLEARTEXT_LEN.toInt() * 2 + 5) { 9 }
+
+        val stream = vaultBackend.openOutputStream("sized.bin", content.size.toLong())
+        stream.write(content, 0, content.size)
+        stream.close()
+
+        val stored = inner.list("")
+            .filter { !it.isDirectory && isContentFile(it.path) }
+            .mapNotNull { it.sizeBytes }
+        val expected = Vault.HEADER_LEN +
+            (content.size + Vault.CHUNK_CIPHERTEXT_LEN - Vault.CHUNK_CLEARTEXT_LEN) +
+            2 * (Vault.CHUNK_CIPHERTEXT_LEN - Vault.CHUNK_CLEARTEXT_LEN)
+        assertTrue(
+            stored.any { it == expected },
+            "expected a $expected byte ciphertext, found $stored",
+        )
+    }
+
+    @Test
+    fun aTruncatedVaultFileFailsInsteadOfReturningShortContent() = runTest {
+        vaultBackend.write("truncated.bin", ByteArray(1000) { 3 })
+
+        val stored = inner.list("")
+            .filter { !it.isDirectory && isContentFile(it.path) }
+            .maxBy { it.sizeBytes ?: 0 }
+        val raw = inner.read(stored.path)
+        inner.write(stored.path, raw.copyOf(200))
+
+        assertFailsWith<BackendException> {
+            val input = vaultBackend.openInputStream("truncated.bin")
+            val buffer = ByteArray(4096)
+            while (input.read(buffer, 0, buffer.size) >= 0) Unit
+        }
+    }
 }

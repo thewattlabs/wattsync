@@ -25,6 +25,7 @@ import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.SubfolderBackend
 import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.BackupEngine
 import wattsync.core.sync.PairRunLock
@@ -55,6 +56,7 @@ class PairRunner(context: Context) : Closeable {
     private val vaultCrypto = JniVaultCrypto()
     private val filenCrypto = JniFilenCrypto()
     private val hasher = MessageDigestHasher()
+    private val browsingSftp = mutableListOf<SftpBackend>()
 
     suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String =
         runLock.withPairLock(pair.id) { runLocked(pair, credentials) }
@@ -65,7 +67,7 @@ class PairRunner(context: Context) : Closeable {
             val sourceConfig = pair.sourceConfig()
             val targetConfig = pair.targetConfig()
             var source = createBackend(
-                pair,
+                pair.id,
                 sourceConfig,
                 SOURCE_SIDE,
                 SideCredentials(
@@ -77,7 +79,7 @@ class PairRunner(context: Context) : Closeable {
                 openSftp,
             )
             var target = createBackend(
-                pair,
+                pair.id,
                 targetConfig,
                 TARGET_SIDE,
                 SideCredentials(
@@ -109,6 +111,7 @@ class PairRunner(context: Context) : Closeable {
                 passphraseHandling = PassphraseHandling.CACHED_IN_SECRET_STORE,
                 schedule = pair.schedule,
                 allowMassDeletion = pair.allowMassDeletion,
+                exclusions = pair.exclusions,
                 createdAt = Clock.System.now(),
             )
             return when (pair.mode) {
@@ -120,81 +123,115 @@ class PairRunner(context: Context) : Closeable {
         }
     }
 
+    suspend fun openBackend(
+        endpoint: StoredEndpoint,
+        side: String,
+        credentials: RunCredentials,
+    ): Backend = createBackend(
+        BROWSE_PAIR_ID,
+        endpoint,
+        side,
+        SideCredentials(
+            if (side == SOURCE_SIDE) credentials.sourcePassword else credentials.targetPassword,
+            if (side == SOURCE_SIDE) credentials.sourcePrivateKey else credentials.targetPrivateKey,
+            if (side == SOURCE_SIDE) {
+                credentials.sourcePrivateKeyPassphrase
+            } else {
+                credentials.targetPrivateKeyPassphrase
+            },
+            if (side == SOURCE_SIDE) credentials.sourceTwoFactorCode else credentials.targetTwoFactorCode,
+        ),
+        browsingSftp,
+    )
+
     override fun close() {
+        browsingSftp.forEach { backend -> runCatching { backend.closeNow() } }
+        browsingSftp.clear()
         client.close()
     }
 
     private suspend fun createBackend(
-        pair: StoredPair,
+        pairId: String,
         endpoint: StoredEndpoint,
         side: String,
         credentials: SideCredentials,
         openSftp: MutableList<SftpBackend>,
-    ): Backend = when (endpoint.type) {
-        BackendType.LOCAL -> {
-            val root = DocumentFile.fromTreeUri(appContext, Uri.parse(endpoint.location))
-                ?: throw IllegalStateException("Invalid $side local folder")
-            SafLocalBackend(appContext, root)
-        }
-        BackendType.WEBDAV -> {
-            val password = credentials.password
-                ?: secretStore.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
-                ?: if (side == TARGET_SIDE) secretStore.get(secretKey(pair.id)) else null
-            WebDavBackend(client, endpoint.location, endpoint.username, password)
-        }
-        BackendType.FILEN_IO -> {
-            val username = endpoint.username?.takeIf { it.isNotBlank() }
-                ?: throw MissingCredentialException("Filen email is missing for the $side side")
-            val password = credentials.password
-                ?: secretStore.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
-                ?: throw MissingCredentialException(
-                    "Filen password is missing for the $side side; enter it and save it in Keystore",
-                )
-            FilenBackend.connect(
-                client,
-                filenCrypto,
-                username,
-                password,
-                twoFactorCode = credentials.twoFactorCode ?: "XXXXXX",
-                rootPath = endpoint.rootPath,
-            )
-        }
-        BackendType.SFTP -> {
-            val username = endpoint.username?.takeIf { it.isNotBlank() }
-                ?: throw MissingCredentialException("SFTP username is missing for the $side side")
-            val fingerprint = endpoint.hostKeyFingerprint
-                ?: throw MissingCredentialException("SFTP host key fingerprint is missing for the $side side")
-            val config = when (endpoint.authMode) {
-                SftpAuthMode.PASSWORD -> SftpConfig(
-                    host = endpoint.location,
-                    port = endpoint.port,
-                    username = username,
-                    password = credentials.password
-                        ?: secretStore.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
-                        ?: throw MissingCredentialException(
-                            "SFTP password is missing for the $side side; enter it and save it in Keystore",
-                        ),
-                    hostKeyFingerprint = fingerprint,
-                    rootPath = endpoint.rootPath.ifBlank { "/" },
-                )
-                SftpAuthMode.PRIVATE_KEY -> SftpConfig(
-                    host = endpoint.location,
-                    port = endpoint.port,
-                    username = username,
-                    privateKeyPem = credentials.privateKey
-                        ?: secretStore.get(credentialSecretKey(pair.id, side, CredentialKind.PRIVATE_KEY))
-                        ?: throw MissingCredentialException(
-                            "SFTP private key is missing for the $side side; enter it and save it in Keystore",
-                        ),
-                    privateKeyPassphrase = credentials.privateKeyPassphrase
-                        ?: secretStore.get(
-                            credentialSecretKey(pair.id, side, CredentialKind.PRIVATE_KEY_PASSPHRASE),
-                        ),
-                    hostKeyFingerprint = fingerprint,
-                    rootPath = endpoint.rootPath.ifBlank { "/" },
+    ): Backend {
+        val backend: Backend = when (endpoint.type) {
+            BackendType.LOCAL -> {
+                val root = DocumentFile.fromTreeUri(appContext, Uri.parse(endpoint.location))
+                    ?: throw IllegalStateException("Invalid $side local folder")
+                SafLocalBackend(appContext, root)
+            }
+            BackendType.WEBDAV -> {
+                val password = credentials.password
+                    ?: secretStore.get(credentialSecretKey(pairId, side, CredentialKind.PASSWORD))
+                    ?: if (side == TARGET_SIDE) secretStore.get(secretKey(pairId)) else null
+                WebDavBackend(client, endpoint.location, endpoint.username, password)
+            }
+            BackendType.FILEN_IO -> {
+                val username = endpoint.username?.takeIf { it.isNotBlank() }
+                    ?: throw MissingCredentialException("Filen email is missing for the $side side")
+                val password = credentials.password
+                    ?: secretStore.get(credentialSecretKey(pairId, side, CredentialKind.PASSWORD))
+                    ?: throw MissingCredentialException(
+                        "Filen password is missing for the $side side; enter it and save it in Keystore",
+                    )
+                FilenBackend.connect(
+                    client,
+                    filenCrypto,
+                    username,
+                    password,
+                    twoFactorCode = credentials.twoFactorCode,
+                    rootPath = endpoint.rootPath,
                 )
             }
-            SftpBackend(config).also { openSftp.add(it) }
+            BackendType.SFTP -> {
+                val username = endpoint.username?.takeIf { it.isNotBlank() }
+                    ?: throw MissingCredentialException("SFTP username is missing for the $side side")
+                val fingerprint = endpoint.hostKeyFingerprint
+                    ?: throw MissingCredentialException("SFTP host key fingerprint is missing for the $side side")
+                val config = when (endpoint.authMode) {
+                    SftpAuthMode.PASSWORD -> SftpConfig(
+                        host = endpoint.location,
+                        port = endpoint.port,
+                        username = username,
+                        password = credentials.password
+                            ?: secretStore.get(credentialSecretKey(pairId, side, CredentialKind.PASSWORD))
+                            ?: throw MissingCredentialException(
+                                "SFTP password is missing for the $side side; enter it and save it in Keystore",
+                            ),
+                        hostKeyFingerprint = fingerprint,
+                        rootPath = endpoint.rootPath.ifBlank { "/" },
+                    )
+                    SftpAuthMode.PRIVATE_KEY -> SftpConfig(
+                        host = endpoint.location,
+                        port = endpoint.port,
+                        username = username,
+                        privateKeyPem = credentials.privateKey
+                            ?: secretStore.get(credentialSecretKey(pairId, side, CredentialKind.PRIVATE_KEY))
+                            ?: throw MissingCredentialException(
+                                "SFTP private key is missing for the $side side; enter it and save it in Keystore",
+                            ),
+                        privateKeyPassphrase = credentials.privateKeyPassphrase
+                            ?: secretStore.get(
+                                credentialSecretKey(pairId, side, CredentialKind.PRIVATE_KEY_PASSPHRASE),
+                            ),
+                        hostKeyFingerprint = fingerprint,
+                        rootPath = endpoint.rootPath.ifBlank { "/" },
+                    )
+                }
+                SftpBackend(config).also { openSftp.add(it) }
+            }
+        }
+        val subfolder = endpoint.rootPath.trim().trim('/')
+        return if (subfolder.isNotEmpty() &&
+            endpoint.type != BackendType.SFTP &&
+            endpoint.type != BackendType.FILEN_IO
+        ) {
+            SubfolderBackend(backend, subfolder)
+        } else {
+            backend
         }
     }
 
@@ -229,5 +266,6 @@ class PairRunner(context: Context) : Closeable {
     companion object {
         const val SOURCE_SIDE = "source"
         const val TARGET_SIDE = "target"
+        private const val BROWSE_PAIR_ID = "browse"
     }
 }

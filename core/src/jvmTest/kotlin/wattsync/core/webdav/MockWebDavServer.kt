@@ -9,6 +9,8 @@ class MockWebDavServer {
     val files = mutableMapOf<String, ByteArray>()
     val dirs = mutableSetOf<String>()
     var lastAuthorization: String? = null
+    var lastUploadLength: Long = -1
+    var rejectPutsWith: Int? = null
 
     val port: Int get() = server.address.port
 
@@ -105,6 +107,11 @@ class MockWebDavServer {
     }
 
     private fun handlePut(exchange: HttpExchange, path: String) {
+        rejectPutsWith?.let { status ->
+            respond(exchange, status)
+            return
+        }
+        lastUploadLength = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull() ?: -1
         files[path] = exchange.requestBody.readBytes()
         dirs.add(parentOf(path))
         respond(exchange, 201)

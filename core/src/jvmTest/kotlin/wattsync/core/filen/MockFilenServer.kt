@@ -20,6 +20,7 @@ import kotlinx.serialization.json.put
 class MockFilenServer(
     val authVersion: Int = 2,
     previousMasterKey: String? = null,
+    private val requiredTwoFactorCode: String? = null,
 ) {
     val email = "user@example.com"
     val password = "correct horse battery staple"
@@ -149,6 +150,18 @@ class MockFilenServer(
 
     private fun login(body: ByteArray, exchange: HttpExchange) {
         val request = parse(body)
+        if (requiredTwoFactorCode != null &&
+            request["twoFactorCode"]?.jsonPrimitive?.content != requiredTwoFactorCode
+        ) {
+            respond(
+                emptyMap(),
+                exchange,
+                success = false,
+                message = "two factor code required",
+                code = "invalid_2fa",
+            )
+            return
+        }
         val valid = request.string("email") == email &&
             request.string("password") == derived?.derivedPassword &&
             request.string("authVersion").toInt() == authVersion

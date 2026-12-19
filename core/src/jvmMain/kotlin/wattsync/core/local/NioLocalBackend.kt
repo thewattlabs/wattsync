@@ -3,10 +3,16 @@ package wattsync.core.local
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
+import wattsync.core.spi.BackendOutputStream
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.InputStreamBackendInputStream
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.OutputStreamBackendOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
@@ -88,6 +94,19 @@ class NioLocalBackend(private val root: File) : Backend {
     override suspend fun createDirectory(path: String) {
         val dir = resolve(path)
         if (!dir.exists() && !dir.mkdirs()) throw BackendException("mkdir failed: $path")
+    }
+
+    override suspend fun openInputStream(path: String): BackendInputStream {
+        val file = resolve(path)
+        if (!file.exists()) throw NotFoundException("not found: $path")
+        if (!file.isFile) throw BackendException("not a file: $path")
+        return InputStreamBackendInputStream(FileInputStream(file))
+    }
+
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream {
+        val file = resolve(path)
+        file.parentFile?.mkdirs()
+        return OutputStreamBackendOutputStream(FileOutputStream(file))
     }
 
     private fun resolve(path: String): File {

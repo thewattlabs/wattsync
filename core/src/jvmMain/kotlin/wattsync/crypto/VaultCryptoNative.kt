@@ -33,5 +33,21 @@ object VaultCryptoNative {
 
     @JvmStatic external fun decryptFileContent(rawKey: ByteArray, ciphertext: ByteArray): ByteArray?
 
+    @JvmStatic external fun newFileContentHeader(rawKey: ByteArray): ByteArray?
+
+    @JvmStatic external fun encryptFileContentChunk(
+        rawKey: ByteArray,
+        header: ByteArray,
+        index: Long,
+        plaintext: ByteArray,
+    ): ByteArray?
+
+    @JvmStatic external fun decryptFileContentChunk(
+        rawKey: ByteArray,
+        header: ByteArray,
+        index: Long,
+        chunk: ByteArray,
+    ): ByteArray?
+
     @JvmStatic external fun randomBytes(length: Int): ByteArray?
 }

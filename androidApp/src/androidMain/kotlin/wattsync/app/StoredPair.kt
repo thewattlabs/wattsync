@@ -52,6 +52,7 @@ data class StoredPair(
     val vaultMode: VaultMode = VaultMode.EXISTING,
     val sourceEndpoint: StoredEndpoint? = null,
     val targetEndpoint: StoredEndpoint? = null,
+    val exclusions: List<String> = emptyList(),
 ) {
     fun sourceConfig(): StoredEndpoint = sourceEndpoint ?: StoredEndpoint(
         type = BackendType.LOCAL,
@@ -90,6 +91,7 @@ class AddPairRequest(
     val sourceVaultPassphrase: String?,
     val targetVaultPassphrase: String?,
     val allowMassDeletion: Boolean = false,
+    val exclusions: List<String> = emptyList(),
     val credentials: RunCredentials,
     val saveCredentials: Boolean,
 )

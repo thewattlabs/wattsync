@@ -30,5 +30,6 @@ data class SyncPair(
     val schedule: Schedule?,
     val enabled: Boolean = true,
     val allowMassDeletion: Boolean = false,
+    val exclusions: List<String> = emptyList(),
     val createdAt: Instant,
 )

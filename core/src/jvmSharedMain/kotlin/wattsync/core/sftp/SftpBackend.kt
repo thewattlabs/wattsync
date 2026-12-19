@@ -13,12 +13,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import wattsync.core.hash.Hasher
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.BackendInputStream
+import wattsync.core.spi.BackendOutputStream
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.InputStreamBackendInputStream
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.OutputStreamBackendOutputStream
+import wattsync.core.spi.StreamCopyResult
+import wattsync.core.spi.streamCopy
 
 class SftpConfig(
     val host: String,
@@ -66,6 +73,7 @@ class SftpBackend(private val config: SftpConfig) : Backend {
     }
 
     private val mutex = Mutex()
+    private var activeTransfers = 0
     private var session: Session? = null
     private var channel: ChannelSftp? = null
     private val rootPath = Paths.normalize(config.rootPath)
@@ -235,6 +243,102 @@ class SftpBackend(private val config: SftpConfig) : Backend {
     override suspend fun createDirectory(path: String) {
         val normalized = Paths.normalize(path)
         withChannel { sftp -> mkdirs(sftp, resolve(normalized)) }
+    }
+
+    override suspend fun openInputStream(path: String): BackendInputStream {
+        val normalized = Paths.normalize(path)
+        return beginTransfer {
+            val sftp = connectedChannel()
+            val remote = resolve(normalized)
+            val attrs = try {
+                sftp.lstat(remote)
+            } catch (e: SftpException) {
+                if (e.isMissing()) throw NotFoundException("not found: $path", e) else throw e
+            }
+            if (attrs.isLink || attrs.isDir) throw BackendException("not a file: $path")
+            TrackedBackendInputStream(InputStreamBackendInputStream(sftp.get(remote)))
+        }
+    }
+
+    override suspend fun openOutputStream(path: String, sizeBytes: Long?): BackendOutputStream {
+        val normalized = Paths.normalize(path)
+        if (normalized.isEmpty()) throw BackendException("cannot write the backend root")
+        return beginTransfer {
+            val sftp = connectedChannel()
+            val remote = resolve(normalized)
+            mkdirs(sftp, remoteParent(remote))
+            TrackedBackendOutputStream(OutputStreamBackendOutputStream(sftp.put(remote, ChannelSftp.OVERWRITE)))
+        }
+    }
+
+    /**
+     * JSch allows one operation per channel at a time, so a copy inside this backend runs through a
+     * second connection instead of interleaving a read and a write on the channel above.
+     */
+    override suspend fun duplicate(
+        sourcePath: String,
+        targetPath: String,
+        hasher: Hasher,
+        sizeBytes: Long?,
+    ): StreamCopyResult {
+        val writer = SftpBackend(config)
+        return try {
+            streamCopy(this, sourcePath, writer, targetPath, hasher, sizeBytes)
+        } finally {
+            writer.close()
+        }
+    }
+
+    private suspend fun <T> beginTransfer(open: suspend () -> T): T = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (activeTransfers > 0) {
+                throw BackendException(
+                    "SFTP allows one transfer at a time; use duplicate() for a copy inside this backend",
+                )
+            }
+            activeTransfers++
+            try {
+                open()
+            } catch (e: Throwable) {
+                activeTransfers--
+                throw e
+            }
+        }
+    }
+
+    private suspend fun endTransfer() {
+        mutex.withLock { activeTransfers-- }
+    }
+
+    private inner class TrackedBackendInputStream(private val inner: BackendInputStream) : BackendInputStream {
+        override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            inner.read(buffer, offset, length)
+
+        override suspend fun close() {
+            try {
+                inner.close()
+            } finally {
+                endTransfer()
+            }
+        }
+    }
+
+    private inner class TrackedBackendOutputStream(private val inner: BackendOutputStream) : BackendOutputStream {
+        override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+            inner.write(buffer, offset, length)
+        }
+
+        override suspend fun close() {
+            try {
+                inner.close()
+            } finally {
+                endTransfer()
+            }
+        }
+    }
+
+    fun closeNow() {
+        disconnect()
     }
 
     suspend fun close() {

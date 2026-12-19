@@ -2,7 +2,9 @@ package wattsync.core.proton
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import java.math.BigInteger
 import java.net.InetSocketAddress
+import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -28,7 +30,41 @@ class MockProtonServer {
     // SRP test parameters — use a small test prime for fast computation
     private val srpModulus = "EEAF0AB9ADB38DD69C33F80AFA8FC5E86072618775FF3C0B9EA2306C0DF1052DD926DBD7D0F62F5D1781E0200A0C63C4B9CC5F63D9A8F9F9DC3C4E4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B4A4F9C4F4A4F8B0B"
     private val srpSalt = "test-salt-12345"
-    private val srpServerEphemeral = ByteArray(32) { (it * 7 + 13).toByte() }
+    private val srpGenerator = BigInteger.valueOf(2)
+    private val srpN = BigInteger(srpModulus, 16)
+    private val srpK: BigInteger
+    private val srpVerifier: BigInteger
+    private val srpServerPrivate: BigInteger
+    private val srpServerPublic: BigInteger
+
+    init {
+        val nBytes = srpN.toUnsignedBytes()
+        val gBytes = srpGenerator.toUnsignedBytes()
+        val kInput = nBytes + ByteArray(nBytes.size - gBytes.size) + gBytes
+        srpK = BigInteger(1, sha256(kInput))
+
+        val upHash = sha256("$username:$password".encodeToByteArray())
+        val xInput = srpSalt.encodeToByteArray() + upHash
+        val x = BigInteger(1, sha256(xInput))
+        srpVerifier = srpGenerator.modPow(x, srpN)
+
+        srpServerPrivate = BigInteger(1, ByteArray(32).also { java.security.SecureRandom().nextBytes(it) })
+        val gb = srpGenerator.modPow(srpServerPrivate, srpN)
+        srpServerPublic = (srpK.multiply(srpVerifier).add(gb)).mod(srpN)
+    }
+
+    private fun sha256(data: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(data)
+
+    private fun BigInteger.toUnsignedBytes(): ByteArray {
+        val bytes = this.toByteArray()
+        return if (bytes.size > 1 && bytes[0] == 0.toByte()) bytes.copyOfRange(1, bytes.size) else bytes
+    }
+
+    private fun BigInteger.toPaddedBytes(length: Int): ByteArray {
+        val bytes = this.toUnsignedBytes()
+        return if (bytes.size >= length) bytes else ByteArray(length - bytes.size) + bytes
+    }
 
     private data class MockNode(
         val nodeId: String,
@@ -86,12 +122,32 @@ class MockProtonServer {
         val body = buildJsonObject {
             put("Modulus", srpModulus)
             put("Salt", Base64.getEncoder().encodeToString(srpSalt.encodeToByteArray()))
-            put("ServerEphemeral", Base64.getEncoder().encodeToString(srpServerEphemeral))
+            put("ServerEphemeral", Base64.getEncoder().encodeToString(srpServerPublic.toUnsignedBytes()))
         }
         respond(exchange, 200, body.toString())
     }
 
     private fun handleAuth(exchange: HttpExchange) {
+        val requestBody = exchange.requestBody.readBytes().decodeToString()
+        val json = Json { ignoreUnknownKeys = true }
+        val obj = json.parseToJsonElement(requestBody).jsonObject
+        val clientEphemeralB64 = obj["ClientEphemeral"]?.jsonPrimitive?.content ?: ""
+        val clientProofB64 = obj["ClientProof"]?.jsonPrimitive?.content ?: ""
+        val authUsername = obj["Username"]?.jsonPrimitive?.content ?: ""
+
+        val valid = try {
+            val clientPublic = BigInteger(1, Base64.getDecoder().decode(clientEphemeralB64))
+            val receivedProof = Base64.getDecoder().decode(clientProofB64)
+            verifyClientProof(authUsername, clientPublic, receivedProof)
+        } catch (e: Exception) {
+            false
+        }
+
+        if (!valid) {
+            respond(exchange, 401, "{\"error\":\"invalid credentials\"}")
+            return
+        }
+
         val body = buildJsonObject {
             put("AccessToken", accessToken)
             put("RefreshToken", "test-refresh-token")
@@ -99,6 +155,28 @@ class MockProtonServer {
             put("Scope", "full")
         }
         respond(exchange, 200, body.toString())
+    }
+
+    private fun verifyClientProof(authUsername: String, clientPublic: BigInteger, receivedProof: ByteArray): Boolean {
+        val nLen = srpN.toUnsignedBytes().size
+        val aBytes = clientPublic.toUnsignedBytes()
+        val bBytes = srpServerPublic.toUnsignedBytes()
+
+        val uInput = clientPublic.toPaddedBytes(nLen) + srpServerPublic.toPaddedBytes(nLen)
+        val u = BigInteger(1, sha256(uInput))
+        if (u.signum() == 0) return false
+
+        val s = clientPublic.multiply(srpVerifier.modPow(u, srpN)).mod(srpN).modPow(srpServerPrivate, srpN)
+        val sessionKey = sha256(s.toUnsignedBytes())
+
+        val nHash = sha256(srpN.toUnsignedBytes())
+        val gHash = sha256(srpGenerator.toUnsignedBytes())
+        val xorHash = ByteArray(nHash.size) { (nHash[it].toInt() xor gHash[it].toInt()).toByte() }
+        val usernameHash = sha256(authUsername.encodeToByteArray())
+        val m1Input = xorHash + usernameHash + srpSalt.encodeToByteArray() + aBytes + bBytes + sessionKey
+        val expectedProof = sha256(m1Input)
+
+        return expectedProof.contentEquals(receivedProof)
     }
 
     private fun handleVolumes(exchange: HttpExchange) {
@@ -192,9 +270,19 @@ class MockProtonServer {
         val json = Json { ignoreUnknownKeys = true }
         val obj = json.parseToJsonElement(requestBody).jsonObject
         val newParentId: String? = obj["ParentNodeID"]?.jsonPrimitive?.content
+        val newName: String? = obj["Name"]?.jsonPrimitive?.content
         val node = nodes[nodeId]
-        if (node != null && newParentId != null) {
-            node.parentNodeId = newParentId
+        if (node != null) {
+            if (newParentId != null) {
+                node.parentNodeId = newParentId
+            }
+            if (newName != null) {
+                node.name = try {
+                    String(Base64.getDecoder().decode(newName))
+                } catch (e: Exception) {
+                    newName
+                }
+            }
         }
         respond(exchange, 200, "{}")
     }

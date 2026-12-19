@@ -157,6 +157,13 @@ class ProtonBackend private constructor(
         }
         sessionKeys[nodeId] = sessionKey
         pathToNodeId[path] = nodeId
+        nodeCache[nodeId] = ProtonNode(
+            nodeId = nodeId,
+            parentNodeId = parentNodeId,
+            name = name,
+            type = 0,
+            size = encrypted.size.toLong(),
+        )
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
@@ -194,6 +201,13 @@ class ProtonBackend private constructor(
         val nodeId = response.jsonObject["NodeID"]?.jsonPrimitive?.content
             ?: throw BackendException("CreateDirectory failed: no node ID returned")
         pathToNodeId[path] = nodeId
+        nodeCache[nodeId] = ProtonNode(
+            nodeId = nodeId,
+            parentNodeId = parentNodeId,
+            name = name,
+            type = 1,
+            size = 0,
+        )
     }
 
     private fun resolveNodeId(path: String): String {

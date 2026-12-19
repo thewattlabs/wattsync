@@ -189,7 +189,7 @@ class MockProtonServer {
         val requestBody = exchange.requestBody.readBytes().decodeToString()
         val json = Json { ignoreUnknownKeys = true }
         val obj = json.parseToJsonElement(requestBody).kotlinx.serialization.json.jsonObject
-        val newParentId = obj["ParentNodeID"]?.kotlinx.serialization.json.jsonPrimitive?.content
+        val newParentId: String? = obj["ParentNodeID"]?.kotlinx.serialization.json.jsonPrimitive?.content
         val node = nodes[nodeId]
         if (node != null && newParentId != null) {
             node.parentNodeId = newParentId

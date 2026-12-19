@@ -143,7 +143,7 @@ class MegaBackend private constructor(
             parentHandle = parentHandle,
             name = name,
             isFolder = false,
-            size = encrypted.size.toLong(),
+            size = content.size.toLong(),
             nodeKey = nodeKey,
             modifiedAt = null,
         )
@@ -343,8 +343,8 @@ class MegaBackend private constructor(
             throw BackendException("Empty API response")
         }
         val first = array[0]
-        if (first.jsonPrimitive.content.toIntOrNull() != null) {
-            throw BackendException("Mega API error code: ${first.jsonPrimitive.content}")
+        if (first is kotlinx.serialization.json.JsonPrimitive && first.content.toIntOrNull() != null) {
+            throw BackendException("Mega API error code: ${first.content}")
         }
         return first
     }

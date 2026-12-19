@@ -628,10 +628,7 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_srpGenerateClient
             // For now, return just the public key — the full SRP flow will be
             // handled in Kotlin using the stateless computeSession function.
             let pub_bytes = client.public_key_bytes();
-            let json = format!(
-                "{{\"publicKey\":\"{}\"}}",
-                hex::encode(&pub_bytes)
-            );
+            let json = format!("{{\"publicKey\":\"{}\"}}", hex::encode(&pub_bytes));
             to_jbyte_array(&mut env, json.as_bytes())
         }
         Err(e) => fail(&mut env, e),

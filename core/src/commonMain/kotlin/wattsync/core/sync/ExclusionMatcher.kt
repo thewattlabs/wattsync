@@ -15,20 +15,39 @@ object ExclusionMatcher {
     }
 
     private fun matches(path: String, pattern: String): Boolean {
-        if (pattern.isEmpty()) return false
-        val normalizedPattern = pattern.trim().trimEnd('/')
-        if (normalizedPattern.isEmpty()) return false
-        return when {
-            normalizedPattern.startsWith("**/") -> {
-                val rest = normalizedPattern.removePrefix("**/")
-                path == rest || path.endsWith("/$rest") || matchGlob(path, normalizedPattern)
-            }
-            normalizedPattern.endsWith("/**") -> {
-                val prefix = normalizedPattern.removeSuffix("/**")
-                path == prefix || path.startsWith("$prefix/")
-            }
-            else -> matchGlob(path, normalizedPattern)
+        val trimmed = pattern.trim()
+        if (trimmed.isEmpty()) return false
+
+        val isDirPattern = trimmed.endsWith('/')
+        val normalized = trimmed.trimEnd('/')
+        if (normalized.isEmpty()) return false
+
+        if (isDirPattern) {
+            return path == normalized || path.startsWith("$normalized/")
         }
+
+        if (normalized.endsWith("/**")) {
+            val prefix = normalized.removeSuffix("/**")
+            return path == prefix || path.startsWith("$prefix/")
+        }
+
+        if (normalized.startsWith("**/")) {
+            val rest = normalized.removePrefix("**/")
+            if (rest.endsWith("/**")) {
+                val middle = rest.removeSuffix("/**")
+                if (!middle.contains('/')) {
+                    return path.split('/').any { it == middle } || matchGlob(path, normalized)
+                }
+            }
+            return path == rest || path.endsWith("/$rest") || matchGlob(path, normalized)
+        }
+
+        if (!normalized.contains('/')) {
+            val filename = path.substringAfterLast('/')
+            return matchSegment(filename, normalized)
+        }
+
+        return matchGlob(path, normalized)
     }
 
     private fun matchGlob(path: String, pattern: String): Boolean {

@@ -15,6 +15,7 @@ import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.test.FakeBackend
+import wattsync.core.test.RecordingBackend
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -229,5 +230,62 @@ class BackupEngineTest {
         val summary = engine.run(encrypted, source, target)
         assertEquals(1, summary.uploadedFiles)
         assertTrue(target.files.containsKey("a.txt"))
+    }
+
+    @Test
+    fun anUnchangedFileIsNotUploadedAgain() = runTest {
+        val recording = RecordingBackend()
+        source.files["photo.jpg"] = ByteArray(300_000) { 7 }
+
+        engine.run(pair, source, recording)
+        val firstRunBytes = recording.bytesWritten
+        recording.clearCounters()
+
+        val secondRun = engine.run(pair, source, recording)
+
+        assertEquals(1, secondRun.skippedFiles)
+        assertEquals(0, secondRun.uploadedFiles)
+        assertEquals(0L, recording.bytesWritten, "an unchanged file must not be uploaded again")
+        assertEquals(0, recording.writesOpened)
+        assertEquals(300_000L, firstRunBytes)
+    }
+
+    @Test
+    fun aChangedFileOfTheSameSizeIsUploadedAgain() = runTest {
+        val recording = RecordingBackend()
+        source.files["notes.txt"] = "version one".encodeToByteArray()
+        engine.run(pair, source, recording)
+        recording.clearCounters()
+
+        source.files["notes.txt"] = "version two".encodeToByteArray()
+        val secondRun = engine.run(pair, source, recording)
+
+        assertEquals(1, secondRun.uploadedFiles)
+        assertEquals(0, secondRun.skippedFiles)
+        assertEquals("version two", recording.inner.files["notes.txt"]!!.decodeToString())
+    }
+
+    @Test
+    fun versionedPolicyOnlySavesAVersionWhenTheFileChanges() = runTest {
+        val versioned = pair.copy(deletionPolicy = DeletionPolicy.VERSIONED)
+        val recording = RecordingBackend()
+        source.files["doc.txt"] = "one".encodeToByteArray()
+        engine.run(versioned, source, recording)
+        recording.clearCounters()
+
+        val unchanged = engine.run(versioned, source, recording)
+
+        assertEquals(0, unchanged.versionedFiles, "an unchanged file must not create a new version")
+        assertEquals(0, recording.duplicates)
+
+        source.files["doc.txt"] = "two".encodeToByteArray()
+        val changed = engine.run(versioned, source, recording)
+
+        assertEquals(1, changed.versionedFiles)
+        assertEquals(1, recording.duplicates)
+        assertEquals(
+            1,
+            recording.inner.files.keys.count { it.startsWith(BackupEngine.VERSIONS_DIR) },
+        )
     }
 }

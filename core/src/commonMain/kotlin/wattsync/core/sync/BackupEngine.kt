@@ -12,7 +12,10 @@ import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
+import wattsync.core.spi.FileEntry
+import wattsync.core.spi.hashFile
 import wattsync.core.spi.moveParkingExisting
+import wattsync.core.spi.recoverStagedWrites
 import wattsync.core.spi.streamCopy
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -22,12 +25,13 @@ data class BackupRunSummary(
     val skippedFiles: Int = 0,
     val deletedFiles: Int = 0,
     val versionedFiles: Int = 0,
+    val restoredFiles: Int = 0,
     val failedFiles: Int = 0,
     val uploadedBytes: Long = 0,
 ) {
     fun describe(): String =
         "Backup: uploaded $uploadedFiles, skipped $skippedFiles, deleted $deletedFiles, " +
-            "versioned $versionedFiles, failed $failedFiles"
+            "versioned $versionedFiles, restored $restoredFiles, failed $failedFiles"
 }
 
 class BackupEngine(
@@ -49,15 +53,22 @@ class BackupEngine(
             .groupBy { it.relativePath }
             .mapValues { (_, entries) -> entries.sortedByDescending { it.timestamp }.first() }
 
-        val sourceFiles = listOrFail(source, "source", pair, startedAt)
+        val sourceListing = listOrFail(source, "source", pair, startedAt)
+        val targetListing = listOrFail(target, "target", pair, startedAt)
+        val sourceFiles = sourceListing.entries
             .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
-            .filter { pair.exclusions.isEmpty() || !ExclusionMatcher.isExcluded(it.path, pair.exclusions) }
+            .filter { !ExclusionMatcher.isExcluded(it.path, pair.exclusions) }
             .sortedBy { it.path }
-        val targetFiles = listOrFail(target, "target", pair, startedAt)
+        val targetFiles = targetListing.entries
             .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
-            .filter { pair.exclusions.isEmpty() || !ExclusionMatcher.isExcluded(it.path, pair.exclusions) }
+            .filter { !ExclusionMatcher.isExcluded(it.path, pair.exclusions) }
             .associateBy { it.path }
         val sourcePaths = sourceFiles.map { it.path }.toSet()
+
+        var summary = BackupRunSummary(
+            scannedFiles = sourceFiles.size,
+            restoredFiles = sourceListing.restored.size + targetListing.restored.size,
+        )
 
         if (baselineExists && pair.deletionPolicy != DeletionPolicy.KEEP_ON_TARGET) {
             DeletionSafety.requireNonEmptyBackupSource(sourceFiles.size, targetFiles.size, pair.allowMassDeletion)
@@ -70,38 +81,35 @@ class BackupEngine(
             )
         }
 
-        var summary = BackupRunSummary(scannedFiles = sourceFiles.size)
-
         for (file in sourceFiles) {
             val path = file.path
             val actionStart = clock.now()
-            if (pair.exclusions.isNotEmpty() && ExclusionMatcher.isExcluded(path, pair.exclusions)) {
-                summary = summary.copy(skippedFiles = summary.skippedFiles + 1)
-                continue
-            }
             val last = lastUploads[path]
             val targetEntry = targetFiles[path]
             val tempPath = SyncPaths.tempPath(path)
             try {
-                if (pair.deletionPolicy == DeletionPolicy.VERSIONED && targetEntry != null) {
-                    val existing = target.read(path)
-                    target.write(Paths.join(VERSIONS_DIR, runId, path), existing)
-                    summary = summary.copy(versionedFiles = summary.versionedFiles + 1)
-                }
-                val result = streamCopy(source, path, target, tempPath, hasher)
-                val hash = result.sha256Hex
-                if (last != null &&
-                    last.plaintextSha256 == hash &&
-                    targetEntry != null &&
-                    targetEntry.sizeBytes == result.bytesCopied
-                ) {
-                    cleanupTemp(target, tempPath)
-                    log(pair, TransferDirection.SKIP, path, result.bytesCopied, hash, TransferResult.SUCCESS, null, actionStart)
+                if (isUnchanged(source, file, last?.plaintextSha256, targetEntry)) {
+                    val hash = last?.plaintextSha256
+                    log(pair, TransferDirection.SKIP, path, file.sizeBytes ?: 0, hash, TransferResult.SUCCESS, null, actionStart)
                     summary = summary.copy(skippedFiles = summary.skippedFiles + 1)
                     continue
                 }
+                if (pair.deletionPolicy == DeletionPolicy.VERSIONED && targetEntry != null) {
+                    target.duplicate(path, Paths.join(VERSIONS_DIR, runId, path), hasher, targetEntry.sizeBytes)
+                    summary = summary.copy(versionedFiles = summary.versionedFiles + 1)
+                }
+                val result = streamCopy(source, path, target, tempPath, hasher, file.sizeBytes)
                 target.moveParkingExisting(tempPath, path)
-                log(pair, TransferDirection.UPLOAD, path, result.bytesCopied, hash, TransferResult.SUCCESS, null, actionStart)
+                log(
+                    pair,
+                    TransferDirection.UPLOAD,
+                    path,
+                    result.bytesCopied,
+                    result.sha256Hex,
+                    TransferResult.SUCCESS,
+                    null,
+                    actionStart,
+                )
                 summary = summary.copy(
                     uploadedFiles = summary.uploadedFiles + 1,
                     uploadedBytes = summary.uploadedBytes + result.bytesCopied,
@@ -159,13 +167,49 @@ class BackupEngine(
         return summary
     }
 
+    /**
+     * An unchanged file costs one read of the source and no upload: the recorded size is checked
+     * first, and the content hash is only recomputed when the size still matches.
+     */
+    private suspend fun isUnchanged(
+        source: Backend,
+        file: FileEntry,
+        lastSha256: String?,
+        targetEntry: FileEntry?,
+    ): Boolean {
+        if (lastSha256.isNullOrEmpty() || targetEntry == null) return false
+        val size = file.sizeBytes ?: return false
+        if (targetEntry.sizeBytes != size) return false
+        return hashFile(source, file.path, hasher).sha256Hex == lastSha256
+    }
+
+    private class Listing(val entries: List<FileEntry>, val restored: List<String>)
+
     private suspend fun listOrFail(
         backend: Backend,
         side: String,
         pair: SyncPair,
         startedAt: Instant,
-    ): List<wattsync.core.spi.FileEntry> = try {
-        backend.list("")
+    ): Listing = try {
+        val entries = backend.list("")
+        val recovery = backend.recoverStagedWrites(entries)
+        if (recovery.restoredPaths.isEmpty()) {
+            Listing(entries, emptyList())
+        } else {
+            for (path in recovery.restoredPaths) {
+                log(
+                    pair,
+                    TransferDirection.SKIP,
+                    path,
+                    0,
+                    null,
+                    TransferResult.SUCCESS,
+                    "restored an interrupted overwrite from the parked copy",
+                    startedAt,
+                )
+            }
+            Listing(backend.list(""), recovery.restoredPaths)
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -180,7 +224,7 @@ class BackupEngine(
             startedAt,
         )
         DeletionSafety.requireCompleteScan(side, e.describe())
-        emptyList()
+        Listing(emptyList(), emptyList())
     }
 
     private suspend fun cleanupTemp(backend: Backend, tempPath: String) {

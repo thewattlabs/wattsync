@@ -15,6 +15,7 @@ import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.hashFile
 import wattsync.core.spi.moveParkingExisting
+import wattsync.core.spi.recoverStagedWrites
 import wattsync.core.spi.streamCopy
 import kotlin.coroutines.cancellation.CancellationException
 import wattsync.core.state.FileState
@@ -27,13 +28,14 @@ data class TwoWayRunSummary(
     val deletedFiles: Int = 0,
     val conflictFiles: Int = 0,
     val unchangedFiles: Int = 0,
+    val restoredFiles: Int = 0,
     val failedFiles: Int = 0,
     val uploadedBytes: Long = 0,
     val downloadedBytes: Long = 0,
 ) {
     fun describe(): String =
         "Two-way: up $uploadedFiles, down $downloadedFiles, deleted $deletedFiles, " +
-            "conflicts $conflictFiles, failed $failedFiles"
+            "conflicts $conflictFiles, restored $restoredFiles, failed $failedFiles"
 }
 
 private enum class Change {
@@ -323,7 +325,25 @@ class TwoWaySyncEngine(
             val unknown = mutableSetOf<String>()
             var failed = 0
             val entries = try {
-                backend.list("")
+                val listed = backend.list("")
+                val recovery = backend.recoverStagedWrites(listed)
+                if (recovery.restoredPaths.isEmpty()) {
+                    listed
+                } else {
+                    for (path in recovery.restoredPaths) {
+                        log(
+                            TransferDirection.SKIP,
+                            path,
+                            0,
+                            null,
+                            TransferResult.SUCCESS,
+                            "restored an interrupted overwrite from the parked copy",
+                            startedAt,
+                        )
+                    }
+                    summary = summary.copy(restoredFiles = summary.restoredFiles + recovery.restoredPaths.size)
+                    backend.list("")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -415,7 +435,7 @@ class TwoWaySyncEngine(
             try {
                 val conflictPath = Paths.conflictPath(path, runId)
                 val conflictTempPath = SyncPaths.tempPath(conflictPath)
-                val result = streamCopy(target, path, target, conflictTempPath, hasher)
+                val result = target.duplicate(path, conflictTempPath, hasher, tNow.sizeBytes)
                 target.moveParkingExisting(conflictTempPath, conflictPath)
                 stateStore.put(
                     pair.id,
@@ -449,7 +469,7 @@ class TwoWaySyncEngine(
             val actionStart = clock.now()
             val tempPath = SyncPaths.tempPath(path)
             try {
-                val result = streamCopy(source, path, target, tempPath, hasher)
+                val result = streamCopy(source, path, target, tempPath, hasher, sNow.sizeBytes)
                 val hash = result.sha256Hex
                 target.moveParkingExisting(tempPath, path)
                 stateStore.put(
@@ -489,7 +509,7 @@ class TwoWaySyncEngine(
             val actionStart = clock.now()
             val tempPath = SyncPaths.tempPath(path)
             try {
-                val result = streamCopy(target, path, source, tempPath, hasher)
+                val result = streamCopy(target, path, source, tempPath, hasher, tNow.sizeBytes)
                 val hash = result.sha256Hex
                 source.moveParkingExisting(tempPath, path)
                 stateStore.put(

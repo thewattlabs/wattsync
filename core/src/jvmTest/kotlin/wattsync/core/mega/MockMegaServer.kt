@@ -107,7 +107,7 @@ class MockMegaServer {
                 put("ts", System.currentTimeMillis() / 1000)
                 node.nodeKey?.let { key ->
                     val encryptedKey = crypto.aesEcbEncrypt(masterKey, key)
-                    put("k", "test:", crypto.base64EncodeUrlsafe(encryptedKey))
+                    put("k", "test:" + crypto.base64EncodeUrlsafe(encryptedKey))
                 }
                 if (node.nodeKey != null) {
                     val attrs = buildJsonObject { put("n", node.name) }.toString()

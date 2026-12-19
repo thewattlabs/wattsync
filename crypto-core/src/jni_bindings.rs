@@ -475,16 +475,16 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_derivePassphraseKey(
     mut env: JNIEnv,
     _class: JClass,
-    passphrase: &JByteArray,
-    salt: &JByteArray,
+    passphrase: JByteArray,
+    salt: JByteArray,
     iterations: jint,
     output_len: jint,
 ) -> jbyteArray {
-    let passphrase = match get_bytes(&mut env, passphrase) {
+    let passphrase = match get_bytes(&mut env, &passphrase) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let salt = match get_bytes(&mut env, salt) {
+    let salt = match get_bytes(&mut env, &salt) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -501,14 +501,14 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_derivePassphraseK
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_hmacSha256(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    data: &JByteArray,
+    key: JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -519,14 +519,14 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_hmacSha256(
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_encryptContent(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    plaintext: &JByteArray,
+    key: JByteArray,
+    plaintext: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let plaintext = match get_bytes(&mut env, plaintext) {
+    let plaintext = match get_bytes(&mut env, &plaintext) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -537,14 +537,14 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_encryptContent(
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_decryptContent(
     mut env: JNIEnv,
     _class: JClass,
-    key: &JByteArray,
-    ciphertext: &JByteArray,
+    key: JByteArray,
+    ciphertext: JByteArray,
 ) -> jbyteArray {
-    let key = match get_bytes(&mut env, key) {
+    let key = match get_bytes(&mut env, &key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let ciphertext = match get_bytes(&mut env, ciphertext) {
+    let ciphertext = match get_bytes(&mut env, &ciphertext) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -571,9 +571,9 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_generateSalt(
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_sha256(
     mut env: JNIEnv,
     _class: JClass,
-    data: &JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -584,9 +584,9 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_sha256(
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_base64Encode(
     mut env: JNIEnv,
     _class: JClass,
-    data: &JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let data = match get_bytes(&mut env, data) {
+    let data = match get_bytes(&mut env, &data) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
@@ -597,9 +597,9 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_base64Encode(
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_base64Decode(
     mut env: JNIEnv,
     _class: JClass,
-    data: &JByteArray,
+    data: JByteArray,
 ) -> jbyteArray {
-    let data = match get_string(&mut env, data) {
+    let data = match get_string(&mut env, &data) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
@@ -611,10 +611,10 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_base64Decode(
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_srpGenerateClientKey(
     mut env: JNIEnv,
     _class: JClass,
-    modulus_hex: &JByteArray,
+    modulus_hex: JByteArray,
     generator: jint,
 ) -> jbyteArray {
-    let modulus_hex = match get_string(&mut env, modulus_hex) {
+    let modulus_hex = match get_string(&mut env, &modulus_hex) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
@@ -641,30 +641,30 @@ pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_srpGenerateClient
 pub extern "system" fn Java_wattsync_crypto_ProtonCryptoNative_srpComputeSession(
     mut env: JNIEnv,
     _class: JClass,
-    modulus_hex: &JByteArray,
+    modulus_hex: JByteArray,
     generator: jint,
-    username: &JByteArray,
-    password: &JByteArray,
-    salt: &JByteArray,
-    server_public_key: &JByteArray,
+    username: JByteArray,
+    password: JByteArray,
+    salt: JByteArray,
+    server_public_key: JByteArray,
 ) -> jbyteArray {
-    let modulus_hex = match get_string(&mut env, modulus_hex) {
+    let modulus_hex = match get_string(&mut env, &modulus_hex) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
-    let username = match get_string(&mut env, username) {
+    let username = match get_string(&mut env, &username) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
-    let password = match get_string(&mut env, password) {
+    let password = match get_string(&mut env, &password) {
         Ok(s) => s,
         Err(_) => return missing_argument(&mut env),
     };
-    let salt = match get_bytes(&mut env, salt) {
+    let salt = match get_bytes(&mut env, &salt) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };
-    let server_public_key = match get_bytes(&mut env, server_public_key) {
+    let server_public_key = match get_bytes(&mut env, &server_public_key) {
         Ok(b) => b,
         Err(_) => return missing_argument(&mut env),
     };

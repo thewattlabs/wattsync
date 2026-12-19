@@ -31,6 +31,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         pairs.addAll(pairStore.load())
+        pairStore.lastError?.let { errorMessage.value = it }
         refreshLog()
     }
 

@@ -9,6 +9,7 @@ import wattsync.core.spi.FileMetadata
 class FakeBackend : Backend {
     val files = mutableMapOf<String, ByteArray>()
     val directories = mutableSetOf<String>()
+    val mtimes = mutableMapOf<String, Long>()
     var failReadsFor: String? = null
     var failWritesFor: String? = null
 
@@ -24,7 +25,7 @@ class FakeBackend : Backend {
         }
         for ((p, bytes) in files) {
             if (normalized.isEmpty() || p.startsWith(prefix)) {
-                entries.add(FileEntry(p, false, bytes.size.toLong(), null, null))
+                entries.add(FileEntry(p, false, bytes.size.toLong(), mtimes[p], null))
             }
         }
         return entries
@@ -32,7 +33,7 @@ class FakeBackend : Backend {
 
     override suspend fun metadata(path: String): FileMetadata {
         val bytes = files[path] ?: throw BackendException("not found: $path")
-        return FileMetadata(bytes.size.toLong(), null, null)
+        return FileMetadata(bytes.size.toLong(), mtimes[path], null)
     }
 
     override suspend fun read(path: String): ByteArray {

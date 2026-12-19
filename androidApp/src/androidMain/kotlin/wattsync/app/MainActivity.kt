@@ -18,10 +18,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import wattsync.core.model.ConflictPolicy
 import wattsync.core.model.DeletionPolicy
+import wattsync.core.model.Schedule
+import wattsync.core.model.SyncMode
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,7 +60,7 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
         Text("wattsync", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(8.dp))
         Button(onClick = { showAddDialog = true }) {
-            Text("Add backup pair")
+            Text("Add sync pair")
         }
         Spacer(Modifier.height(8.dp))
         appViewModel.lastSummary.value?.let { Text(it) }
@@ -82,8 +87,8 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
     if (showAddDialog) {
         AddPairDialog(
             onDismiss = { showAddDialog = false },
-            onAdd = { name, uri, url, username, policy ->
-                appViewModel.addPair(name, uri, url, username, policy)
+            onAdd = { name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule ->
+                appViewModel.addPair(name, uri, url, username, deletionPolicy, mode, conflictPolicy, schedule)
                 showAddDialog = false
             },
         )
@@ -93,26 +98,41 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
 @Composable
 fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
     var password by remember { mutableStateOf("") }
+    var savePassword by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text(pair.name, style = MaterialTheme.typography.titleMedium)
             Text("→ ${pair.targetUrl}", style = MaterialTheme.typography.bodySmall)
-            Text("on delete: ${pair.deletionPolicy}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "mode: ${pair.mode}, conflicts: ${pair.conflictPolicy}, on delete: ${pair.deletionPolicy}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            pair.schedule?.let {
+                Text(
+                    "scheduled every ${it.intervalMinutes} min" +
+                        if (it.requireUnmeteredNetwork) " (unmetered only)" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             if (pair.username != null) {
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Password (memory only)") },
+                    label = { Text("Password") },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(checked = savePassword, onCheckedChange = { savePassword = it })
+                    Text("Save password in Android Keystore (needed for scheduled runs)")
+                }
             }
             Row {
                 Button(
-                    onClick = { appViewModel.runPair(pair, password.ifBlank { null }) },
+                    onClick = { appViewModel.runPair(pair, password.ifBlank { null }, savePassword) },
                     enabled = appViewModel.runningPairId.value == null,
                 ) {
                     Text(
-                        if (appViewModel.runningPairId.value == pair.id) "Running…" else "Run backup",
+                        if (appViewModel.runningPairId.value == pair.id) "Running…" else "Run now",
                     )
                 }
                 TextButton(onClick = { appViewModel.removePair(pair.id) }) {
@@ -126,13 +146,18 @@ fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
 @Composable
 fun AddPairDialog(
     onDismiss: () -> Unit,
-    onAdd: (String, String, String, String?, DeletionPolicy) -> Unit,
+    onAdd: (String, String, String, String?, DeletionPolicy, SyncMode, ConflictPolicy, Schedule?) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var treeUri by remember { mutableStateOf<String?>(null) }
     var url by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
-    var policy by remember { mutableStateOf(DeletionPolicy.KEEP_ON_TARGET) }
+    var deletionPolicy by remember { mutableStateOf(DeletionPolicy.KEEP_ON_TARGET) }
+    var mode by remember { mutableStateOf(SyncMode.BACKUP) }
+    var conflictPolicy by remember { mutableStateOf(ConflictPolicy.SOURCE_WINS) }
+    var scheduleEnabled by remember { mutableStateOf(false) }
+    var intervalText by remember { mutableStateOf("60") }
+    var unmeteredOnly by remember { mutableStateOf(true) }
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -145,7 +170,7 @@ fun AddPairDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add backup pair") },
+        title = { Text("Add sync pair") },
         text = {
             Column {
                 OutlinedTextField(
@@ -155,12 +180,12 @@ fun AddPairDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(onClick = { picker.launch(null) }) {
-                    Text(if (treeUri == null) "Pick source folder" else "Source folder picked")
+                    Text(if (treeUri == null) "Pick local folder" else "Local folder picked")
                 }
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("WebDAV target URL") },
+                    label = { Text("WebDAV URL") },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -169,21 +194,65 @@ fun AddPairDialog(
                     label = { Text("Username (optional)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("On source delete:", style = MaterialTheme.typography.bodySmall)
+                Text("Mode:", style = MaterialTheme.typography.bodySmall)
+                Row {
+                    SyncMode.entries.forEach { m ->
+                        FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.name) })
+                    }
+                }
+                if (mode == SyncMode.TWO_WAY) {
+                    Text("On conflict:", style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        ConflictPolicy.entries.forEach { p ->
+                            FilterChip(
+                                selected = conflictPolicy == p,
+                                onClick = { conflictPolicy = p },
+                                label = { Text(p.name) },
+                            )
+                        }
+                    }
+                }
+                Text("On delete:", style = MaterialTheme.typography.bodySmall)
                 Row {
                     DeletionPolicy.entries.forEach { p ->
                         FilterChip(
-                            selected = policy == p,
-                            onClick = { policy = p },
+                            selected = deletionPolicy == p,
+                            onClick = { deletionPolicy = p },
                             label = { Text(p.name) },
                         )
+                    }
+                }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Switch(checked = scheduleEnabled, onCheckedChange = { scheduleEnabled = it })
+                    Text("Schedule periodic runs")
+                }
+                if (scheduleEnabled) {
+                    OutlinedTextField(
+                        value = intervalText,
+                        onValueChange = { intervalText = it.filter { c -> c.isDigit() } },
+                        label = { Text("Interval minutes (min 15)") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = unmeteredOnly, onCheckedChange = { unmeteredOnly = it })
+                        Text("Unmetered network only")
                     }
                 }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onAdd(name, treeUri!!, url, username.ifBlank { null }, policy) },
+                onClick = {
+                    val schedule = if (scheduleEnabled) {
+                        Schedule(
+                            intervalMinutes = (intervalText.toLongOrNull() ?: 60L).coerceAtLeast(15L),
+                            requireUnmeteredNetwork = unmeteredOnly,
+                        )
+                    } else {
+                        null
+                    }
+                    onAdd(name, treeUri!!, url, username.ifBlank { null }, deletionPolicy, mode, conflictPolicy, schedule)
+                },
                 enabled = name.isNotBlank() && treeUri != null && url.isNotBlank(),
             ) {
                 Text("Add")

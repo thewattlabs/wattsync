@@ -26,6 +26,19 @@ object Paths {
         return normalized.substringAfterLast('/')
     }
 
+    fun conflictPath(path: String, runId: String): String {
+        val normalized = normalize(path)
+        val parent = parent(normalized)
+        val fileName = name(normalized)
+        val dot = fileName.lastIndexOf('.')
+        val conflictName = if (dot > 0) {
+            fileName.substring(0, dot) + ".conflict-" + runId + fileName.substring(dot)
+        } else {
+            "$fileName.conflict-$runId"
+        }
+        return if (parent.isEmpty()) conflictName else "$parent/$conflictName"
+    }
+
     fun percentEncodeSegment(segment: String): String {
         val out = StringBuilder()
         for (b in segment.encodeToByteArray()) {

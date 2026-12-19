@@ -61,4 +61,11 @@ class PathsTest {
         val decoded = encoded.split('/').joinToString("/") { Paths.percentDecode(it) }
         assertEquals(original, decoded)
     }
+
+    @Test
+    fun conflictPathInsertsSuffixBeforeExtension() {
+        assertEquals("report.conflict-123.pdf", Paths.conflictPath("report.pdf", "123"))
+        assertEquals("docs/report.conflict-123.pdf", Paths.conflictPath("docs/report.pdf", "123"))
+        assertEquals("README.conflict-123", Paths.conflictPath("README", "123"))
+    }
 }

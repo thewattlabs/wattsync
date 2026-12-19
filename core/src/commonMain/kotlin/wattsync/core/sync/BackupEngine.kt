@@ -48,10 +48,10 @@ class BackupEngine(
             .mapValues { (_, entries) -> entries.sortedByDescending { it.timestamp }.first() }
 
         val sourceFiles = source.list("")
-            .filter { !it.isDirectory && !isSystemPath(it.path) }
+            .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
             .sortedBy { it.path }
         val targetFiles = target.list("")
-            .filter { !it.isDirectory && !isSystemPath(it.path) }
+            .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
             .associateBy { it.path }
         val sourcePaths = sourceFiles.map { it.path }.toSet()
 
@@ -124,10 +124,6 @@ class BackupEngine(
         return summary
     }
 
-    private fun isSystemPath(path: String): Boolean =
-        path == TEMP_DIR || path.startsWith("$TEMP_DIR/") ||
-            path == VERSIONS_DIR || path.startsWith("$VERSIONS_DIR/")
-
     private suspend fun log(
         pair: SyncPair,
         direction: TransferDirection,
@@ -156,7 +152,7 @@ class BackupEngine(
     }
 
     companion object {
-        const val TEMP_DIR = ".wattsync-tmp"
-        const val VERSIONS_DIR = ".wattsync-versions"
+        const val TEMP_DIR = SyncPaths.TEMP_DIR
+        const val VERSIONS_DIR = SyncPaths.VERSIONS_DIR
     }
 }

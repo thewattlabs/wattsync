@@ -1,6 +1,7 @@
 package wattsync.core.model
 
 import kotlinx.datetime.Instant
+import kotlinx.serialization.Serializable
 
 data class EndpointRef(
     val backendType: BackendType,
@@ -10,6 +11,7 @@ data class EndpointRef(
     val vaultId: String? = null,
 )
 
+@Serializable
 data class Schedule(
     val intervalMinutes: Long,
     val requireUnmeteredNetwork: Boolean = true,

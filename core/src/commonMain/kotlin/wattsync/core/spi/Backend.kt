@@ -69,7 +69,7 @@ class BufferingBackendInputStream(private val data: ByteArray) : BackendInputStr
     override suspend fun close() = Unit
 }
 
-class BufferingBackendOutputStream(private val onClose: (ByteArray) -> Unit) : BackendOutputStream {
+class BufferingBackendOutputStream(private val onClose: suspend (ByteArray) -> Unit) : BackendOutputStream {
     private var buffer = ByteArray(0)
     private var size = 0
 

@@ -6,7 +6,6 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpMethod
 import io.ktor.utils.io.ByteReadChannel
@@ -156,7 +155,7 @@ class WebDavBackend(
             applyAuth()
         }
         requireSuccess(response.status.value, "GET $normalized")
-        return KtorChannelInputStream(response)
+        return KtorChannelInputStream(response.bodyAsChannel())
     }
 
     private suspend fun propfind(path: String, depth: Int): List<DavEntry> {
@@ -238,9 +237,7 @@ fun DavEntry.toFileEntry(path: String): FileEntry = FileEntry(
     etag,
 )
 
-private class KtorChannelInputStream(private val response: HttpResponse) : BackendInputStream {
-    private val channel: ByteReadChannel = response.bodyAsChannel()
-
+private class KtorChannelInputStream(private val channel: ByteReadChannel) : BackendInputStream {
     override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (channel.isClosedForRead) return -1
         val read = channel.readAvailable(buffer, offset, length)
@@ -249,6 +246,6 @@ private class KtorChannelInputStream(private val response: HttpResponse) : Backe
     }
 
     override suspend fun close() {
-        channel.cancel()
+        channel.cancel(null)
     }
 }

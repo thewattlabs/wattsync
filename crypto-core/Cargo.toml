@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Cryptomator vault format 8 (SIV_GCM) crypto core for wattsync (JNI for Android/JVM, Wasm for Web)"
 license = "MIT"
+repository = "https://github.com/thewattlabs/wattsync"
 
 [lib]
 name = "wattsync_crypto"

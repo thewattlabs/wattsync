@@ -26,10 +26,10 @@ kotlin {
         }
         androidMain.dependencies {
             implementation("androidx.activity:activity-compose:1.13.1")
-            implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+            implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
             implementation("androidx.documentfile:documentfile:1.1.0")
             implementation("androidx.work:work-runtime-ktx:2.12.0")
-            implementation("io.ktor:ktor-client-okhttp:3.5.3")
+            implementation("io.ktor:ktor-client-okhttp:3.6.3")
         }
         androidUnitTest.dependencies {
             implementation(kotlin("test"))
@@ -42,12 +42,12 @@ val cryptoJniLibs = rootDir.toPath().resolve("crypto-core/jniLibs").toFile()
 
 android {
     namespace = "wattsync.app"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "wattsync.app"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
     }

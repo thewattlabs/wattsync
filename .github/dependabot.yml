@@ -16,16 +16,6 @@ updates:
         patterns:
           - "io.ktor*"
     ignore:
-      # Compose Multiplatform >= 1.11 (and lifecycle >= 2.11, ktor >= 3.6, okhttp >= 5.5) requires
-      # compileSdk 37, which is not yet available on CI runners. These stay pinned until then.
-      - dependency-name: "org.jetbrains.compose:compose-gradle-plugin"
-        versions: [">=1.11.0"]
-      - dependency-name: "org.jetbrains.compose.*"
-        versions: [">=1.11.0"]
-      - dependency-name: "androidx.lifecycle:*"
-        versions: [">=2.11.0"]
-      - dependency-name: "io.ktor:*"
-        versions: [">=3.6.0"]
       # AGP 10+ and Gradle 10+ will require another deliberate migration.
       - dependency-name: "com.android.application"
         versions: [">=10.0.0"]

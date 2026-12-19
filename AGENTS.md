@@ -27,7 +27,7 @@ cargo deny --manifest-path crypto-core/Cargo.toml check advisories bans licenses
 ./gradlew :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
 ```
 
-- JDK 21 and `compileSdk 36` are required. Rust needs the four Android targets, `cargo-ndk` and the Android NDK;
+- JDK 21 and `compileSdk 37` are required. Rust needs the four Android targets, `cargo-ndk` and the Android NDK;
   `assembleDebug` **fails** without them on purpose. Never "fix" that by removing `verifyNativeCrypto` or relaxing
   `-PskipNativeCrypto`.
 - `crypto-core` tests need no Android toolchain, so run them first when touching crypto.
@@ -71,9 +71,9 @@ These rules exist because earlier versions of this code destroyed user data.
 
 - Adding a dependency needs a reason the existing stack cannot satisfy. `cargo deny` gates licences, advisories and
   bans — do not silence a finding by editing `deny.toml` allow-lists unless the licence genuinely permits the use.
-- Versions are pinned per module. Compose >= 1.11, `lifecycle` >= 2.11 and ktor >= 3.6 require `compileSdk 37`
-  which is not yet available on CI runners; those are held back and ignored in `.github/dependabot.yml`.
-  AGP 10+ and Gradle 10+ will require another deliberate migration; those are also ignored.
+- Versions are pinned per module. AGP 10+ and Gradle 10+ will require another deliberate migration; those are
+  ignored in `.github/dependabot.yml`. The KMP Android plugin migration (replacing `android.builtInKotlin=false`
+  and `android.newDsl=false` bypass flags with `com.android.kotlin.multiplatform.library`) is pending.
   Future major toolchain upgrades (AGP, Gradle, compileSdk) must be done as their own change with the pins,
   Dependabot ignores and CI in sync.
 - `Cargo.lock` is committed; keep it updated with the manifest.

@@ -37,7 +37,7 @@ Requirements:
 - Rust stable with the Android targets, `cargo-ndk`, and the Android NDK — the build **fails** without them, because an
   APK without `libwattsync_crypto.so` would crash as soon as a vault or filen account is used.
   Pass `-PskipNativeCrypto=true` only when you deliberately want a crypto-less build.
-- Android SDK with `platforms;android-36`
+- Android SDK with `platforms;android-37.0`
 
 ```bash
 cargo test --manifest-path crypto-core/Cargo.toml --all-features

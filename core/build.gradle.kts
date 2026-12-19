@@ -37,7 +37,7 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation("io.ktor:ktor-client-cio:3.6.3")
-            implementation("org.cryptomator:cryptofs:2.9.0")
+            implementation("org.cryptomator:cryptofs:2.13.0")
             implementation("org.apache.sshd:sshd-sftp:2.21.0")
         }
         androidMain.dependencies {

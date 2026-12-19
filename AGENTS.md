@@ -12,9 +12,13 @@ are planned. Licensed MIT. Design and phases live in `docs/plan.md`.
 | Path | Contents |
 | --- | --- |
 | `crypto-core/` | Rust crate: Cryptomator vault format 8 (SIV_GCM), filen v3 derivations, AES-KW, KDFs, JNI and Wasm bindings |
-| `core/` | KMP shared module: sync engines, backend SPI, backends, vault layer, transfer log, secrets |
-| `androidApp/` | Compose app: pair configuration, scheduled and manual runs |
+| `core/` | KMP shared module: sync engines, backend SPI, backends, vault layer, transfer log, secrets, streaming, exclusions |
+| `androidApp/` | Compose app: pair configuration, scheduled and manual runs, foreground service |
 | `docs/plan.md` | Architecture decisions and delivery phases |
+
+Key files added in PR2: `core/spi/StreamCopy.kt` (streamCopy/hashFile/copyStaged), `core/spi/SubfolderBackend.kt`
+(subfolder scoping decorator), `core/sync/ExclusionMatcher.kt` (glob patterns), `core/spi/StreamAdapters.kt`
+(JVM/Android stream wrappers), `androidApp/SyncForegroundService.kt`.
 
 ## Build and test
 
@@ -50,6 +54,11 @@ These rules exist because earlier versions of this code destroyed user data.
 - **Writes are staged, overwrites park the previous version.** Backends write to a temporary/staged name and park the
   existing target (`moveParkingExisting`) until the new version is in place, so an interrupted run cannot lose the
   previous copy.
+- **Transfers stream in chunks.** Engines copy files via `streamCopy` (64 KiB chunks, incremental SHA-256), never by
+  holding whole files in memory. Backends that cannot stream yet fall back to the buffering default on
+  `openInputStream`/`openOutputStream`; new backends should override both for true streaming.
+- **Exclusions are honoured on both sides.** `ExclusionMatcher` filters scan results in both engines; excluded paths
+  are never synced, overwritten or deleted. Any new scan path must apply the same filter.
 - **State and log writes are crash-safe.** Replace files atomically, tolerate a truncated final log record, and never
   "repair" by deleting a log or state file the user still needs.
 
@@ -83,7 +92,8 @@ These rules exist because earlier versions of this code destroyed user data.
   SAF, `DavParser`): `jvmMain` / `androidMain`.
 - A new storage backend implements `core/src/commonMain/kotlin/wattsync/core/spi/Backend.kt`, adds a config type, a
   UI section in `androidApp` (`AppViewModel`, `MainActivity`, `PairRunner`), credential scoping in `SecretStore`,
-  and a JVM test with a local or mock server.
+  and a JVM test with a local or mock server. Override `openInputStream`/`openOutputStream` for streaming; the
+  default buffers whole files in memory.
 - Tests belong next to their source set: `core/src/jvmTest`, `core/src/commonTest`, `crypto-core/tests`.
 
 ## Style

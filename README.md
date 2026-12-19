@@ -15,6 +15,19 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
 - `core/` — Kotlin Multiplatform shared module (sync pair model, backend SPI, transfer log)
 - `androidApp/` — Android app
 
+## Features
+
+- **Streaming transfers.** Files are copied in 64 KiB chunks with incremental SHA-256 — whole files are never
+  held in memory on backends that support streaming (local NIO/SAF, WebDAV downloads, SFTP). Vault and filen
+  transfers buffer per file (vault streaming is a follow-up).
+- **Staged writes.** Every file is written to a temporary name first and only moved into place after the transfer
+  completes; the previous target version is parked until the new one is in place.
+- **Exclusion patterns.** Per-pair glob patterns (`*.tmp`, `**/cache/**`, `build/**`) exclude files and folders
+  from both syncing and deletion.
+- **Subfolder scoping.** Each side can sync a subfolder of the picked/root folder, not just the root.
+- **Android background runs.** Scheduled runs use WorkManager; manual runs can use a foreground service with a
+  wake lock and progress notification.
+
 ## Safety model
 
 - **Incomplete scans never delete.** A failed listing aborts the run, and a file that cannot be read is treated as

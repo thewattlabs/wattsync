@@ -2,8 +2,7 @@ package wattsync.core.state
 
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import wattsync.core.persist.writeAtomically
 
 class FileSyncStateStore(private val file: File) : SyncStateStore {
     private val json = Json { ignoreUnknownKeys = true }
@@ -51,18 +50,6 @@ class FileSyncStateStore(private val file: File) : SyncStateStore {
      */
     private fun saveLocked() {
         val snapshot = StateFile(cache!!.mapValues { it.value.toMap() })
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, "${file.name}.tmp")
-        temp.writeText(json.encodeToString(StateFile.serializer(), snapshot))
-        try {
-            Files.move(
-                temp.toPath(),
-                file.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (e: Exception) {
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        writeAtomically(file, json.encodeToString(StateFile.serializer(), snapshot))
     }
 }

@@ -16,7 +16,7 @@ jni-bindings = ["dep:jni"]
 wasm-bindings = ["dep:wasm-bindgen"]
 
 [dependencies]
-aes = "0.8"
+aes = "0.9"
 aes-gcm = "0.10"
 aes-kw = { version = "0.2", features = ["alloc"] }
 argon2 = "0.5"

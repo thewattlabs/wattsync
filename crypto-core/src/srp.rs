@@ -8,11 +8,30 @@
 //!   bytes, not one digest.
 //! - The password enters as bcrypt over a salt with `proton` appended, and the bcrypt *string* (not
 //!   its digest) is hashed with the modulus to give `x`.
+//!
+//! The modulus and the server ephemeral arrive from the server, so the group is a parameter an
+//! attacker proposes rather than one this client chose. `login` validates both the way the reference
+//! does — 2048 bits, 3 modulo 8, a safe prime whose half is prime too, 2 a generator of the whole
+//! group, an ephemeral inside it — because a modulus with a small factor lets its author recover the
+//! password from the client's proof. The OpenPGP clear signature Proton wraps the modulus in is *not*
+//! verified: that is the trust anchor, and it is separate work.
 
 use bcrypt::Version;
 use num_bigint::BigUint;
-use num_traits::Zero;
+use num_traits::{One, Zero};
+use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha512};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+use crate::error::CryptoError;
+
+/// Proton's modulus is 2048 bits wide, and the reference refuses any other size.
+pub const MODULUS_LEN: usize = 256;
+
+const MILLER_RABIN_ROUNDS: usize = 10;
+const SMALL_PRIMES: [u32; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
 
 /// SHA-512 of `data` followed by 0, 1, 2 and 3, concatenated: Proton's expansion for SRP values.
 pub fn expand_hash(data: &[u8]) -> Vec<u8> {
@@ -24,6 +43,10 @@ pub fn expand_hash(data: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&hasher.finalize());
     }
     out
+}
+
+fn two() -> BigUint {
+    BigUint::from(2u8)
 }
 
 fn to_nat(bytes: &[u8]) -> BigUint {
@@ -51,42 +74,133 @@ pub fn hashed_password(password: &[u8], salt: &[u8], modulus: &[u8]) -> Vec<u8> 
     let hashed = bcrypt::hash_with_salt(password, 10, salt_bytes)
         .expect("bcrypt must accept a 16-byte salt");
     let rendered = hashed.format_for_version(Version::TwoY);
-    let mut input = rendered.into_bytes();
+    let mut input = Zeroizing::new(rendered.into_bytes());
     input.extend_from_slice(modulus);
     expand_hash(&input)
 }
 
+/// `k = H(2 || N) mod N`, the SRP multiplier over the little-endian encoding of the group.
+fn multiplier(modulus: &[u8]) -> BigUint {
+    let mut material = from_nat(modulus.len(), &two());
+    material.extend_from_slice(modulus);
+    to_nat(&expand_hash(&material)) % to_nat(modulus)
+}
+
+fn random_below(upper_exclusive: &BigUint) -> BigUint {
+    let mut bytes = Zeroizing::new(vec![0u8; MODULUS_LEN]);
+    OsRng.fill_bytes(&mut bytes);
+    BigUint::from_bytes_be(&bytes) % upper_exclusive
+}
+
+/// Miller-Rabin over random bases, after a trial division that settles most candidates at once.
+///
+/// The reference runs `ProbablyPrime` and then a Lucas test; the extra rounds here reach the same
+/// confidence without a second algorithm, and the textbook cases below keep a wrong verdict from
+/// going unnoticed.
+fn is_probable_prime(candidate: &BigUint) -> bool {
+    if candidate < &two() {
+        return false;
+    }
+    for small in SMALL_PRIMES {
+        let small = BigUint::from(small);
+        if candidate == &small {
+            return true;
+        }
+        if (candidate % &small).is_zero() {
+            return false;
+        }
+    }
+
+    let minus_one = candidate - BigUint::one();
+    let mut odd_part = minus_one.clone();
+    let mut halvings = 0u32;
+    while !odd_part.bit(0) {
+        odd_part /= two();
+        halvings += 1;
+    }
+
+    for _ in 0..MILLER_RABIN_ROUNDS {
+        let base = random_below(&(candidate - BigUint::from(3u8))) + two();
+        let mut power = base.modpow(&odd_part, candidate);
+        if power.is_one() || power == minus_one {
+            continue;
+        }
+        let mut reached_minus_one = false;
+        for _ in 1..halvings {
+            power = power.modpow(&two(), candidate);
+            if power == minus_one {
+                reached_minus_one = true;
+                break;
+            }
+        }
+        if !reached_minus_one {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a server-supplied modulus is one this client is willing to use.
+///
+/// Every clause is the reference's `checkParams`: a 2048-bit modulus that is 3 modulo 8 (so 2 is not
+/// a square, by quadratic reciprocity), a safe prime so the only subgroup orders are 1, `(N-1)/2` and
+/// `N-1`, and 2 a generator of the whole group rather than just the prime-order subgroup.
+pub fn modulus_is_acceptable(modulus: &[u8]) -> bool {
+    if modulus.len() != MODULUS_LEN {
+        return false;
+    }
+    // Little-endian, so the residue that matters sits in the first byte.
+    if (modulus[0] & 0x07) != 0x03 {
+        return false;
+    }
+    let candidate = to_nat(modulus);
+    if candidate.is_zero() {
+        return false;
+    }
+    let half = (&candidate - BigUint::one()) / two();
+    if !is_probable_prime(&candidate) || !is_probable_prime(&half) {
+        return false;
+    }
+    two().modpow(&half, &candidate) == candidate - BigUint::one()
+}
+
+/// Whether a server-supplied ephemeral is a member of the validated group.
+pub fn server_ephemeral_is_acceptable(modulus: &[u8], server_ephemeral: &[u8]) -> bool {
+    if modulus.len() != MODULUS_LEN || server_ephemeral.len() != MODULUS_LEN {
+        return false;
+    }
+    let modal = to_nat(modulus);
+    let ephemeral = to_nat(server_ephemeral);
+    ephemeral > BigUint::one() && ephemeral < modal - BigUint::one()
+}
+
 /// What the client sends back after `A`, and what it expects the server's proof to be.
-#[derive(Clone, Copy)]
-pub struct Proofs<'a> {
-    pub client_ephemeral: &'a [u8],
-    pub client_proof: &'a [u8],
-    pub expected_server_proof: &'a [u8],
+#[derive(Clone)]
+pub struct Proofs {
+    pub client_ephemeral: Vec<u8>,
+    pub client_proof: Vec<u8>,
+    pub expected_server_proof: Vec<u8>,
 }
 
 /// The client's half of the exchange.
 ///
-/// `client_secret` is an integer in big-endian bytes, unlike the Proton fields below it, because it
+/// `client_secret` is an integer in big-endian bytes, unlike the Proton fields around it, because it
 /// comes from the random number generator rather than from the wire. Keeping the two apart is what
-/// lets a test pin it.
+/// lets a test pin it, and it is why `login` draws one and this takes one.
 pub fn client_proofs(
     modulus: &[u8],
     server_ephemeral: &[u8],
     hashed_password: &[u8],
     client_secret: &[u8],
-) -> Proofs<'static> {
+) -> Proofs {
     let width = modulus.len();
-    let n = to_nat(modulus);
-    let generator = BigUint::from(2u8);
+    let group = to_nat(modulus);
+    let generator = two();
 
-    let multiplier = {
-        let mut material = from_nat(width, &generator);
-        material.extend_from_slice(modulus);
-        to_nat(&expand_hash(&material)) % &n
-    };
+    let multiplier = multiplier(modulus);
 
     let secret = BigUint::from_bytes_be(client_secret);
-    let ephemeral = generator.modpow(&secret, &n);
+    let ephemeral = generator.modpow(&secret, &group);
     let client_ephemeral = from_nat(width, &ephemeral);
 
     let server = to_nat(server_ephemeral);
@@ -97,10 +211,9 @@ pub fn client_proofs(
     };
 
     let x = to_nat(hashed_password);
-    let base = (&server + &n - (&multiplier * generator.modpow(&x, &n) % &n)) % &n;
-    let exponent = (&scramble * &x + &secret) % (&n - BigUint::from(1u8));
-    let shared = base.modpow(&exponent, &n);
-    let shared = from_nat(width, &shared);
+    let base = (&server + &group - (&multiplier * generator.modpow(&x, &group) % &group)) % &group;
+    let exponent = (&scramble * &x + &secret) % (&group - BigUint::one());
+    let shared = Zeroizing::new(from_nat(width, &base.modpow(&exponent, &group)));
 
     let mut proof_material = client_ephemeral.clone();
     proof_material.extend_from_slice(server_ephemeral);
@@ -113,23 +226,71 @@ pub fn client_proofs(
     let expected_server_proof = expand_hash(&server_material);
 
     Proofs {
-        client_ephemeral: Box::leak(client_ephemeral.into_boxed_slice()),
-        client_proof: Box::leak(client_proof.into_boxed_slice()),
-        expected_server_proof: Box::leak(expected_server_proof.into_boxed_slice()),
+        client_ephemeral,
+        client_proof,
+        expected_server_proof,
     }
 }
 
-/// Whether a server-supplied modulus is one this client is willing to use.
-pub fn modulus_is_acceptable(modulus: &[u8]) -> bool {
-    if modulus.len() != 256 {
-        return false;
+/// A uniformly random client secret.
+///
+/// The reference draws one below the (2048-bit) modulus; 256 bits is the size RFC 5054 uses, it never
+/// leaves this process, and it keeps the exponent cheap.
+pub fn random_secret() -> [u8; 32] {
+    let mut secret = [0u8; 32];
+    OsRng.fill_bytes(&mut secret);
+    secret
+}
+
+/// The whole client side of a login: validate what the server sent, then prove.
+///
+/// `salt` is the 10-byte salt `/auth/info` returns, and `modulus` is the unsigned modulus rather than
+/// the clear-signed armour Proton puts it in.
+pub fn login(
+    password: &[u8],
+    salt: &[u8],
+    modulus: &[u8],
+    server_ephemeral: &[u8],
+) -> Result<Proofs, CryptoError> {
+    if !modulus_is_acceptable(modulus) {
+        return Err(CryptoError::InvalidInput(
+            "SRP modulus is not the 2048-bit safe prime Proton publishes".to_string(),
+        ));
     }
-    let value = to_nat(modulus);
-    if value.is_zero() {
-        return false;
+    if !server_ephemeral_is_acceptable(modulus, server_ephemeral) {
+        return Err(CryptoError::InvalidInput(
+            "SRP server ephemeral is outside the group".to_string(),
+        ));
     }
-    // Proton requires odd legs and a top bit, and the reference refuses a modulus of another size.
-    modulus[0] & 0x03 == 0x03
+    let group = to_nat(modulus);
+    let multiplier = multiplier(modulus);
+    if multiplier <= BigUint::one() || multiplier >= &group - BigUint::one() {
+        return Err(CryptoError::InvalidInput(
+            "SRP multiplier is outside the group".to_string(),
+        ));
+    }
+
+    let hashed = Zeroizing::new(hashed_password(password, salt, modulus));
+    if hashed.is_empty() {
+        return Err(CryptoError::InvalidInput(
+            "SRP salt must be at least 10 bytes".to_string(),
+        ));
+    }
+    let secret = Zeroizing::new(random_secret());
+    Ok(client_proofs(
+        modulus,
+        server_ephemeral,
+        &hashed,
+        secret.as_slice(),
+    ))
+}
+
+/// Whether the server's proof of the shared secret matches what the client computed.
+///
+/// Constant time: the server's proof is a value an impostor gets to choose, so comparing it byte by
+/// byte and stopping at the first difference would tell it how much of its guess was right.
+pub fn server_proof_matches(expected: &[u8], received: &[u8]) -> bool {
+    expected.len() == received.len() && bool::from(expected.ct_eq(received))
 }
 
 #[cfg(test)]
@@ -147,6 +308,10 @@ mod tests {
             .unwrap()
     }
 
+    fn encode(value: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(value)
+    }
+
     #[test]
     fn hashed_password_matches_the_reference_vector() {
         let expected = "507c325cbef5f184d85a24d887cfcb3cb4816bb0e07b32f94095d9120cc479ea260f431feb666eeaa364423d33fec0f17f77c81939f453c824e2358204b327998e633f0bd35fadd2caf996a45e8b88c856bf3e9b51987ee73fe1190888fd87511380d6fb63d70269c64096753204e8b839cb2dabc6baf4ab0b4ab3cc8dfb40d503c80b455b0ad7c1b36a8695946b53d00c9fa01e94239c25daedd565a63e5341b0ef3c467d26b03b737ed3a2920d7abac1994fe385c3d4169f041f0b1272e471c430572246013f5808553b494933cb5d628996b76a3731ee257c4eae978e8838ee20316158adaffe05dbc9fc29e77a61f3454f7777913d05a90a43b78aa29652";
@@ -157,6 +322,7 @@ mod tests {
             "x must match the reference library"
         );
     }
+
     /// From the reference library, driven with a non-uniform secret so little-endian handling of
     /// every Proton field is exercised rather than hidden by a palindromic byte pattern.
     #[test]
@@ -172,24 +338,142 @@ mod tests {
 
         assert_eq!(
             "niilHPIPkMgG497wc6srpsIZZGl+ufHUW5N+0gqSVP1i1MwgeTq4OO42QNe0pk1Scxt/zgle5UtBbR2vTyUIWaMBRC1US8IYtc6BpRTVAKL74K7ZNjAfFLioxZkwIOrNrTeOw/aENtUQY0fDO5d7AuSkeTwNYJTDg4cBT+YxaeHqVgvJodtEno9i60QuPP0I1oDNGhMMjjzLMgZVh75BFpMwtQmS32com9x1LiauPPM03Li5hQN5zyyQFwV8XenHhgsDALy9/JdO2wvuigKj5VXlvQ2jPeYW8RAjy65SbIjuBBo6UnC4JUwkILT31GWyj6xBhr9dwiyWEsViAhiXQw==",
-            base64::engine::general_purpose::STANDARD.encode(proofs.client_ephemeral),
+            encode(&proofs.client_ephemeral),
             "the client ephemeral must match",
         );
         assert_eq!(
             "gx/VhH43XnP2GF1vnk4ppRwkGQNqIUTwBhyisXq/rqiFYs93KpUTHIGUryOq+yrswzmxHLQxamIls7VAIrSHjwL0XKPdN4dgqKKJvUgcIj4dDQf4AvasH2feEyicraqqZIYnLA6xXjjl02Y0uFBPnaxIqRpdgrpCu1L6cUL2m8hvihjqlFNZpDL88r4Xs3ad8PiEs2VFTh/WVx8E/XJhuAsUTfxFzombAI09JZogYX0lL9Lk6vgr0d/czxYA1Pr7uYHtyZA5YdOSpILjQfzzxaZj87BCJ1LrQtDHKOeuMDYd6yHb/5oFplXCCvbXRBQc2rTxsGkNEq+YQTatcN7y6A==",
-            base64::engine::general_purpose::STANDARD.encode(proofs.client_proof),
+            encode(&proofs.client_proof),
             "the client proof must match",
         );
         assert_eq!(
             "ZkN87Hu7Xd7crfabxHQIvsMlVoFdCcfVj7AU1QYutAatvKJOH3YCXNxTL0rqEtiUOB5Wu1xls+2eJ0aWt1zJpVrS0S0KSuxG646xTaDt4ipVrLD/tz9td92CE0SPYb1uDVVqED/VT1XeQJckZlL9Q00Tg68eX0FRDXHY8R5v0xvffWuVSE5/d99tffMsh85UYb1j7M2tPgsCm2Bf8IKnk14UrX80RmsdQW+goLtU5i+hoTSZfntszCytvEAOyYHHhbXVVFqK4wxULuJSov9axbppspogmPMs2/IvkduMS0hUqGr5QxSUC/VR8Qe1zesRrWzIEwsreKjBZ1hZ5eV0Cw==",
-            base64::engine::general_purpose::STANDARD.encode(proofs.expected_server_proof),
+            encode(&proofs.expected_server_proof),
             "the expected server proof must match",
         );
     }
 
     #[test]
-    fn a_modulus_of_the_wrong_size_is_refused() {
+    fn the_published_modulus_passes_the_parameter_checks() {
         assert!(modulus_is_acceptable(&decoded(MODULUS_B64)));
+        assert!(server_ephemeral_is_acceptable(
+            &decoded(MODULUS_B64),
+            &decoded(SERVER_EPHEMERAL_B64),
+        ));
+    }
+
+    #[test]
+    fn a_modulus_of_the_wrong_size_or_residue_is_refused() {
+        let modulus = decoded(MODULUS_B64);
         assert!(!modulus_is_acceptable(&[0x01, 0x02, 0x03]));
+        assert!(!modulus_is_acceptable(&vec![0u8; MODULUS_LEN]));
+
+        let mut other_residue = modulus.clone();
+        other_residue[0] ^= 0x04;
+        assert!(
+            !modulus_is_acceptable(&other_residue),
+            "a modulus that is not 3 mod 8 cannot be used with generator 2"
+        );
+
+        let mut even = modulus;
+        even[0] &= 0xfe;
+        assert!(!modulus_is_acceptable(&even));
+    }
+
+    #[test]
+    fn a_composite_modulus_that_is_3_mod_8_is_refused() {
+        // Three times an odd number that is 1 modulo 8: 2048 bits, 3 modulo 8, and composite.
+        let value = (BigUint::from(3u8) << 2046u32) + BigUint::from(3u8);
+        let composite = from_nat(MODULUS_LEN, &value);
+        assert_eq!(MODULUS_LEN, composite.len());
+        assert_eq!(composite[0] & 0x07, 0x03, "the fixture must be 3 mod 8");
+        assert!(
+            !modulus_is_acceptable(&composite),
+            "a modulus must not pass on its residue alone"
+        );
+    }
+
+    #[test]
+    fn primality_verdicts_match_the_textbook_cases() {
+        for prime in [41u64, 97, 2053, 65537] {
+            assert!(is_probable_prime(&BigUint::from(prime)), "{prime} is prime");
+        }
+        for composite in [1u64, 39, 341, 561, 1105, 1763, 2047] {
+            assert!(
+                !is_probable_prime(&BigUint::from(composite)),
+                "{composite} is composite"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ephemeral_outside_the_group_is_refused() {
+        let modulus = decoded(MODULUS_B64);
+        assert!(!server_ephemeral_is_acceptable(&modulus, &[0u8; 3]));
+        assert!(!server_ephemeral_is_acceptable(
+            &modulus,
+            &vec![0u8; MODULUS_LEN]
+        ));
+        assert!(
+            !server_ephemeral_is_acceptable(&modulus, &vec![0xff; MODULUS_LEN]),
+            "an ephemeral at or above N-1 is out of range"
+        );
+        let mut one = vec![0u8; MODULUS_LEN];
+        one[0] = 1;
+        assert!(!server_ephemeral_is_acceptable(&modulus, &one));
+    }
+
+    #[test]
+    fn a_login_refuses_a_modulus_it_has_not_validated() {
+        let modulus = decoded(MODULUS_B64);
+        let server_ephemeral = decoded(SERVER_EPHEMERAL_B64);
+        let salt = decoded(SALT_B64);
+
+        assert!(login(b"abc123", &salt, &modulus, &server_ephemeral).is_ok());
+        assert!(login(b"abc123", &salt, &[0u8; MODULUS_LEN], &server_ephemeral).is_err());
+        assert!(login(b"abc123", &salt, &modulus, &[0u8; MODULUS_LEN]).is_err());
+    }
+
+    #[test]
+    fn a_login_draws_a_fresh_secret_and_matches_its_own_proof() {
+        let modulus = decoded(MODULUS_B64);
+        let server_ephemeral = decoded(SERVER_EPHEMERAL_B64);
+        let salt = decoded(SALT_B64);
+
+        let first = login(b"abc123", &salt, &modulus, &server_ephemeral).unwrap();
+        let second = login(b"abc123", &salt, &modulus, &server_ephemeral).unwrap();
+
+        assert_eq!(MODULUS_LEN, first.client_ephemeral.len());
+        assert_eq!(MODULUS_LEN, first.client_proof.len());
+        assert_eq!(MODULUS_LEN, first.expected_server_proof.len());
+        assert_ne!(
+            first.client_ephemeral, second.client_ephemeral,
+            "each login must use its own ephemeral"
+        );
+        assert!(server_proof_matches(
+            &first.expected_server_proof,
+            &first.expected_server_proof,
+        ));
+        assert!(!server_proof_matches(
+            &first.expected_server_proof,
+            &second.expected_server_proof,
+        ));
+    }
+
+    #[test]
+    fn a_server_proof_that_differs_in_one_byte_is_rejected() {
+        let proof = expand_hash(b"server proof");
+        assert!(server_proof_matches(&proof, &proof.clone()));
+        assert!(!server_proof_matches(&proof, &proof[..proof.len() - 1]));
+
+        let mut first_byte = proof.clone();
+        first_byte[0] ^= 0x01;
+        assert!(!server_proof_matches(&proof, &first_byte));
+
+        let mut last_byte = proof.clone();
+        last_byte[proof.len() - 1] ^= 0x80;
+        assert!(!server_proof_matches(&proof, &last_byte));
+
+        assert!(!server_proof_matches(b"short", b"a longer value"));
     }
 }

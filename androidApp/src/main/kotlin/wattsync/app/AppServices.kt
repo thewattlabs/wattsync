@@ -1,6 +1,7 @@
 package wattsync.app
 
 import android.content.Context
+import io.ktor.client.HttpClient
 import java.io.File
 import wattsync.core.log.DebugLog
 import wattsync.core.log.FileDebugLog
@@ -19,6 +20,9 @@ import wattsync.core.sync.PairRunLock
  * other's writes and the second one to save overwrites the first: a run in `PairRunner` and a save
  * from `AppViewModel` used to hold separate instances of the sync state and the transfer log. One
  * provider, handed to both, is what makes a write visible everywhere it is read.
+ *
+ * The HTTP client lives here for the same reason: whoever needs sockets asks the process for them
+ * instead of building a second pool with its own timeouts.
  */
 class AppServices private constructor(val context: Context) {
 
@@ -29,6 +33,13 @@ class AppServices private constructor(val context: Context) {
     val runRecords = FileRunRecordStore(File(context.filesDir, RUN_RECORDS_FILE))
     val secrets = AndroidKeystoreSecretStore(context)
     val runLock = PairRunLock(File(context.filesDir, LOCKS_DIR))
+
+    /**
+     * One client for the whole process, created on first use and never closed by a screen: the
+     * backend layer keeps connections open across a browsing session and a run, and closing the
+     * client when a `ViewModel` goes away would cut the sockets a running sync is using.
+     */
+    val http: HttpClient by lazy { newHttpClient() }
 
     val debugLogFile = File(File(context.filesDir, DEBUG_DIR), DEBUG_LOG_FILE)
 

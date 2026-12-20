@@ -5,9 +5,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -27,9 +24,10 @@ data class BrowserNode(
 /**
  * Read-only browsing of one side of a pair.
  *
- * It opens the backend once per session and closes it in [onCleared]; every listing goes through
- * [listChildren] so a folder shows its own children instead of its whole subtree, and a failed
- * listing surfaces as an error rather than as an empty folder.
+ * It opens the backend once per session and closes it in [onCleared] — the app's HTTP client is
+ * shared and outlives the screen, so only what browsing opened is closed here. Every listing goes
+ * through [listChildren] so a folder shows its own children instead of its whole subtree, and a
+ * failed listing surfaces as an error rather than as an empty folder.
  *
  * It never creates anything: a vault that does not exist is reported as such, not initialised,
  * because looking at a folder must not write a masterkey.
@@ -37,15 +35,6 @@ data class BrowserNode(
 class FileBrowserViewModel(application: Application) : AndroidViewModel(application) {
 
     private val services = AppServices.of(application)
-    private val client = HttpClient(OkHttp) {
-        followRedirects = false
-        expectSuccess = false
-        install(HttpTimeout) {
-            connectTimeoutMillis = 30_000
-            socketTimeoutMillis = 120_000
-            requestTimeoutMillis = 30 * 60_000
-        }
-    }
 
     val entries = mutableStateListOf<BrowserNode>()
     val searchResults = mutableStateListOf<FileEntry>()
@@ -67,7 +56,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             searchQuery.value = ""
             try {
                 val endpoint = if (side == PairRunner.SOURCE_SIDE) pair.sourceConfig() else pair.targetConfig()
-                val opened = BackendFactory(services, client)
+                val opened = BackendFactory(services)
                     .open(pair, endpoint, side, allowVaultCreation = false)
                 backend = opened
                 currentPairName.value = pair.name
@@ -144,7 +133,6 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     override fun onCleared() {
         val opened = backend
         backend = null
-        client.close()
         if (opened != null) runBlocking { opened.close() }
     }
 

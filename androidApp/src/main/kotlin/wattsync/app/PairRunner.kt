@@ -1,10 +1,6 @@
 package wattsync.app
 
 import android.content.Context
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.HttpTimeout
-import java.io.Closeable
 import java.util.UUID
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -31,23 +27,11 @@ class MissingCredentialException(message: String) : BackendException(message)
 class PairRunner(
     private val services: AppServices,
     private val debugLog: DebugLog = NoOpDebugLog,
-) : Closeable {
+) {
 
     constructor(context: Context, debugLog: DebugLog = NoOpDebugLog) :
         this(AppServices.of(context), debugLog)
 
-    private val clientLazy = lazy {
-        HttpClient(OkHttp) {
-            followRedirects = false
-            expectSuccess = false
-            install(HttpTimeout) {
-                connectTimeoutMillis = 30_000
-                socketTimeoutMillis = 120_000
-                requestTimeoutMillis = 30 * 60_000
-            }
-        }
-    }
-    private val client by clientLazy
     private val logStore = services.transferLog
     private val runRecordStore = services.runRecords
     private val stateStore = services.syncState
@@ -67,7 +51,7 @@ class PairRunner(
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val startedAt = Clock.System.now()
         debugLog.info("PairRunner", "run started for pair ${pair.id} mode ${pair.mode}")
-        val factory = BackendFactory(services, client)
+        val factory = BackendFactory(services)
         val opened = mutableListOf<OpenedBackend>()
         try {
             val sourceConfig = pair.sourceConfig()
@@ -146,10 +130,6 @@ class PairRunner(
                 errorMessage = error,
             ),
         )
-    }
-
-    override fun close() {
-        if (clientLazy.isInitialized()) client.close()
     }
 
     private fun endpointRef(

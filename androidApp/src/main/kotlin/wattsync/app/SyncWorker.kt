@@ -14,21 +14,20 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         val services = AppServices.of(applicationContext)
         val pair = services.pairs.load().firstOrNull { it.id == pairId }
             ?: return Result.failure()
-        return PairRunner(services, services.debugLog()).use { runner ->
-            try {
-                runner.run(pair)
-                Result.success()
-            } catch (e: RunAlreadyInProgressException) {
-                Result.success()
-            } catch (e: MissingCredentialException) {
-                Result.failure()
-            } catch (e: DeletionSafetyException) {
-                Result.failure()
-            } catch (e: ValidationException) {
-                Result.failure()
-            } catch (e: Exception) {
-                if (runAttemptCount >= MAX_RETRIES) Result.failure() else Result.retry()
-            }
+        val runner = PairRunner(services, services.debugLog())
+        return try {
+            runner.run(pair)
+            Result.success()
+        } catch (e: RunAlreadyInProgressException) {
+            Result.success()
+        } catch (e: MissingCredentialException) {
+            Result.failure()
+        } catch (e: DeletionSafetyException) {
+            Result.failure()
+        } catch (e: ValidationException) {
+            Result.failure()
+        } catch (e: Exception) {
+            if (runAttemptCount >= MAX_RETRIES) Result.failure() else Result.retry()
         }
     }
 

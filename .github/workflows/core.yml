@@ -59,6 +59,7 @@ jobs:
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g
           -Pkotlin.compiler.execution.strategy=in-process --console=plain
           :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
+          -PskipMegaSdk=true
       - name: Verify packaged APK contents
         run: |
           set -euo pipefail

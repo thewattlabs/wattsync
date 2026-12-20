@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+#
+# Builds the official MEGA C++ SDK (BSD-2-Clause) for the Android ABIs this app ships, and lays out
+# what the app needs: libmega.so per ABI and the SWIG-generated Java classes.
+#
+# The pinning, the toolchain and the feature switches are all deliberate. See the KDoc on the Gradle
+# task that calls this in androidApp/build.gradle.kts for why.
+set -euo pipefail
+
+: "${MEGA_WORK_DIR:?MEGA_WORK_DIR must be set}"
+: "${MEGA_NDK_ROOT:?MEGA_NDK_ROOT must be set}"
+: "${MEGA_ABIS:?MEGA_ABIS must be set}"
+SDK_COMMIT="${MEGA_SDK_COMMIT:?MEGA_SDK_COMMIT must be set}"
+: "${VCPKG_ROOT:?VCPKG_ROOT must be set, pointing at a bootstrapped vcpkg checkout}"
+
+JOBS="${MEGA_BUILD_JOBS:-$(nproc)}"
+SDK_SRC="${MEGA_WORK_DIR}/sdk"
+JNI_OUT="${MEGA_WORK_DIR}/jniLibs"
+JAVA_OUT="${MEGA_WORK_DIR}/java/nz/mega/sdk"
+
+if [ ! -f "${MEGA_NDK_ROOT}/ndk-build" ]; then
+    echo "MEGA_NDK_ROOT does not look like an Android NDK: ${MEGA_NDK_ROOT}" >&2
+    exit 1
+fi
+
+STRIP_TOOL=$(ls "${MEGA_NDK_ROOT}"/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | head -1)
+if [ -z "${STRIP_TOOL}" ]; then
+    echo "llvm-strip not found in ${MEGA_NDK_ROOT}" >&2
+    exit 1
+fi
+
+mkdir -p "${MEGA_WORK_DIR}"
+
+if [ ! -d "${SDK_SRC}/.git" ]; then
+    git clone --quiet https://github.com/meganz/sdk.git "${SDK_SRC}"
+fi
+git -C "${SDK_SRC}" fetch --quiet origin "${SDK_COMMIT}" 2>/dev/null || true
+git -C "${SDK_SRC}" checkout --quiet "${SDK_COMMIT}"
+
+export ANDROID_NDK_HOME="${MEGA_NDK_ROOT}"
+export VCPKG_ROOT
+mkdir -p "${JNI_OUT}" "${JAVA_OUT}"
+
+for ABI in ${MEGA_ABIS}; do
+    BUILD_DIR="${MEGA_WORK_DIR}/build-${ABI}"
+    echo "=== MEGA SDK ${SDK_COMMIT} for ${ABI} ==="
+    cmake -S "${SDK_SRC}" --preset mega-android -B "${BUILD_DIR}" \
+        -DVCPKG_ROOT="${VCPKG_ROOT}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DANDROID_PLATFORM=28 \
+        -DANDROID_ABI="${ABI}" \
+        -DENABLE_MEDIA_FILE_METADATA=OFF \
+        -DUSE_FREEIMAGE=OFF \
+        -DUSE_FFMPEG=OFF \
+        -DUSE_PDFIUM=OFF \
+        -DENABLE_CHAT=OFF \
+        -DUSE_LIBUV=OFF
+    cmake --build "${BUILD_DIR}" -j "${JOBS}"
+
+    mkdir -p "${JNI_OUT}/${ABI}"
+    cp -f "${BUILD_DIR}/bindings/java/libmega.so" "${JNI_OUT}/${ABI}/libmega.so"
+    "${STRIP_TOOL}" --strip-unneeded "${JNI_OUT}/${ABI}/libmega.so"
+    cp -f "${BUILD_DIR}"/bindings/java/nz/mega/sdk/*.java "${JAVA_OUT}/"
+done
+
+echo "=== produced ==="
+ls -la "${JNI_OUT}"/*/libmega.so
+echo "java classes: $(find "${JAVA_OUT}" -name '*.java' | wc -l)"

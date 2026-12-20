@@ -42,8 +42,12 @@ Requirements:
   bootstrapped [vcpkg](https://github.com/microsoft/vcpkg) in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's
   build). `scripts/build-mega-sdk.sh` builds the pinned SDK for `arm64-v8a` and `x86_64` into `androidApp/build/mega`,
   and the build **fails** without it, because the app's MEGA adapter is written against those bindings and does not
-  compile without them. MEGA issues application keys per client, so set `MEGA_APP_KEY` to yours when building:
-  without it the app still builds and runs, but MEGA logins are refused by MEGA.
+  compile without them.
+- `MEGA_APP_KEY`, the application key MEGA issues per client. A debug build may omit it: the app runs, and a MEGA
+  pair reports that this build has no key instead of failing a login that could never have worked. A **release**
+  build refuses to build without it, because a shipped app whose MEGA support cannot authenticate is worse than a
+  build that fails — the user would read it as a wrong password. The key ends up inside the APK, as in every MEGA
+  client, so keeping it out of the repository is about provenance and rotation, not secrecy.
 
 The Gradle wrapper is pinned by SHA-256, so a build runs the distribution this repository actually reviewed.
 

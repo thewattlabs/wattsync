@@ -22,8 +22,9 @@ away for a passing build.
   used
 - Android SDK with `platforms;android-37.1`
 - The MEGA SDK toolchain, because the app's MEGA adapter is compiled against its bindings: NDK r27b in `MEGA_NDK_ROOT`,
-  a bootstrapped vcpkg in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's build). `MEGA_APP_KEY` supplies the
-  application key MEGA requires per client; an empty value builds but MEGA refuses the login.
+  a bootstrapped vcpkg in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's build).
+- `MEGA_APP_KEY` for anything release-facing. Debug builds may omit it and will report on a MEGA pair that the
+  build has no key; `:androidApp:verifyMegaAppKey` fails a release build without one.
 
 ## Build and test
 

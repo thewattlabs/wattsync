@@ -16,6 +16,7 @@
 //! password from the client's proof. The OpenPGP clear signature Proton wraps the modulus in is *not*
 //! verified: that is the trust anchor, and it is separate work.
 
+use base64::Engine;
 use bcrypt::Version;
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
@@ -30,6 +31,9 @@ use crate::error::CryptoError;
 /// Proton's modulus is 2048 bits wide, and the reference refuses any other size.
 pub const MODULUS_LEN: usize = 256;
 
+const SIGNED_MESSAGE_BEGIN: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
+const SIGNATURE_BEGIN: &str = "-----BEGIN PGP SIGNATURE-----";
+const SIGNATURE_END: &str = "-----END PGP SIGNATURE-----";
 const MILLER_RABIN_ROUNDS: usize = 10;
 const SMALL_PRIMES: [u32; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
 
@@ -138,6 +142,60 @@ fn is_probable_prime(candidate: &BigUint) -> bool {
         }
     }
     true
+}
+
+/// The modulus out of the clear-signed message `/auth/info` returns it in.
+///
+/// Proton ships the modulus as a PGP clear-signed message whose body is the base64 modulus. This
+/// unwraps that body: it checks the frame, dash-unescapes the text, refuses anything appended after
+/// the signature, and base64-decodes the result. It does **not** verify the signature, because that
+/// needs Proton's public key and an OpenPGP verifier; until it does, the structural checks in
+/// `modulus_is_acceptable` are what stands between the client and a substituted group.
+pub fn modulus_from_clear_signed(armored: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let text = std::str::from_utf8(armored)
+        .map_err(|_| CryptoError::InvalidInput("SRP modulus armour is not UTF-8".to_string()))?;
+    let mut lines = text.lines().map(|line| line.trim_end_matches('\r'));
+    if lines.next() != Some(SIGNED_MESSAGE_BEGIN) {
+        return Err(CryptoError::InvalidInput(
+            "SRP modulus is not a clear-signed message".to_string(),
+        ));
+    }
+    for line in lines.by_ref() {
+        if line.is_empty() {
+            break;
+        }
+    }
+
+    let mut body = String::new();
+    let mut signed = false;
+    for line in lines.by_ref() {
+        if line == SIGNATURE_BEGIN {
+            signed = true;
+            break;
+        }
+        body.push_str(line.strip_prefix("- ").unwrap_or(line));
+    }
+    if !signed {
+        return Err(CryptoError::InvalidInput(
+            "SRP modulus armour has no signature block".to_string(),
+        ));
+    }
+    if !lines.any(|line| line == SIGNATURE_END) {
+        return Err(CryptoError::InvalidInput(
+            "SRP modulus armour is truncated".to_string(),
+        ));
+    }
+    for line in lines {
+        if !line.trim().is_empty() {
+            return Err(CryptoError::InvalidInput(
+                "data after the SRP modulus signature".to_string(),
+            ));
+        }
+    }
+
+    base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .map_err(|_| CryptoError::InvalidInput("SRP modulus armour body is not base64".to_string()))
 }
 
 /// Whether a server-supplied modulus is one this client is willing to use.
@@ -408,6 +466,41 @@ mod tests {
             proofs.client_proof,
             encode(&base64_field(&vector, "clientProof")).into_bytes(),
             "a different secret must not reproduce the vector's proof"
+        );
+    }
+
+    #[test]
+    fn the_clear_signed_modulus_unwraps_to_the_published_value() {
+        let vector = vector();
+        let armored = vector["signedModulus"].as_str().unwrap();
+        let unwrapped = modulus_from_clear_signed(armored.as_bytes())
+            .expect("the reference armour must unwrap");
+        assert_eq!(
+            base64_field(&vector, "modulus"),
+            unwrapped,
+            "the armour body is the modulus itself"
+        );
+        assert!(modulus_is_acceptable(&unwrapped));
+    }
+
+    #[test]
+    fn malformed_armour_is_refused() {
+        let vector = vector();
+        let armored = vector["signedModulus"].as_str().unwrap();
+
+        assert!(modulus_from_clear_signed(armored.as_bytes().to_vec().as_slice()).is_ok());
+        assert!(modulus_from_clear_signed(b"not an armored message").is_err());
+        assert!(
+            modulus_from_clear_signed(armored.replace(SIGNATURE_END, "").as_bytes()).is_err(),
+            "a message without its signature end is truncated"
+        );
+        assert!(
+            modulus_from_clear_signed(format!("{armored}\ndata after modulus").as_bytes()).is_err(),
+            "nothing may follow the signature"
+        );
+        assert!(
+            modulus_from_clear_signed(armored.replace('\n', "\r\n").as_bytes()).is_ok(),
+            "CRLF line endings are what a JVM string tends to carry"
         );
     }
 

@@ -32,13 +32,22 @@ class ProtonSrpJniTest {
     private fun hexBytes(name: String): ByteArray =
         field(name).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
+    private fun modulus(): ByteArray = ProtonSrpNative.modulusFromClearSigned(
+        field("signedModulus").encodeToByteArray(),
+    ) ?: throw AssertionError("the native unwrap returned no modulus")
+
     private fun login(clientSecret: ByteArray): ByteArray = ProtonSrpNative.login(
         field("password").encodeToByteArray(),
         base64("salt"),
-        base64("modulus"),
+        modulus(),
         base64("serverEphemeral"),
         clientSecret,
     ) ?: throw AssertionError("the native login returned no proofs")
+
+    @Test
+    fun theClearSignedModulusUnwrapsToThePublishedValue() {
+        assertContentEquals(base64("modulus"), modulus())
+    }
 
     @Test
     fun loginMatchesTheReferenceExchange() {

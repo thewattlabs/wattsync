@@ -22,5 +22,14 @@ object ProtonSrpNative {
         clientSecret: ByteArray,
     ): ByteArray?
 
+    /**
+     * The modulus out of the clear-signed message `/auth/info` returns it in.
+     *
+     * The signature is not verified — that needs Proton's public key and an OpenPGP verifier — so
+     * what protects the login from a substituted group is the validation [login] applies to the
+     * modulus itself.
+     */
+    @JvmStatic external fun modulusFromClearSigned(armored: ByteArray): ByteArray?
+
     @JvmStatic external fun serverProofMatches(expected: ByteArray, received: ByteArray): Boolean
 }

@@ -4,9 +4,9 @@ package wattsync.core.spi
  * How one [Backend] implementation is measured against the contract on [Backend].
  *
  * The point of the registry is that the decision has to be written down. A new backend that nobody
- * measured fails the build (`BackendCoverageTest`) instead of shipping with whichever part of the
- * contract its author happened to read, which is how the four data-loss bugs in the audit were
- * found: by reading, not by a test.
+ * measured fails the build instead of shipping with whichever part of the contract its author
+ * happened to read, which is how the four data-loss bugs in the audit were found: by reading, not by
+ * a test.
  */
 enum class BackendMeasurement {
     /** The implementation runs against [BackendConformance], the suite that pins the contract. */
@@ -15,7 +15,10 @@ enum class BackendMeasurement {
     /** No conformance subclass yet; the named test suite covers the contract for it instead. */
     CONTRACT_TESTS,
 
-    /** The implementation cannot run on the JVM (for example an Android-only one); see [BackendCoverage.reason]. */
+    /**
+     * The implementation cannot run on the platform the check belongs to (an Android-only backend in
+     * the JVM suite, for example); [BackendCoverage.reason] has to say what is missing instead.
+     */
     OTHER_PLATFORM,
 }
 
@@ -29,8 +32,10 @@ data class BackendCoverage(
 /**
  * Every [Backend] implementation in the project and what measures it.
  *
- * `BackendCoverageTest` reflects over the implementations on the JVM classpath and fails when one is
- * missing here, so adding a backend without a decision is a build failure.
+ * It lives in `commonMain` rather than in a test source set because two modules check it: the JVM
+ * tests reflect over the implementations on their classpath, and the Android unit tests do the same
+ * for the ones only Android can load. Adding a backend without a decision is a build failure in
+ * whichever module can see it.
  */
 object BackendCoverageRegistry {
 

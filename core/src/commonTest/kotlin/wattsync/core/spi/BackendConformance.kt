@@ -1,0 +1,164 @@
+package wattsync.core.spi
+
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The [`Backend`] contract, asserted once and run against every implementation.
+ *
+ * Each existing backend test already pinned one or two of these properties by hand
+ * (`FilenBackendTest` and `SftpBackendTest` assert that deleting an absent path is a no-op and that
+ * deleting a populated folder without `recursive` fails). This suite is where those expectations
+ * live together, so a new backend is measured against all of them instead of against whichever
+ * ones its author happened to think about.
+ *
+ * A subclass supplies one backend and leaves the paths to the suite, which uses a distinct name per
+ * test so a shared instance cannot leak state between them.
+ */
+abstract class BackendConformance {
+
+    protected abstract val backend: Backend
+
+    @Test
+    fun writeIsReadableAndMetadataAgrees() = runTest {
+        val content = "hello".encodeToByteArray()
+
+        backend.write("roundtrip.txt", content)
+
+        assertContentEquals(content, backend.read("roundtrip.txt"))
+        val metadata = backend.metadata("roundtrip.txt")
+        assertEquals(content.size.toLong(), metadata.sizeBytes)
+        assertFalse(metadata.isDirectory)
+    }
+
+    @Test
+    fun emptyFileRoundtrips() = runTest {
+        backend.write("empty.bin", ByteArray(0))
+
+        assertContentEquals(ByteArray(0), backend.read("empty.bin"))
+        assertEquals(0L, backend.metadata("empty.bin").sizeBytes)
+    }
+
+    @Test
+    fun listReturnsTheWholeTreeWithRelativePaths() = runTest {
+        backend.write("tree/a.txt", byteArrayOf(1))
+        backend.write("tree/sub/b.txt", byteArrayOf(2))
+        backend.createDirectory("tree/sub/deep")
+        backend.write("tree/sub/deep/c.txt", byteArrayOf(3))
+
+        val entries = backend.list("")
+        val paths = entries.map { it.path }.toSet()
+
+        assertEquals(
+            setOf(
+                "tree",
+                "tree/a.txt",
+                "tree/sub",
+                "tree/sub/b.txt",
+                "tree/sub/deep",
+                "tree/sub/deep/c.txt",
+            ),
+            paths,
+            "list(\"\") must return the whole tree, not just the first level",
+        )
+        assertTrue(entries.first { it.path == "tree/sub" }.isDirectory)
+        assertFalse(entries.first { it.path == "tree/a.txt" }.isDirectory)
+        assertTrue(paths.none { it.startsWith("/") }, "paths must be relative: $paths")
+    }
+
+    @Test
+    fun listOfMissingPathThrowsNotFound() = runTest {
+        assertFailsWith<NotFoundException>("an unreadable path must not look like an empty folder") {
+            backend.list("absent-directory")
+        }
+    }
+
+    @Test
+    fun listOfAFileThrows() = runTest {
+        backend.write("not-a-directory.txt", byteArrayOf(1))
+
+        assertFailsWith<BackendException> { backend.list("not-a-directory.txt") }
+    }
+
+    @Test
+    fun absentPathsAreNotFoundAndNotNull() = runTest {
+        assertFailsWith<NotFoundException> { backend.metadata("absent.txt") }
+        assertFalse(backend.exists("absent.txt"))
+        assertNull(backend.metadataOrNull("absent.txt"))
+    }
+
+    @Test
+    fun readOfADirectoryThrows() = runTest {
+        backend.createDirectory("only-a-directory")
+
+        assertFailsWith<BackendException> { backend.read("only-a-directory") }
+    }
+
+    @Test
+    fun moveKeepsContentAndRemovesTheSource() = runTest {
+        backend.write("move-source.txt", "content".encodeToByteArray())
+
+        backend.move("move-source.txt", "move-target.txt")
+
+        assertContentEquals("content".encodeToByteArray(), backend.read("move-target.txt"))
+        assertFalse(backend.exists("move-source.txt"))
+    }
+
+    @Test
+    fun moveOfMissingSourceThrowsNotFound() = runTest {
+        assertFailsWith<NotFoundException> { backend.move("no-such-source.txt", "target.txt") }
+    }
+
+    @Test
+    fun deleteOfAbsentPathDoesNotThrow() = runTest {
+        backend.delete("already-gone.txt", recursive = false)
+        backend.delete("already-gone-directory", recursive = true)
+    }
+
+    @Test
+    fun deleteOfNonEmptyDirectoryRequiresRecursive() = runTest {
+        backend.write("full-directory/file.txt", byteArrayOf(1))
+
+        assertFailsWith<BackendException> { backend.delete("full-directory", recursive = false) }
+        assertTrue(backend.exists("full-directory/file.txt"), "the refused delete must not remove anything")
+
+        backend.delete("full-directory", recursive = true)
+        assertFalse(backend.exists("full-directory/file.txt"))
+    }
+
+    @Test
+    fun writeReplacingLeavesNoStagingArtifact() = runTest {
+        backend.write("replaced.txt", "old".encodeToByteArray())
+
+        backend.writeReplacing("replaced.txt", "new".encodeToByteArray())
+
+        assertContentEquals("new".encodeToByteArray(), backend.read("replaced.txt"))
+        assertNoLeftoverStagingFiles()
+    }
+
+    @Test
+    fun moveParkingExistingReplacesTargetAndLeavesNoParkedCopy() = runTest {
+        backend.write("parking-source.txt", "new".encodeToByteArray())
+        backend.write("parking-target.txt", "old".encodeToByteArray())
+
+        backend.moveParkingExisting("parking-source.txt", "parking-target.txt")
+
+        assertContentEquals("new".encodeToByteArray(), backend.read("parking-target.txt"))
+        assertFalse(backend.exists("parking-source.txt"))
+        assertNoLeftoverStagingFiles()
+    }
+
+    private suspend fun assertNoLeftoverStagingFiles() {
+        val leftovers = backend.list("")
+            .map { it.path }
+            .filter { it.endsWith(STAGING_SUFFIX) || it.endsWith(PARKED_SUFFIX) }
+
+        assertEquals(emptyList(), leftovers, "a staged or parked file was left behind")
+    }
+}

@@ -21,6 +21,13 @@ class FakeBackend : Backend {
         listCalls++
         if (failListFor == normalized) throw BackendException("injected list failure")
         val prefix = if (normalized.isEmpty()) "" else "$normalized/"
+        if (normalized.isNotEmpty()) {
+            if (files.containsKey(normalized)) throw BackendException("not a directory: $path")
+            val known = directories.contains(normalized) ||
+                directories.any { it.startsWith(prefix) } ||
+                files.keys.any { it.startsWith(prefix) }
+            if (!known) throw NotFoundException("not found: $path")
+        }
         val entries = mutableListOf<FileEntry>()
         for (dir in directories) {
             if (dir == normalized) continue
@@ -60,11 +67,18 @@ class FakeBackend : Backend {
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
-        val removedFile = files.remove(path) != null
-        val removedDirectory = directories.remove(path)
-        if (!removedFile && !removedDirectory) {
-            throw NotFoundException("not found: $path")
+        val normalized = Paths.normalize(path)
+        if (files.remove(normalized) != null) return
+        if (!directories.contains(normalized)) return
+        val prefix = "$normalized/"
+        val populated = files.keys.any { it.startsWith(prefix) } ||
+            directories.any { it.startsWith(prefix) }
+        if (populated && !recursive) {
+            throw BackendException("directory is not empty: $path")
         }
+        files.keys.removeAll { it.startsWith(prefix) }
+        directories.removeAll { it.startsWith(prefix) }
+        directories.remove(normalized)
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {

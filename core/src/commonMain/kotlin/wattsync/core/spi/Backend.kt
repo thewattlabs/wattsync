@@ -21,9 +21,27 @@ class NotFoundException(message: String, cause: Throwable? = null) : BackendExce
 
 class ValidationException(message: String) : BackendException(message)
 
+/**
+ * A path-addressed view of one storage side.
+ *
+ * The contract below is what the sync engines and the vault layer rely on; `BackendConformance` in
+ * `commonTest` asserts it so a new backend cannot ship with a different interpretation. A backend
+ * that cannot honour one of these must not be selectable from the app.
+ *
+ * - Paths are relative to the backend's own root, `/`-separated, and never start with `/`.
+ * - **`list` is recursive**: it returns every descendant of [path], directories included, not only
+ *   the direct children. The engines call it once for the root and expect the whole tree.
+ * - A path that is **absent** is reported as [NotFoundException], never as an empty listing, `null`
+ *   or `false`: "absent" and "could not be read" are different answers and the engines act on them
+ *   differently. A failed listing throws; it never returns a shorter list.
+ * - `delete` of an absent path is a no-op (the engines use it to clean up after a failed write);
+ *   deleting a non-empty directory with `recursive = false` throws [BackendException].
+ */
 interface Backend {
+    /** Every descendant of [path]; throws [NotFoundException] if it does not exist. */
     suspend fun list(path: String): List<FileEntry>
 
+    /** Throws [NotFoundException] if [path] does not exist. */
     suspend fun metadata(path: String): FileMetadata
 
     suspend fun read(path: String): ByteArray

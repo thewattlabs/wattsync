@@ -97,6 +97,20 @@ jobs:
           path: androidApp/build/mega
           key: mega-build-r27b-${{ hashFiles('scripts/build-mega-sdk.sh', 'androidApp/build.gradle.kts') }}
           restore-keys: mega-build-r27b-
+      - name: Check the release build refuses a missing MEGA application key
+        run: |
+          set -euo pipefail
+          # A release without a key would ship a backend that can never authenticate, so the build has
+          # to fail; a debug build has to keep working, which the APK step below relies on.
+          if ./gradlew --no-daemon -q :androidApp:verifyMegaAppKey; then
+            echo "a release build accepted a missing MEGA_APP_KEY" >&2
+            exit 1
+          fi
+          MEGA_APP_KEY=ci-placeholder ./gradlew --no-daemon -q :androidApp:verifyMegaAppKey
+          # The guard is only worth having if the release variant actually depends on it.
+          MEGA_APP_KEY=ci-placeholder ./gradlew --no-daemon --console=plain \
+            :androidApp:preReleaseBuild --dry-run | grep -q 'verifyMegaAppKey'
+
       - name: Test core and build Android app
         env:
           VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite

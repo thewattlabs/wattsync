@@ -10,8 +10,10 @@ of the components that are distributed with, or distributed inside, the app.
 MEGA C++ SDK (meganz/sdk, pinned commit 6b382d5) — BSD-2-Clause
 ================================================================================
 
-Built as libmega.so for Android by .github/workflows/mega-sdk-spike.yml. Not yet packaged
-into the APK; this notice is recorded ahead of packaging so the obligation cannot be forgotten.
+Built as libmega.so (arm64-v8a, x86_64) by scripts/build-mega-sdk.sh via
+.github/workflows/mega-sdk.yml, and packaged into the APK together with the SWIG-generated
+nz.mega.sdk Java bindings (wired in androidApp/build.gradle.kts sourceSets; verifyMegaSdk
+fails the build if either is missing).
 
 Copyright (c) 2013, Mega Limited
 All rights reserved.
@@ -51,6 +53,45 @@ SDK's own CREDITS.md, apply to the resulting binary:
   (https://www.openssl.org/source/license.html)
 - sqlite3 — public domain (https://www.sqlite.org/copyright.html)
 
+Additional vcpkg base dependencies linked into libmega.so (from the SDK's vcpkg.json at the
+pinned commit; curl is built with its websockets and zstd features):
+
+- ICU — ICU License (permissive), Copyright Unicode, Inc. and others
+  (https://github.com/unicode-org/icu/blob/main/LICENSE)
+- libsodium — ISC License, Copyright (c) Frank Denis and contributors
+  (https://github.com/jedisct1/libsodium/blob/stable/LICENSE)
+- zstd (via curl's zstd feature) — dual-licensed BSD-3-Clause OR GPL-2.0-only; the BSD-3-Clause
+  option is elected here. Copyright (c) Meta Platforms, Inc. and affiliates
+  (https://github.com/facebook/zstd/blob/dev/LICENSE)
+- Further transitive dependencies of curl follow the pinned vcpkg baseline; the definitive
+  list is generated at release time from the per-package copyright files under
+  vcpkg_installed/*/share/*/copyright and shipped together with this NOTICE.
+
+Code bundled inside the MEGA SDK tree (third_party/, compiled into libmega.so; license texts
+verified at the pinned commit):
+
+- utf8proc — MIT License, Copyright (c) 2009, 2013 Public Software Group e. V., Berlin
+- ccronexpr — Apache License 2.0, Copyright 2015 staticlibs.net
+- csv (csv.h) — MIT License, Copyright (c) 2017-2019 Vincent La
+- evt-tls — MIT License, Copyright (c) 2015 Devchandra M. Leishangthem
+- http_parser — MIT-style license, Copyright Joyent, Inc. and other Node contributors;
+  portions derived from NGINX (src/http/ngx_http_parse.c), Copyright Igor Sysoev, under the
+  NGINX BSD-2-Clause terms
+- zxcvbn-c — MIT License, Copyright (c) 2015-2017 Tony Evans
+- glob — BSD license (3-clause text as shipped in third_party/glob/glob.h), Copyright (c)
+  1989, 1993 The Regents of the University of California; derived from software contributed
+  to Berkeley by Guido van Rossum
+
+The SWIG-generated Java bindings (nz.mega.sdk.*, produced from the SDK's BSD-2-Clause
+interface definitions) are compiled into the app; SWIG's own license does not extend to its
+output. The MEGA notice above covers them.
+
+Copyleft components of the SDK are deliberately NOT built (feature switches in
+scripts/build-mega-sdk.sh): FreeImage (GPL, USE_FREEIMAGE=OFF), FFmpeg (LGPL/GPL,
+USE_FFMPEG=OFF), libmediainfo/libzen (ENABLE_MEDIA_FILE_METADATA=OFF), pdfium, libuv and
+readline. These switches must stay OFF — enabling any of them would put copyleft code into
+the distributed binary.
+
 ================================================================================
 JSch (com.github.mwiede:jsch, SFTP backend, shipped) — BSD-style
 ================================================================================
@@ -86,11 +127,14 @@ copyrightable material.
 Apache-2.0 licensed runtime dependencies (shipped)
 ================================================================================
 
-Kotlin stdlib/coroutines/serialization, Ktor (client-core/cio/okhttp), Compose Multiplatform,
-androidx documentfile/activity/lifecycle/work — each Apache License 2.0
+Kotlin stdlib/coroutines/serialization, Ktor (client-core/cio/okhttp) and its OkHttp/Okio
+transports (Copyright Square, Inc.), Compose Multiplatform, androidx
+documentfile/activity/lifecycle/work — each Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). Apache-2.0 notice retention is satisfied by this
 file together with each artifact's own distributed notices; an in-app open-source credits
-screen should reproduce them before the first release.
+screen should reproduce them before the first release. The checked-in
+gradle/wrapper/gradle-wrapper.jar is Apache-2.0, Copyright Gradle Inc., and embeds its own
+notice.
 
 ================================================================================
 Test-scope only — NOT distributed in the app

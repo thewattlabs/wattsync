@@ -1,0 +1,152 @@
+package wattsync.core.proton
+
+import wattsync.core.paths.Paths
+import wattsync.core.spi.Backend
+import wattsync.core.spi.BackendException
+import wattsync.core.spi.FileEntry
+import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.NotFoundException
+
+/**
+ * The Proton Drive side of a pair, over [`ProtonDriveGateway`].
+ *
+ * Proton Drive has no path lookup: the SDK enumerates a folder's children and identifies each node by
+ * a UID, so this class walks the tree one level at a time through the gateway. The walk and the rules
+ * around it are this class's, not the adapter's, which is what lets `BackendConformance` measure them
+ * without the SDK. The walk also happens once per run rather than on a timer, which keeps it inside
+ * the vendor's rule against frequent recursive traversal.
+ *
+ * [rootPath] scopes the pair to a folder inside the account: every path the engine sees is relative
+ * to it, and nothing outside it is listed, read or deleted. Without that, a pair pointed at
+ * `/backup` would sync the user's whole drive.
+ */
+class ProtonDriveBackend(
+    private val gateway: ProtonDriveGateway,
+    private val rootPath: String = "",
+) : Backend {
+
+    private val gatewayRoot: String = Paths.normalize(rootPath)
+
+    override suspend fun list(path: String): List<FileEntry> {
+        val normalized = Paths.normalize(path)
+        val start = gatewayPath(normalized)
+        if (normalized.isNotEmpty()) {
+            val self = gateway.node(start) ?: throw NotFoundException("not found: $path")
+            if (!self.isDirectory) throw BackendException("not a directory: $path")
+        }
+        val out = mutableListOf<FileEntry>()
+        collectChildren(start, out, mutableSetOf())
+        return out
+    }
+
+    private suspend fun collectChildren(
+        gatewayDirectory: String,
+        out: MutableList<FileEntry>,
+        visited: MutableSet<String>,
+    ) {
+        if (!visited.add(gatewayDirectory)) {
+            throw BackendException("Proton Drive folder cycle at ${logicalPath(gatewayDirectory).ifEmpty { "/" }}")
+        }
+        for (child in gateway.children(gatewayDirectory)) {
+            val logical = logicalPath(child.path)
+            out.add(
+                FileEntry(
+                    path = logical,
+                    isDirectory = child.isDirectory,
+                    sizeBytes = if (child.isDirectory) null else child.sizeBytes,
+                    modifiedAtEpochMillis = child.modifiedAtEpochMillis,
+                    etag = null,
+                ),
+            )
+            if (child.isDirectory) {
+                collectChildren(child.path, out, visited)
+            }
+        }
+    }
+
+    override suspend fun metadata(path: String): FileMetadata {
+        val node = requireNode(path)
+        return FileMetadata(
+            sizeBytes = if (node.isDirectory) 0 else node.sizeBytes,
+            modifiedAtEpochMillis = node.modifiedAtEpochMillis,
+            etag = null,
+            isDirectory = node.isDirectory,
+        )
+    }
+
+    override suspend fun read(path: String): ByteArray {
+        val normalized = Paths.normalize(path)
+        val node = requireNode(normalized)
+        if (node.isDirectory) throw BackendException("not a file: $path")
+        return gateway.download(gatewayPath(normalized))
+    }
+
+    override suspend fun write(path: String, content: ByteArray) {
+        val normalized = Paths.normalize(path)
+        val parent = Paths.parent(normalized)
+        if (parent.isNotEmpty()) {
+            createDirectory(parent)
+        }
+        gateway.upload(gatewayPath(normalized), content)
+    }
+
+    override suspend fun createDirectory(path: String) {
+        val normalized = Paths.normalize(path)
+        if (normalized.isEmpty()) return
+        var current = ""
+        for (segment in normalized.split('/')) {
+            current = if (current.isEmpty()) segment else "$current/$segment"
+            val existing = gateway.node(gatewayPath(current))
+            when {
+                existing == null -> gateway.createFolder(gatewayPath(current))
+                !existing.isDirectory -> throw BackendException("path component is a file: $segment")
+            }
+        }
+    }
+
+    /**
+     * Proton Drive's removal takes the whole subtree, so the `recursive = false` case has to be refused
+     * before the call rather than left to the service. A path that does not exist needs no guard:
+     * deleting an absent path is a no-op, as it is for every backend.
+     */
+    override suspend fun delete(path: String, recursive: Boolean) {
+        val normalized = Paths.normalize(path)
+        if (normalized.isEmpty()) throw BackendException("cannot delete the Proton Drive root")
+        val target = gatewayPath(normalized)
+        val node = gateway.node(target) ?: return
+        if (node.isDirectory && !recursive && gateway.children(target).isNotEmpty()) {
+            throw BackendException(
+                "refusing to delete the non-empty directory $normalized without recursive",
+            )
+        }
+        gateway.remove(target)
+    }
+
+    override suspend fun move(sourcePath: String, targetPath: String) {
+        val source = Paths.normalize(sourcePath)
+        val target = Paths.normalize(targetPath)
+        if (source.isEmpty() || target.isEmpty()) {
+            throw BackendException("cannot move the Proton Drive root")
+        }
+        if (source == target) return
+        requireNode(source)
+        val parent = Paths.parent(target)
+        if (parent.isNotEmpty()) {
+            createDirectory(parent)
+        }
+        gateway.move(gatewayPath(source), gatewayPath(target))
+    }
+
+    private suspend fun requireNode(path: String): ProtonDriveNode =
+        gateway.node(gatewayPath(Paths.normalize(path)))
+            ?: throw NotFoundException("not found: $path")
+
+    private fun gatewayPath(logical: String): String = when {
+        gatewayRoot.isEmpty() -> logical
+        logical.isEmpty() -> gatewayRoot
+        else -> "$gatewayRoot/$logical"
+    }
+
+    private fun logicalPath(gatewayPath: String): String =
+        if (gatewayRoot.isEmpty()) gatewayPath else gatewayPath.removePrefix("$gatewayRoot/")
+}

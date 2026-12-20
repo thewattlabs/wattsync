@@ -14,6 +14,31 @@ data class MegaNode(
 )
 
 /**
+ * Builds a [MegaNode] from the values MEGA reports for one node.
+ *
+ * `MegaNode::getModificationTime` is documented as **seconds** since the epoch and as valid only for
+ * files (`megaapi.h`, "only valid for nodes of type TYPE_FILE"), while [MegaNode.modifiedAtEpochMillis]
+ * and the `Backend` contract are milliseconds. The conversion lives here so an adapter cannot get the
+ * unit wrong in one place and right in another, and a value MEGA did not report becomes `null` rather
+ * than the epoch.
+ */
+fun megaNode(
+    path: String,
+    isDirectory: Boolean,
+    sizeBytes: Long,
+    modificationTimeSeconds: Long,
+): MegaNode = MegaNode(
+    path = path,
+    isDirectory = isDirectory,
+    sizeBytes = if (isDirectory) 0 else sizeBytes,
+    modifiedAtEpochMillis = if (isDirectory || modificationTimeSeconds <= 0) {
+        null
+    } else {
+        modificationTimeSeconds * 1000
+    },
+)
+
+/**
  * The MEGA operations [`MegaBackend`] depends on.
  *
  * The split is deliberate: everything that can be got wrong about *paths* — recursion, the root the

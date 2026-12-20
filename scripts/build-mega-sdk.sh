@@ -6,12 +6,12 @@
 # The pinning, the toolchain and the feature switches are all deliberate. See the KDoc on the Gradle
 # task that calls this in androidApp/build.gradle.kts for why.
 #
-# Two switches look wrong for a sync backend and are not: ENABLE_CHAT and USE_LIBUV are what the
-# SDK's own Java facade (MegaApiJava, the class the adapter drives) is written against. Turn them
-# off and the SWIG output no longer declares isChatNotifiable, the httpServer group or the rich
-# preview calls that MegaApiJava references, so the app cannot compile against the SDK at all. The
-# adapter never calls any of them; they are the price of using the supported facade instead of
-# driving the raw SWIG MegaApi and its directors by hand.
+# Two switches look wrong for a sync backend and are not, because the SDK's own Java facade
+# (MegaApiJava, the class the adapter drives) is written against them: `isChatNotifiable` is declared
+# only under ENABLE_CHAT, and MegaApiJava calls the httpServer group whose implementation is compiled
+# only under HAVE_LIBUV, so with either switch off the facade does not build or does not link. The
+# adapter calls none of that surface; keeping them on is the price of driving the supported facade
+# instead of the raw SWIG MegaApi and its directors by hand.
 set -euo pipefail
 
 : "${MEGA_WORK_DIR:?MEGA_WORK_DIR must be set}"

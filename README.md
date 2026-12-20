@@ -44,11 +44,11 @@ Requirements:
   build). `scripts/build-mega-sdk.sh` builds the pinned SDK for `arm64-v8a` and `x86_64` into `androidApp/build/mega`,
   and the build **fails** without it, because the app's MEGA adapter is written against those bindings and does not
   compile without them.
-- `MEGA_APP_KEY`, the application key MEGA issues per client. A debug build may omit it: the app runs, and a MEGA
-  pair reports that this build has no key instead of failing a login that could never have worked. A **release**
-  build refuses to build without it, because a shipped app whose MEGA support cannot authenticate is worse than a
-  build that fails — the user would read it as a wrong password. The key ends up inside the APK, as in every MEGA
-  client, so keeping it out of the repository is about provenance and rotation, not secrecy.
+- No MEGA application key. MEGA stopped requiring one (its SDK documentation was corrected in 2023 and the SDK
+  stopped sending the parameter in 2025), so nothing is needed at build time for MEGA, in debug or in release. A
+  MEGA pair logs in with the account email and password once and then with the session key the SDK dumps, which
+  is kept in Keystore instead of the password — which is what MEGA's documentation recommends, and what makes the
+  SDK's local node cache worth having.
 
 The Gradle wrapper is pinned by SHA-256, so a build runs the distribution this repository actually reviewed.
 

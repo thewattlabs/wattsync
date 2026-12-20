@@ -17,6 +17,7 @@ enum class CredentialKind {
     PASSWORD,
     PRIVATE_KEY,
     PRIVATE_KEY_PASSPHRASE,
+    SESSION,
 }
 
 @Serializable

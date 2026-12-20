@@ -38,19 +38,6 @@ val megaNdkRoot: String = providers.environmentVariable("MEGA_NDK_ROOT")
     .getOrElse("")
 val vcpkgRoot: String = providers.environmentVariable("VCPKG_ROOT").getOrElse("")
 
-/**
- * MEGA's application key, issued per client, read from the environment.
- *
- * It is not a secret in the cryptographic sense — it ends up in `BuildConfig` and therefore in the
- * APK, as it does in every MEGA client — so the point of keeping it out of the repository is
- * provenance and rotation, not concealment. What matters is that it is *ours*: MEGA ties the key to
- * the client it was issued for, which is why the user agent in `SwigMegaGateway` has to match it.
- *
- * A debug build may omit it: the app then runs and any MEGA pair reports that this build has no key.
- * A release build may not, which `verifyMegaAppKey` enforces.
- */
-val megaAppKey = providers.environmentVariable("MEGA_APP_KEY").orElse("")
-
 val buildMegaSdk = tasks.register<Exec>("buildMegaSdk") {
     group = "build"
     description = "Builds the official MEGA C++ SDK for the shipped Android ABIs"
@@ -89,7 +76,6 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "MEGA_APP_KEY", "\"${megaAppKey.get()}\"")
     }
 
     compileOptions {
@@ -101,10 +87,6 @@ android {
         checkDependencies = true
     }
 
-    buildFeatures {
-        buildConfig = true
-    }
-
     sourceSets.getByName("main") {
         jniLibs.srcDir(cryptoJniLibs)
         jniLibs.srcDir(megaWorkDir.resolve("jniLibs"))
@@ -114,22 +96,6 @@ android {
         kotlin.directories += megaWorkDir.resolve("java").absolutePath
     }
 }
-
-val verifyMegaAppKey = tasks.register("verifyMegaAppKey") {
-    group = "verification"
-    description = "Fails when a release build would ship without MEGA's application key"
-    doLast {
-        check(megaAppKey.get().isNotBlank()) {
-            "MEGA_APP_KEY is not set. MEGA issues an application key per client and refuses logins " +
-                "from clients that do not present one, so a release built without it would ship a " +
-                "backend that cannot authenticate at all — and the failure looks like a wrong password " +
-                "to the user. Set MEGA_APP_KEY to the key MEGA issued for this client, or build debug, " +
-                "which is allowed to omit it."
-        }
-    }
-}
-
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(verifyMegaAppKey) }
 
 val verifyMegaSdk = tasks.register("verifyMegaSdk") {
     group = "verification"

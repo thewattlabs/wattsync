@@ -3,6 +3,8 @@ package wattsync.core.sync
 import kotlin.time.Clock
 import kotlin.time.Instant
 import wattsync.core.hash.Hasher
+import wattsync.core.log.DebugLog
+import wattsync.core.log.NoOpDebugLog
 import wattsync.core.log.TransferDirection
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.log.TransferLogStore
@@ -72,12 +74,14 @@ class TwoWaySyncEngine(
     private val logStore: TransferLogStore,
     private val stateStore: SyncStateStore,
     private val clock: Clock = Clock.System,
+    private val debugLog: DebugLog = NoOpDebugLog,
 ) {
 
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): TwoWayRunSummary {
         require(pair.mode == SyncMode.TWO_WAY) { "TwoWaySyncEngine only supports TWO_WAY mode, got ${pair.mode}" }
 
         val startedAt = clock.now()
+        debugLog.info(TWO_WAY_TAG, "two-way run started for pair ${pair.id}")
         val run = Run(pair, source, target, startedAt.toEpochMilliseconds().toString(), startedAt)
         val previous = stateStore.allForPair(pair.id)
 
@@ -615,6 +619,8 @@ class TwoWaySyncEngine(
         }
     }
 }
+
+internal const val TWO_WAY_TAG = "TwoWaySyncEngine"
 
 internal fun Throwable.describe(): String {
     val message = message

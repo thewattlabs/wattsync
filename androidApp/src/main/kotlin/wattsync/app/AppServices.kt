@@ -2,7 +2,10 @@ package wattsync.app
 
 import android.content.Context
 import java.io.File
+import wattsync.core.log.DebugLog
+import wattsync.core.log.FileDebugLog
 import wattsync.core.log.FileTransferLogStore
+import wattsync.core.log.NoOpDebugLog
 import wattsync.core.secrets.AndroidKeystoreSecretStore
 import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.PairRunLock
@@ -23,10 +26,30 @@ class AppServices private constructor(val context: Context) {
     val secrets = AndroidKeystoreSecretStore(context)
     val runLock = PairRunLock(File(context.filesDir, LOCKS_DIR))
 
+    val debugLogFile = File(File(context.filesDir, DEBUG_DIR), DEBUG_LOG_FILE)
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /**
+     * Off unless the user turns it on: the log records file paths and server names, so it is not
+     * something to start writing because the app happens to be running.
+     */
+    var debugLogEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DEBUG_LOG_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DEBUG_LOG_ENABLED, value).apply()
+        }
+
+    fun debugLog(): DebugLog = if (debugLogEnabled) FileDebugLog(debugLogFile) else NoOpDebugLog
+
     companion object {
         const val TRANSFER_LOG_FILE = "transfer-log.jsonl"
         const val SYNC_STATE_FILE = "sync-state.json"
         const val LOCKS_DIR = "locks"
+        const val DEBUG_DIR = "debug"
+        const val DEBUG_LOG_FILE = "debug-log.jsonl"
+        const val PREFS_NAME = "wattsync"
+        const val KEY_DEBUG_LOG_ENABLED = "debug-log-enabled"
 
         @Volatile
         private var instance: AppServices? = null

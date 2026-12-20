@@ -36,6 +36,9 @@ described:
   parked copy or uncompleted remote chunks behind (it cannot lose the previous version)
 - Symlinks are skipped, and whole files are held in memory during transfer
 - The app has no on-device or emulator runtime test yet, and no live filen account is used in CI
+- The optional debug log is off by default and never writes credentials, but it does record file paths,
+  server host names and error messages. It stays in the app's private storage unless you use its Share action, and
+  it rotates at 4 MB with three kept files
 - Proton Drive, Mega.io and BitLocker-protected volumes are not supported. The first two have experimental code in
   the tree that no pair can select, because neither reinterpreted format has test vectors yet and neither backend can
   read a pre-existing account; BitLocker has no MS-FVE key chain at all. Reporting that they do not work is not a

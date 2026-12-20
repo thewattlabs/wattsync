@@ -11,6 +11,8 @@ import kotlin.time.Clock
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.hash.MessageDigestHasher
+import wattsync.core.log.DebugLog
+import wattsync.core.log.NoOpDebugLog
 import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
 import wattsync.core.model.EndpointRef
@@ -24,6 +26,7 @@ import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.sync.BackupEngine
 import wattsync.core.sync.PairHistory
+import wattsync.core.sync.RunAlreadyInProgressException
 import wattsync.core.sync.TwoWaySyncEngine
 import wattsync.core.vault.JniVaultCrypto
 import wattsync.core.vault.Vault
@@ -33,9 +36,13 @@ import wattsync.core.webdav.WebDavBackend
 
 class MissingCredentialException(message: String) : BackendException(message)
 
-class PairRunner(private val services: AppServices) : Closeable {
+class PairRunner(
+    private val services: AppServices,
+    private val debugLog: DebugLog = NoOpDebugLog,
+) : Closeable {
 
-    constructor(context: Context) : this(AppServices.of(context))
+    constructor(context: Context, debugLog: DebugLog = NoOpDebugLog) :
+        this(AppServices.of(context), debugLog)
 
     private val appContext = services.context
     private val clientLazy = lazy {
@@ -69,6 +76,7 @@ class PairRunner(private val services: AppServices) : Closeable {
         PairHistory.clear(pairId, runLock, stateStore, logStore)
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
+        debugLog.info("PairRunner", "run started for pair ${pair.id} mode ${pair.mode}")
         val openSftp = mutableListOf<SftpBackend>()
         try {
             val sourceConfig = pair.sourceConfig()
@@ -121,8 +129,14 @@ class PairRunner(private val services: AppServices) : Closeable {
                 createdAt = Clock.System.now(),
             )
             return when (pair.mode) {
-                SyncMode.BACKUP -> BackupEngine(hasher, logStore).run(syncPair, source, target).describe()
-                SyncMode.TWO_WAY -> TwoWaySyncEngine(hasher, logStore, stateStore).run(syncPair, source, target).describe()
+                SyncMode.BACKUP ->
+                    BackupEngine(hasher, logStore, debugLog = debugLog)
+                        .run(syncPair, source, target)
+                        .describe()
+                SyncMode.TWO_WAY ->
+                    TwoWaySyncEngine(hasher, logStore, stateStore, debugLog = debugLog)
+                        .run(syncPair, source, target)
+                        .describe()
             }
         } finally {
             openSftp.forEach { runCatching { it.close() } }

@@ -7,12 +7,16 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import java.io.Closeable
+import java.util.UUID
 import kotlin.time.Clock
+import kotlin.time.Instant
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.log.DebugLog
 import wattsync.core.log.NoOpDebugLog
+import wattsync.core.log.RunRecord
+import wattsync.core.log.RunStatus
 import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
@@ -26,8 +30,10 @@ import wattsync.core.sftp.SftpConfig
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.sync.BackupEngine
+import wattsync.core.sync.BackupRunSummary
 import wattsync.core.sync.PairHistory
 import wattsync.core.sync.RunAlreadyInProgressException
+import wattsync.core.sync.TwoWayRunSummary
 import wattsync.core.sync.TwoWaySyncEngine
 import wattsync.core.vault.JniVaultCrypto
 import wattsync.core.vault.Vault
@@ -59,6 +65,7 @@ class PairRunner(
     }
     private val client by clientLazy
     private val logStore = services.transferLog
+    private val runRecordStore = services.runRecords
     private val stateStore = services.syncState
     private val runLock = services.runLock
     private val secretStore = services.secrets
@@ -77,6 +84,7 @@ class PairRunner(
         PairHistory.clear(pairId, runLock, stateStore, logStore)
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
+        val startedAt = Clock.System.now()
         debugLog.info("PairRunner", "run started for pair ${pair.id} mode ${pair.mode}")
         val openSftp = mutableListOf<SftpBackend>()
         try {
@@ -130,18 +138,61 @@ class PairRunner(
                 createdAt = Clock.System.now(),
             )
             return when (pair.mode) {
-                SyncMode.BACKUP ->
-                    BackupEngine(hasher, logStore, debugLog = debugLog)
+                SyncMode.BACKUP -> {
+                    val summary = BackupEngine(hasher, logStore, debugLog = debugLog)
                         .run(syncPair, source, target)
-                        .describe()
-                SyncMode.TWO_WAY ->
-                    TwoWaySyncEngine(hasher, logStore, stateStore, debugLog = debugLog)
+                    recordRun(pair, startedAt, backup = summary)
+                    summary.describe()
+                }
+                SyncMode.TWO_WAY -> {
+                    val summary = TwoWaySyncEngine(hasher, logStore, stateStore, debugLog = debugLog)
                         .run(syncPair, source, target)
-                        .describe()
+                    recordRun(pair, startedAt, twoWay = summary)
+                    summary.describe()
+                }
             }
+        } catch (e: Exception) {
+            debugLog.error("PairRunner", "run failed for pair ${pair.id}", e)
+            recordRun(pair, startedAt, error = e.message ?: e::class.simpleName ?: "run failed")
+            throw e
         } finally {
             openSftp.forEach { runCatching { it.close() } }
         }
+    }
+
+    private suspend fun recordRun(
+        pair: StoredPair,
+        startedAt: Instant,
+        backup: BackupRunSummary? = null,
+        twoWay: TwoWayRunSummary? = null,
+        error: String? = null,
+    ) {
+        val failedFiles = backup?.failedFiles ?: twoWay?.failedFiles ?: 0
+        val status = when {
+            error != null -> RunStatus.FAILED
+            failedFiles > 0 -> RunStatus.PARTIAL
+            else -> RunStatus.SUCCESS
+        }
+        runRecordStore.append(
+            RunRecord(
+                id = UUID.randomUUID().toString(),
+                syncPairId = pair.id,
+                syncPairName = pair.name,
+                startedAt = startedAt,
+                finishedAt = Clock.System.now(),
+                status = status,
+                scannedFiles = backup?.scannedFiles ?: twoWay?.scannedFiles ?: 0,
+                uploadedFiles = backup?.uploadedFiles ?: twoWay?.uploadedFiles ?: 0,
+                downloadedFiles = twoWay?.downloadedFiles ?: 0,
+                deletedFiles = backup?.deletedFiles ?: twoWay?.deletedFiles ?: 0,
+                skippedFiles = backup?.skippedFiles ?: twoWay?.unchangedFiles ?: 0,
+                conflictFiles = twoWay?.conflictFiles ?: 0,
+                failedFiles = failedFiles,
+                uploadedBytes = backup?.uploadedBytes ?: twoWay?.uploadedBytes ?: 0,
+                downloadedBytes = twoWay?.downloadedBytes ?: 0,
+                errorMessage = error,
+            ),
+        )
     }
 
     override fun close() {

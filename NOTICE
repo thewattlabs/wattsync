@@ -1,0 +1,115 @@
+wattsync — third-party notices
+Copyright (C) 2026 thewattlabs
+
+wattsync itself is licensed under the GNU Affero General Public License v3.0 (see LICENSE).
+Third-party material keeps its own licence, listed below. This file exists to satisfy the
+notice-retention conditions of the permissive licences (BSD-2-Clause, BSD-style, MIT, Apache-2.0)
+of the components that are distributed with, or distributed inside, the app.
+
+The decisions behind this file and the provenance audit behind it are recorded in
+docs/licensing.md.
+
+================================================================================
+MEGA C++ SDK (meganz/sdk, pinned commit 6b382d5) — BSD-2-Clause
+================================================================================
+
+Built as libmega.so for Android by .github/workflows/mega-sdk-spike.yml. Not yet packaged
+into the APK; this notice is recorded ahead of packaging so the obligation cannot be forgotten.
+
+Copyright (c) 2013, Mega Limited
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The SDK is built with its dependencies linked statically. Their notices, as recorded in the
+SDK's own CREDITS.md, apply to the resulting binary:
+
+- libcurl — Copyright (C) 1998-2016, Daniel Stenberg et al. — MIT/X derivate license
+  (https://curl.haxx.se/docs/copyright.html)
+- Crypto++ — Copyright (c) 1995-2013 Wei Dai (compilation); individual files public domain —
+  Boost Software License 1.0 for the compilation (https://www.cryptopp.com/)
+- OpenSSL — Copyright (c) 1998-2016 The OpenSSL Project — OpenSSL License / Apache-2.0
+  (https://www.openssl.org/source/license.html)
+- sqlite3 — public domain (https://www.sqlite.org/copyright.html)
+
+================================================================================
+JSch (com.github.mwiede:jsch, SFTP backend, shipped) — BSD-style
+================================================================================
+
+Copyright (c) 2002-2015 Atsuhiko Yamanaka, JCraft, Inc. All rights reserved.
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the copyright notice, the list of conditions and the disclaimer are retained
+(see https://github.com/mwiede/jsch/blob/main/LICENSE.txt). JSch 0.0.* was LGPL; later versions
+switched to this BSD-style licence. Bundled JZlib and jBCrypt keep their own notices
+(LICENSE.JZlib.txt, LICENSE.jBCrypt.txt in the upstream repository).
+
+================================================================================
+Cryptomator SIV test vectors (crypto-core/tests/vectors/siv_testcases.txt) — MIT
+================================================================================
+
+Subset of the AES-SIV (RFC 5297) test vectors from the Cryptomator siv-mode project
+(https://github.com/cryptomator/siv-mode), derived from the official RFC 5297 vectors.
+Source license: MIT License, Copyright (c) 2015-2017 Cryptomator.
+See crypto-core/tests/vectors/README.md.
+
+================================================================================
+filen test vectors (crypto-core/tests/vectors/filen-official.json)
+================================================================================
+
+Expected outputs of the filen v3 derivations, computed with the official Filen Go SDK
+(https://github.com/FilenCloudDienste/filen-sdk-go, MIT License,
+Copyright (C) 2025 Filen Cloud Dienste UG (haftungsbeschraenkt)). The vectors are public
+algorithm outputs computed from dummy salts and passphrases; no account credentials, keys or
+personal data are involved. Credited here deliberately; algorithm outputs are not themselves
+copyrightable material.
+
+================================================================================
+Apache-2.0 licensed runtime dependencies (shipped)
+================================================================================
+
+Kotlin stdlib/coroutines/serialization, Ktor (client-core/cio/okhttp), Compose Multiplatform,
+androidx documentfile/activity/lifecycle/work — each Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). Apache-2.0 notice retention is satisfied by this
+file together with each artifact's own distributed notices; an in-app open-source credits
+screen should reproduce them before the first release (tracked in docs/licensing.md).
+
+================================================================================
+Test-scope only — NOT distributed in the app
+================================================================================
+
+- org.cryptomator:cryptofs (jvmTest only) — AGPL-3.0. Used solely to prove vault interop in
+  JVM tests; never packaged. Must stay test-scope (see docs/licensing.md).
+- org.apache.sshd:sshd-sftp (jvmTest only) — Apache-2.0. Loopback SFTP test server.
+- ProtonDriveApps/sdk — MIT (c) 2025-2026 Proton AG. NOT used; the Proton backend on the
+  experimental branch is an independent implementation. Listed for the record.
+- ProtonMail/go-srp — MIT (c) 2019 Proton Technologies AG. Referenced in a code comment only;
+  no code taken.
+
+================================================================================
+Rust dependencies (crypto-core)
+================================================================================
+
+Permissively licensed (MIT / Apache-2.0 / BSD / ISC / Unicode-3.0 / Zlib / CC0-1.0), enforced on
+every build by `cargo deny check licenses` against crypto-core/deny.toml.

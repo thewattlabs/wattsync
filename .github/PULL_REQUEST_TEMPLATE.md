@@ -20,4 +20,4 @@
 - [ ] No credentials, host keys, tokens or vault masterkeys in code, tests or fixtures
 - [ ] Dependencies that need a newer AGP or `compileSdk` are a deliberate migration, with the pins, Dependabot
       ignores and CI updated together
-- [ ] The change is licensed under the project's [MIT License](../LICENSE)
+- [ ] The change is licensed under the project's [AGPL-3.0 License](../LICENSE)

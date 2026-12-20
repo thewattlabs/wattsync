@@ -10,7 +10,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import wattsync.core.log.FileRunRecordStore
 import wattsync.core.log.FileTransferLogStore
+import wattsync.core.log.RunRecord
+import wattsync.core.log.RunStatus
 import wattsync.core.log.TransferDirection
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.log.TransferResult
@@ -22,6 +25,7 @@ class PairHistoryTest {
     private lateinit var dir: File
     private lateinit var stateStore: FileSyncStateStore
     private lateinit var logStore: FileTransferLogStore
+    private lateinit var runRecordStore: FileRunRecordStore
     private lateinit var runLock: PairRunLock
 
     @BeforeTest
@@ -29,6 +33,7 @@ class PairHistoryTest {
         dir = Files.createTempDirectory("wattsync-history-test").toFile()
         stateStore = FileSyncStateStore(File(dir, "sync-state.json"))
         logStore = FileTransferLogStore(File(dir, "transfer-log.jsonl"))
+        runRecordStore = FileRunRecordStore(File(dir, "run-records.json"))
         runLock = PairRunLock(File(dir, "locks"))
     }
 
@@ -53,22 +58,52 @@ class PairHistoryTest {
         durationMillis = 1,
     )
 
+    private fun runRecord(pairId: String, id: String): RunRecord {
+        val started = Clock.System.now()
+        return RunRecord(
+            id = id,
+            syncPairId = pairId,
+            syncPairName = "pair $pairId",
+            startedAt = started,
+            finishedAt = started,
+            status = RunStatus.SUCCESS,
+        )
+    }
+
     private suspend fun record(pairId: String, path: String) {
         stateStore.put(pairId, path, sourceState, targetState)
         logStore.append(entry(pairId, path))
+        runRecordStore.append(runRecord(pairId, "run-$pairId-$path"))
     }
 
+    private suspend fun clear(pairId: String) =
+        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore)
+
     @Test
-    fun clearingForgetsBothHalvesOfOnePairOnly() = runTest {
+    fun clearingForgetsAllThreeRecordsOfOnePairOnly() = runTest {
         record("pair-1", "a.txt")
         record("pair-2", "b.txt")
 
-        PairHistory.clear("pair-1", runLock, stateStore, logStore)
+        clear("pair-1")
 
         assertTrue(stateStore.allForPair("pair-1").isEmpty())
         assertEquals(0, logStore.entriesForPair("pair-1").size)
+        assertEquals(0, runRecordStore.runsForPair("pair-1").size)
         assertEquals(setOf("b.txt"), stateStore.allForPair("pair-2").keys)
         assertEquals(listOf("b.txt"), logStore.entriesForPair("pair-2").map { it.relativePath })
+        assertEquals(1, runRecordStore.runsForPair("pair-2").size)
+    }
+
+    @Test
+    fun theDashboardLosesTheClearedPairsRunsOnDisk() = runTest {
+        record("pair-1", "a.txt")
+        record("pair-2", "b.txt")
+
+        clear("pair-1")
+
+        val reloaded = FileRunRecordStore(File(dir, "run-records.json"))
+        assertEquals(emptyList(), reloaded.runsForPair("pair-1"))
+        assertEquals(listOf("pair-2"), reloaded.recentRuns().map { it.syncPairId })
     }
 
     @Test
@@ -77,7 +112,7 @@ class PairHistoryTest {
 
         val failure = try {
             runLock.withPairLock("pair-1") {
-                PairHistory.clear("pair-1", runLock, stateStore, logStore)
+                clear("pair-1")
             }
             null
         } catch (e: RunAlreadyInProgressException) {
@@ -88,6 +123,7 @@ class PairHistoryTest {
         assertEquals("pair-1", failure.pairId)
         assertEquals(setOf("a.txt"), stateStore.allForPair("pair-1").keys)
         assertEquals(1, logStore.entriesForPair("pair-1").size)
+        assertEquals(1, runRecordStore.runsForPair("pair-1").size)
     }
 
     @Test
@@ -95,7 +131,7 @@ class PairHistoryTest {
         record("pair-2", "b.txt")
 
         val result = runLock.withPairLock("pair-1") {
-            PairHistory.clear("pair-2", runLock, stateStore, logStore)
+            clear("pair-2")
             stateStore.allForPair("pair-2").keys
         }
 
@@ -104,7 +140,7 @@ class PairHistoryTest {
 
     @Test
     fun theLockIsFreeAgainAfterAClear() = runTest {
-        PairHistory.clear("pair-1", runLock, stateStore, logStore)
+        clear("pair-1")
 
         val value = runLock.withPairLock("pair-1") { "acquired" }
 
@@ -115,7 +151,7 @@ class PairHistoryTest {
     fun theNextRunSeesNoBaselineAtAll() = runTest {
         record("pair-1", "a.txt")
 
-        PairHistory.clear("pair-1", runLock, stateStore, logStore)
+        clear("pair-1")
 
         val reloaded = FileSyncStateStore(File(dir, "sync-state.json"))
         assertTrue(reloaded.allForPair("pair-1").isEmpty())

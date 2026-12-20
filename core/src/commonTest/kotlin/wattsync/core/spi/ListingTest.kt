@@ -93,6 +93,14 @@ class ListingTest {
     }
 
     @Test
+    fun aFailedListingFailsTheBrowse() = runTest {
+        val backend = tree()
+        backend.failListFor = ""
+
+        assertFailsWith<BackendException> { backend.listChildren("") }
+    }
+
+    @Test
     fun aFailedListingFailsTheSearch() = runTest {
         val backend = tree()
         backend.failListFor = ""

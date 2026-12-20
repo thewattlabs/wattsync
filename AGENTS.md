@@ -40,13 +40,19 @@ cargo deny --manifest-path crypto-core/Cargo.toml check advisories bans licenses
 These rules exist because earlier versions of this code destroyed user data.
 
 - **Scans are fail-closed.** A listing that fails aborts the run. A path that cannot be read is *unknown*, never
-  *absent*. Never introduce a `catch` that turns an error into an empty collection or an empty listing.
+  *absent*. Two shapes are forbidden in any backend, helper or engine, because both turn an unknown into an absence:
+  `catch { emptyList() }` (or any `catch` that returns an empty collection, `null` or `false`) and
+  `?: return emptyList()` (or `?: emptyMap()`) after a lookup that can fail. Let the exception through instead.
 - **Distinguish absent from unknown.** Backends signal a missing path with `NotFoundException` from
   `core/src/commonMain/kotlin/wattsync/core/spi/Backend.kt`. Do not return `null`, `false` and "not found"
   interchangeably.
-- **Deletions stay guarded.** `DeletionSafety` gates mass deletion (whole folder, or more than 25% of a side with a
-  5-file minimum). The per-pair `allowMassDeletion` override defaults to `false`. Any new delete path must go through
-  the same guard.
+- **The backend contract is tested, not just documented.** `BackendConformance` in `core/src/commonTest` pins the rules
+  above, including a denied path (which must throw something other than `NotFoundException`). Every backend is listed in
+  `BackendCoverageRegistry`, and `BackendCoverageTest` fails the build when an implementation on the JVM classpath is
+  missing from it. A new backend therefore needs a conformance subclass, or a registry entry that says why it has none.
+- **Deletions stay guarded.** `DeletionSafety` gates mass deletion: emptying a side of more than one file, or deleting
+  more than 25% of a large side (5-file minimum). The per-pair `allowMassDeletion` override defaults to `false`. Any new
+  delete path must go through the same guard.
 - **Writes are staged, overwrites park the previous version.** Backends write to a temporary/staged name and park the
   existing target (`moveParkingExisting`) until the new version is in place, so an interrupted run cannot lose the
   previous copy.

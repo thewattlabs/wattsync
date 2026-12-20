@@ -2,6 +2,8 @@ package wattsync.core.local
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import wattsync.core.spi.Backend
@@ -22,6 +24,20 @@ class NioLocalBackendConformanceTest : BackendConformance() {
 
     @AfterTest
     fun tearDown() {
+        root.walkTopDown().forEach { file ->
+            file.setReadable(true)
+            file.setWritable(true)
+            file.setExecutable(true)
+        }
         root.deleteRecursively()
+    }
+
+    override suspend fun denyListing(path: String): Boolean {
+        val target = File(root, path)
+        val permissions = Files.getFileAttributeView(target.toPath(), PosixFileAttributeView::class.java)
+            ?: return false
+        if (System.getProperty("user.name") == "root") return false
+        permissions.setPermissions(PosixFilePermissions.fromString("---------"))
+        return true
     }
 }

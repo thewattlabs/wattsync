@@ -17,6 +17,9 @@ class EndpointValidationTest {
     private fun filen(username: String? = "user@example.test") =
         StoredEndpoint(type = BackendType.FILEN_IO, location = "filen.io", username = username)
 
+    private fun mega(username: String? = "user@example.test") =
+        StoredEndpoint(type = BackendType.MEGA_IO, location = "", username = username)
+
     private fun sftp(
         host: String = "sftp.example.test",
         username: String? = "user",
@@ -55,6 +58,7 @@ class EndpointValidationTest {
             filen().copy(rootPath = "/safe/../../etc"),
             sftp().copy(rootPath = "a/.."),
             filen().copy(rootPath = "..\\windows"),
+            mega().copy(rootPath = "../escape"),
         )
         cases.forEach { assertEquals("Root path must not contain '..'.", endpointError(it)) }
         assertNull(endpointError(filen().copy(rootPath = "/safe/.../name")))
@@ -65,6 +69,13 @@ class EndpointValidationTest {
         assertNull(endpointError(filen()))
         assertEquals("Enter the filen.io account email.", endpointError(filen(username = null)))
         assertEquals("Enter the filen.io account email.", endpointError(filen(username = "  ")))
+    }
+
+    @Test
+    fun megaRequiresAnAccountEmail() {
+        assertNull(endpointError(mega()))
+        assertEquals("Enter the MEGA account email.", endpointError(mega(username = null)))
+        assertEquals("Enter the MEGA account email.", endpointError(mega(username = "  ")))
     }
 
     @Test
@@ -95,6 +106,7 @@ class EndpointValidationTest {
         assertTrue(webdav().requiresCredentialInput())
         assertTrue(filen().requiresCredentialInput())
         assertTrue(sftp().requiresCredentialInput())
+        assertTrue(mega().requiresCredentialInput())
     }
 
     @Test
@@ -115,6 +127,16 @@ class EndpointValidationTest {
         )
         assertNull(credentialsError(filen(), "secret", "", required = true, side = "Source"))
         assertNull(credentialsError(filen(), "", "", required = false, side = "Source"))
+    }
+
+    @Test
+    fun megaRequiresAPasswordOnceCredentialsAreSaved() {
+        assertEquals(
+            "Target MEGA password is required.",
+            credentialsError(mega(), "", "", required = true, side = "Target"),
+        )
+        assertNull(credentialsError(mega(), "secret", "", required = true, side = "Target"))
+        assertNull(credentialsError(mega(), "", "", required = false, side = "Target"))
     }
 
     @Test
@@ -164,5 +186,6 @@ class EndpointValidationTest {
         assertEquals(BackendType.entries.size, labels.toSet().size)
         assertEquals("filen.io", BackendType.FILEN_IO.label())
         assertEquals("SFTP", BackendType.SFTP.label())
+        assertEquals("MEGA", BackendType.MEGA_IO.label())
     }
 }

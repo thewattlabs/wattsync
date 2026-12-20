@@ -174,6 +174,7 @@ class BackendFactory(private val services: AppServices) {
                 appKey = BuildConfig.MEGA_APP_KEY,
                 email = email,
                 password = password,
+                pin = twoFactorFor(credentials, side),
             )
             MegaBackend(gateway, endpoint.rootPath).also { closeables.add { gateway.close() } }
         }

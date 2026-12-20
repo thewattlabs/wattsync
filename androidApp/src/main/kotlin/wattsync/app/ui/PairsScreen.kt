@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -57,6 +58,7 @@ private fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
     val sourceCredentials = remember(pair.id, source) { CredentialState() }
     val targetCredentials = remember(pair.id, target) { CredentialState() }
     var saveCredentials by remember(pair.id) { mutableStateOf(false) }
+    var showClearHistoryDialog by remember(pair.id) { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Text(pair.name, style = MaterialTheme.typography.titleMedium)
@@ -110,10 +112,41 @@ private fun PairCard(pair: StoredPair, appViewModel: AppViewModel) {
                         if (appViewModel.runningPairId.value == pair.id) "Running…" else "Run now",
                     )
                 }
+                TextButton(onClick = { showClearHistoryDialog = true }) {
+                    Text("Clear history")
+                }
                 TextButton(onClick = { appViewModel.removePair(pair.id) }) {
                     Text("Remove")
                 }
             }
         }
+    }
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("Clear sync history?") },
+            text = {
+                Text(
+                    "This forgets the saved sync state and the transfer log entries of " +
+                        "\"${pair.name}\". The next run treats every file as new and copies both " +
+                        "sides in full. The deletion guards still apply.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        appViewModel.clearHistory(pair)
+                        showClearHistoryDialog = false
+                    },
+                ) {
+                    Text("Clear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

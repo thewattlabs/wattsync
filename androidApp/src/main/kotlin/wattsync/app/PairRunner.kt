@@ -7,7 +7,6 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import java.io.Closeable
-import java.io.File
 import kotlin.time.Clock
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
@@ -24,7 +23,7 @@ import wattsync.core.sftp.SftpConfig
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.sync.BackupEngine
-import wattsync.core.sync.PairRunLock
+import wattsync.core.sync.PairHistory
 import wattsync.core.sync.TwoWaySyncEngine
 import wattsync.core.vault.JniVaultCrypto
 import wattsync.core.vault.Vault
@@ -39,18 +38,21 @@ class PairRunner(private val services: AppServices) : Closeable {
     constructor(context: Context) : this(AppServices.of(context))
 
     private val appContext = services.context
-    private val client = HttpClient(OkHttp) {
-        followRedirects = false
-        expectSuccess = false
-        install(HttpTimeout) {
-            connectTimeoutMillis = 30_000
-            socketTimeoutMillis = 120_000
-            requestTimeoutMillis = 30 * 60_000
+    private val clientLazy = lazy {
+        HttpClient(OkHttp) {
+            followRedirects = false
+            expectSuccess = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = 30_000
+                socketTimeoutMillis = 120_000
+                requestTimeoutMillis = 30 * 60_000
+            }
         }
     }
+    private val client by clientLazy
     private val logStore = services.transferLog
     private val stateStore = services.syncState
-    private val runLock = PairRunLock(File(appContext.filesDir, "locks"))
+    private val runLock = services.runLock
     private val secretStore = services.secrets
     private val vaultCrypto = JniVaultCrypto()
     private val filenCrypto = JniFilenCrypto()
@@ -58,6 +60,13 @@ class PairRunner(private val services: AppServices) : Closeable {
 
     suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String =
         runLock.withPairLock(pair.id) { runLocked(pair, credentials) }
+
+    /**
+     * Throws [RunAlreadyInProgressException] rather than waiting: a user who asked to clear a
+     * history deserves to know a run is using it, not to have the app block for ten minutes.
+     */
+    suspend fun clearHistory(pairId: String) =
+        PairHistory.clear(pairId, runLock, stateStore, logStore)
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val openSftp = mutableListOf<SftpBackend>()
@@ -121,7 +130,7 @@ class PairRunner(private val services: AppServices) : Closeable {
     }
 
     override fun close() {
-        client.close()
+        if (clientLazy.isInitialized()) client.close()
     }
 
     private suspend fun createBackend(

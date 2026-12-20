@@ -27,6 +27,13 @@ class FileSyncStateStore(private val file: File) : SyncStateStore {
         }
     }
 
+    override suspend fun clearForPair(pairId: String) {
+        synchronized(lock) {
+            if (loadLocked().remove(pairId) == null) return
+            saveLocked()
+        }
+    }
+
     private fun loadLocked(): MutableMap<String, MutableMap<String, SideStates>> {
         if (cache == null) {
             val loaded = if (file.exists()) {

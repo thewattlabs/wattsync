@@ -59,4 +59,31 @@ class FileSyncStateStoreTest {
         val reloaded = FileSyncStateStore(File(dir, "nested/sync-state.json"))
         assertEquals(FileState.Absent, reloaded.allForPair("pair-1")["gone.txt"]!!.source)
     }
+
+    @Test
+    fun clearForPairForgetsOnlyThatPair() = runTest {
+        store.put("pair-1", "a.txt", sourceState, targetState)
+        store.put("pair-1", "b.txt", sourceState, targetState)
+        store.put("pair-2", "c.txt", sourceState, targetState)
+
+        store.clearForPair("pair-1")
+
+        assertTrue(store.allForPair("pair-1").isEmpty())
+        assertEquals(setOf("c.txt"), store.allForPair("pair-2").keys)
+        val reloaded = FileSyncStateStore(File(dir, "nested/sync-state.json"))
+        assertTrue(reloaded.allForPair("pair-1").isEmpty())
+        assertEquals(setOf("c.txt"), reloaded.allForPair("pair-2").keys)
+    }
+
+    @Test
+    fun clearForPairOfUnknownPairLeavesTheFileAlone() = runTest {
+        store.put("pair-1", "a.txt", sourceState, targetState)
+        val file = File(dir, "nested/sync-state.json")
+        val before = file.readText()
+
+        store.clearForPair("pair-unknown")
+
+        assertEquals(before, file.readText())
+        assertEquals(setOf("a.txt"), store.allForPair("pair-1").keys)
+    }
 }

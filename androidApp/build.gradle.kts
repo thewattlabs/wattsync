@@ -120,10 +120,13 @@ val verifyMegaSdk = tasks.register("verifyMegaSdk") {
         val required = listOf(
             "MegaApiJava.java",
             "MegaError.java",
+            "MegaGlobalListenerInterface.kt",
+            "MegaListenerInterface.kt",
+            "MegaLoggerInterface.kt",
             "MegaNode.java",
             "MegaRequest.java",
-            "MegaTransfer.java",
             "MegaRequestListenerInterface.kt",
+            "MegaTransfer.java",
             "MegaTransferListenerInterface.kt",
         )
         val absent = required.filterNot { File(swig, it).isFile }

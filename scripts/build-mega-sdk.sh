@@ -60,9 +60,15 @@ for source in "${SDK_SRC}"/bindings/java/nz/mega/sdk/*.java; do
     cp -f "${source}" "${JAVA_OUT}/"
 done
 
-# The two listener interfaces the adapter implements are Kotlin instead of SWIG output, so the app
-# module compiles them from the generated directory.
-for interface in MegaRequestListenerInterface MegaTransferListenerInterface; do
+# The listener interfaces are Kotlin in the SDK tree rather than SWIG output, and MegaApiJava's
+# own signatures name six of them, so the app module compiles them from the generated directory.
+for interface in \
+    MegaGlobalListenerInterface \
+    MegaListenerInterface \
+    MegaLoggerInterface \
+    MegaRequestListenerInterface \
+    MegaSyncListenerInterface \
+    MegaTransferListenerInterface; do
     cp -f "${SDK_SRC}/bindings/java/nz/mega/sdk/${interface}.kt" "${JAVA_OUT}/"
 done
 

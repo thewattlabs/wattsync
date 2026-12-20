@@ -12,7 +12,6 @@ import kotlin.time.Clock
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.hash.MessageDigestHasher
-import wattsync.core.log.FileTransferLogStore
 import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
 import wattsync.core.model.EndpointRef
@@ -20,12 +19,10 @@ import wattsync.core.model.PassphraseHandling
 import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
-import wattsync.core.secrets.AndroidKeystoreSecretStore
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
-import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.BackupEngine
 import wattsync.core.sync.PairRunLock
 import wattsync.core.sync.TwoWaySyncEngine
@@ -37,8 +34,11 @@ import wattsync.core.webdav.WebDavBackend
 
 class MissingCredentialException(message: String) : BackendException(message)
 
-class PairRunner(context: Context) : Closeable {
-    private val appContext = context.applicationContext
+class PairRunner(private val services: AppServices) : Closeable {
+
+    constructor(context: Context) : this(AppServices.of(context))
+
+    private val appContext = services.context
     private val client = HttpClient(OkHttp) {
         followRedirects = false
         expectSuccess = false
@@ -48,10 +48,10 @@ class PairRunner(context: Context) : Closeable {
             requestTimeoutMillis = 30 * 60_000
         }
     }
-    private val logStore = FileTransferLogStore(File(appContext.filesDir, "transfer-log.jsonl"))
-    private val stateStore = FileSyncStateStore(File(appContext.filesDir, "sync-state.json"))
+    private val logStore = services.transferLog
+    private val stateStore = services.syncState
     private val runLock = PairRunLock(File(appContext.filesDir, "locks"))
-    private val secretStore = AndroidKeystoreSecretStore(appContext)
+    private val secretStore = services.secrets
     private val vaultCrypto = JniVaultCrypto()
     private val filenCrypto = JniFilenCrypto()
     private val hasher = MessageDigestHasher()

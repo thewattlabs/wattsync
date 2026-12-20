@@ -294,6 +294,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             BackendType.FILEN_IO -> if (password != null) {
                 secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
             }
+            BackendType.MEGA_IO -> if (password != null) {
+                secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
+            }
             BackendType.SFTP -> when (endpoint.authMode) {
                 SftpAuthMode.PASSWORD -> if (password != null) {
                     secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)

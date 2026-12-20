@@ -8,6 +8,7 @@ fun BackendType.label(): String = when (this) {
     BackendType.WEBDAV -> "WebDAV"
     BackendType.FILEN_IO -> "filen.io"
     BackendType.SFTP -> "SFTP"
+    BackendType.MEGA_IO -> "MEGA"
 }
 
 fun defaultEndpoint(type: BackendType) = StoredEndpoint(
@@ -23,7 +24,7 @@ fun defaultEndpoint(type: BackendType) = StoredEndpoint(
 fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {
     BackendType.LOCAL -> false
     BackendType.WEBDAV -> username != null
-    BackendType.FILEN_IO, BackendType.SFTP -> true
+    BackendType.FILEN_IO, BackendType.SFTP, BackendType.MEGA_IO -> true
 }
 
 fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput()
@@ -42,6 +43,11 @@ fun endpointError(endpoint: StoredEndpoint): String? {
         }
         BackendType.FILEN_IO -> if (endpoint.username.isNullOrBlank()) {
             "Enter the filen.io account email."
+        } else {
+            null
+        }
+        BackendType.MEGA_IO -> if (endpoint.username.isNullOrBlank()) {
+            "Enter the MEGA account email."
         } else {
             null
         }
@@ -73,6 +79,11 @@ fun credentialsError(
         BackendType.LOCAL, BackendType.WEBDAV -> null
         BackendType.FILEN_IO -> if (password.isBlank()) {
             "$side filen.io password is required."
+        } else {
+            null
+        }
+        BackendType.MEGA_IO -> if (password.isBlank()) {
+            "$side MEGA password is required."
         } else {
             null
         }

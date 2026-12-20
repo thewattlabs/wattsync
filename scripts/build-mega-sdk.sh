@@ -5,6 +5,13 @@
 #
 # The pinning, the toolchain and the feature switches are all deliberate. See the KDoc on the Gradle
 # task that calls this in androidApp/build.gradle.kts for why.
+#
+# Two switches look wrong for a sync backend and are not: ENABLE_CHAT and USE_LIBUV are what the
+# SDK's own Java facade (MegaApiJava, the class the adapter drives) is written against. Turn them
+# off and the SWIG output no longer declares isChatNotifiable, the httpServer group or the rich
+# preview calls that MegaApiJava references, so the app cannot compile against the SDK at all. The
+# adapter never calls any of them; they are the price of using the supported facade instead of
+# driving the raw SWIG MegaApi and its directors by hand.
 set -euo pipefail
 
 : "${MEGA_WORK_DIR:?MEGA_WORK_DIR must be set}"
@@ -41,6 +48,30 @@ export ANDROID_NDK_HOME="${MEGA_NDK_ROOT}"
 export VCPKG_ROOT
 mkdir -p "${JNI_OUT}" "${JAVA_OUT}"
 
+# The SDK's CMake build stages only the Java it generates, but the class the app drives — MegaApiJava,
+# with its Delegate* listeners — is hand-written in the source tree, together with a few Android and
+# Swing helpers that need platform libraries an app module is not a place to build. Copy the portable
+# sources and skip anything that imports Android, AWT or Swing, so the module never compiles glue it
+# does not use.
+for source in "${SDK_SRC}"/bindings/java/nz/mega/sdk/*.java; do
+    if grep -qE '^import (android|androidx|java\.awt|javax\.swing)\.' "${source}"; then
+        continue
+    fi
+    cp -f "${source}" "${JAVA_OUT}/"
+done
+
+# The listener interfaces are Kotlin in the SDK tree rather than SWIG output, and MegaApiJava's
+# own signatures name six of them, so the app module compiles them from the generated directory.
+for interface in \
+    MegaGlobalListenerInterface \
+    MegaListenerInterface \
+    MegaLoggerInterface \
+    MegaRequestListenerInterface \
+    MegaSyncListenerInterface \
+    MegaTransferListenerInterface; do
+    cp -f "${SDK_SRC}/bindings/java/nz/mega/sdk/${interface}.kt" "${JAVA_OUT}/"
+done
+
 for ABI in ${MEGA_ABIS}; do
     BUILD_DIR="${MEGA_WORK_DIR}/build-${ABI}"
     echo "=== MEGA SDK ${SDK_COMMIT} for ${ABI} ==="
@@ -55,8 +86,8 @@ for ABI in ${MEGA_ABIS}; do
         -DUSE_FREEIMAGE=OFF \
         -DUSE_FFMPEG=OFF \
         -DUSE_PDFIUM=OFF \
-        -DENABLE_CHAT=OFF \
-        -DUSE_LIBUV=OFF
+        -DENABLE_CHAT=ON \
+        -DUSE_LIBUV=ON
     cmake --build "${BUILD_DIR}" -j "${JOBS}"
 
     mkdir -p "${JNI_OUT}/${ABI}"
@@ -67,4 +98,4 @@ done
 
 echo "=== produced ==="
 ls -la "${JNI_OUT}"/*/libmega.so
-echo "java classes: $(find "${JAVA_OUT}" -name '*.java' | wc -l)"
+echo "java classes: $(find "${JAVA_OUT}" -name '*.java' | wc -l), kotlin interfaces: $(find "${JAVA_OUT}" -name '*.kt' | wc -l)"

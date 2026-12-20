@@ -1,6 +1,7 @@
 package wattsync.app
 
 import android.net.Uri
+import java.io.File
 import androidx.documentfile.provider.DocumentFile
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
@@ -9,6 +10,7 @@ import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
+import wattsync.core.mega.MegaBackend
 import wattsync.core.spi.Backend
 import wattsync.core.vault.JniVaultCrypto
 import wattsync.core.vault.VaultBackend
@@ -28,6 +30,7 @@ internal enum class BackendKind {
     WEBDAV,
     FILEN,
     SFTP,
+    MEGA,
 }
 
 internal fun backendKindFor(type: BackendType): BackendKind = when (type) {
@@ -35,6 +38,7 @@ internal fun backendKindFor(type: BackendType): BackendKind = when (type) {
     BackendType.WEBDAV -> BackendKind.WEBDAV
     BackendType.FILEN_IO -> BackendKind.FILEN
     BackendType.SFTP -> BackendKind.SFTP
+    BackendType.MEGA_IO -> BackendKind.MEGA
 }
 
 /**
@@ -157,6 +161,22 @@ class BackendFactory(private val services: AppServices) {
             }
             SftpBackend(config).also { backend -> closeables.add { backend.close() } }
         }
+        BackendKind.MEGA -> {
+            val email = endpoint.username?.takeIf { it.isNotBlank() }
+                ?: throw MissingCredentialException("MEGA email is missing for the $side side")
+            val password = passwordFor(credentials, side)
+                ?: services.secrets.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
+                ?: throw MissingCredentialException(
+                    "MEGA password is missing for the $side side; enter it and save it in Keystore",
+                )
+            val gateway = SwigMegaGateway(
+                cacheDirectory = File(services.context.cacheDir, MEGA_CACHE_DIR),
+                appKey = BuildConfig.MEGA_APP_KEY,
+                email = email,
+                password = password,
+            )
+            MegaBackend(gateway, endpoint.rootPath).also { closeables.add { gateway.close() } }
+        }
     }
 
     private fun passwordFor(credentials: RunCredentials, side: String) =
@@ -171,6 +191,10 @@ class BackendFactory(private val services: AppServices) {
         } else {
             credentials.targetPrivateKeyPassphrase
         }
+
+    private companion object {
+        const val MEGA_CACHE_DIR = "mega-staging"
+    }
 
     private fun twoFactorFor(credentials: RunCredentials, side: String) =
         if (side == PairRunner.SOURCE_SIDE) {

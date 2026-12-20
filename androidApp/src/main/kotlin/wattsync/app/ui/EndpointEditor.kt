@@ -93,6 +93,24 @@ fun EndpointEditor(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            BackendType.MEGA_IO -> {
+                Text(
+                    "MEGA account, through the official MEGA SDK (end-to-end encrypted).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                    label = { Text("MEGA email") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Folder inside the drive (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             BackendType.SFTP -> {
                 OutlinedTextField(
                     value = endpoint.location,
@@ -166,6 +184,7 @@ fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, side: Str
         BackendType.WEBDAV -> if (endpoint.username != null) {
             SecretField(state.password, "$side WebDAV password")
         }
+        BackendType.MEGA_IO -> SecretField(state.password, "$side MEGA password")
         BackendType.FILEN_IO -> {
             SecretField(state.password, "$side filen.io password")
             SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")

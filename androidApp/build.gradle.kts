@@ -23,12 +23,14 @@ val cryptoJniLibs = rootDir.toPath().resolve("crypto-core/jniLibs").toFile()
  *
  * Only the ABIs named here are built — each one costs a full C++ build of the SDK and its static
  * dependencies, so adding an ABI is a decision about CI time, not a list to fill in. `MEGA_NDK_ROOT`
- * overrides the NDK used for this build, and `-PskipMegaSdk=true` opts out explicitly (the app then
- * ships without MEGA at all, which is what a machine without the NDK can do).
+ * overrides the NDK used for this build.
+ *
+ * There is no opt-out. The adapter in `androidApp` is written against the bindings this task
+ * produces, so a build without them does not compile: a flag that produced an uncompilable module
+ * would be a trap rather than an option.
  */
 val megaSdkCommit = "6b382d59be1034037ff7db03b0f3b75633af1c05"
 val megaAbis = listOf("arm64-v8a", "x86_64")
-val skipMegaSdk = providers.gradleProperty("skipMegaSdk").map(String::toBoolean).orElse(false)
 val megaWorkDir = layout.buildDirectory.dir("mega").get().asFile
 val megaNdkRoot: String = providers.environmentVariable("MEGA_NDK_ROOT")
     .orElse(providers.environmentVariable("ANDROID_NDK_ROOT"))
@@ -39,15 +41,14 @@ val vcpkgRoot: String = providers.environmentVariable("VCPKG_ROOT").getOrElse(""
 val buildMegaSdk = tasks.register<Exec>("buildMegaSdk") {
     group = "build"
     description = "Builds the official MEGA C++ SDK for the shipped Android ABIs"
-    onlyIf { !skipMegaSdk.get() }
     inputs.property("megaSdkCommit", megaSdkCommit)
     inputs.property("megaAbis", megaAbis.joinToString(","))
     outputs.dir(megaWorkDir.resolve("jniLibs"))
     outputs.dir(megaWorkDir.resolve("java"))
     doFirst {
         check(megaNdkRoot.isNotBlank()) {
-            "Android NDK not found for the MEGA SDK build. Set MEGA_NDK_ROOT (or ANDROID_NDK_ROOT), " +
-                "or build with -PskipMegaSdk=true for an explicit MEGA-free build."
+            "Android NDK not found for the MEGA SDK build. Set MEGA_NDK_ROOT (or ANDROID_NDK_ROOT); " +
+                "the app cannot be built without the MEGA bindings."
         }
         check(vcpkgRoot.isNotBlank()) {
             "VCPKG_ROOT is not set; the MEGA SDK resolves its dependencies through vcpkg."
@@ -73,6 +74,14 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // MEGA issues an application key per client, and the SDK refuses to authenticate without
+        // one. It is supplied at build time rather than invented here; an empty value builds, and
+        // MEGA logins then fail with MEGA's own error instead of ours.
+        buildConfigField(
+            "String",
+            "MEGA_APP_KEY",
+            "\"${providers.environmentVariable("MEGA_APP_KEY").orElse("").get()}\"",
+        )
     }
 
     compileOptions {
@@ -84,10 +93,17 @@ android {
         checkDependencies = true
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     sourceSets.getByName("main") {
         jniLibs.srcDir(cryptoJniLibs)
         jniLibs.srcDir(megaWorkDir.resolve("jniLibs"))
         java.srcDir(megaWorkDir.resolve("java"))
+        // The listener interfaces the adapter implements are hand-written Kotlin in the SDK tree,
+        // and built-in Kotlin only reads .kt from the kotlin source set, never from java.srcDir.
+        kotlin.directories += megaWorkDir.resolve("java").absolutePath
     }
 }
 
@@ -96,18 +112,25 @@ val verifyMegaSdk = tasks.register("verifyMegaSdk") {
     description = "Checks libmega.so and the SWIG bindings were produced for every shipped ABI"
     dependsOn(buildMegaSdk)
     doLast {
-        if (skipMegaSdk.get()) {
-            logger.warn("skipMegaSdk=true: the APK will not contain libmega.so or the MEGA bindings")
-            return@doLast
-        }
         val missing = megaAbis.filterNot { abi ->
             File(megaWorkDir.resolve("jniLibs"), "$abi/libmega.so").isFile
         }
         check(missing.isEmpty()) { "libmega.so missing for $missing; the APK would ship without MEGA" }
         val swig = File(megaWorkDir.resolve("java"), "nz/mega/sdk")
-        check(swig.isDirectory && swig.listFiles().orEmpty().isNotEmpty()) {
-            "the SWIG bindings are missing from $swig"
-        }
+        val required = listOf(
+            "MegaApiJava.java",
+            "MegaError.java",
+            "MegaGlobalListenerInterface.kt",
+            "MegaListenerInterface.kt",
+            "MegaLoggerInterface.kt",
+            "MegaNode.java",
+            "MegaRequest.java",
+            "MegaRequestListenerInterface.kt",
+            "MegaTransfer.java",
+            "MegaTransferListenerInterface.kt",
+        )
+        val absent = required.filterNot { File(swig, it).isFile }
+        check(absent.isEmpty()) { "the SWIG bindings in $swig are missing $absent" }
     }
 }
 

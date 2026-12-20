@@ -98,7 +98,10 @@ class ProtonSrpJniTest {
         altered[0] = (altered[0].toInt() xor 0x01).toByte()
         assertFalse(ProtonSrpNative.serverProofMatches(expected, altered))
 
-        assertFalse(ProtonSrpNative.serverProofMatches(expected, expected.copyOfRange(0, FIELD_LEN)))
+        assertFalse(
+            ProtonSrpNative.serverProofMatches(expected, expected.copyOfRange(0, FIELD_LEN - 1)),
+            "a proof of another length must not match",
+        )
     }
 
     private companion object {

@@ -3,6 +3,8 @@ package wattsync.core.sync
 import kotlin.time.Clock
 import kotlin.time.Instant
 import wattsync.core.hash.Hasher
+import wattsync.core.log.DebugLog
+import wattsync.core.log.NoOpDebugLog
 import wattsync.core.log.TransferDirection
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.log.TransferLogStore
@@ -32,12 +34,14 @@ class BackupEngine(
     private val hasher: Hasher,
     private val logStore: TransferLogStore,
     private val clock: Clock = Clock.System,
+    private val debugLog: DebugLog = NoOpDebugLog,
 ) {
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): BackupRunSummary {
         require(pair.mode == SyncMode.BACKUP) { "BackupEngine only supports BACKUP mode, got ${pair.mode}" }
 
         val startedAt = clock.now()
         val runId = startedAt.toEpochMilliseconds().toString()
+        debugLog.info(TAG, "backup run $runId started for pair ${pair.id}")
         val previous = logStore.entriesForPair(pair.id)
         val baselineExists = previous.any {
             it.direction == TransferDirection.UPLOAD && it.result == TransferResult.SUCCESS
@@ -54,6 +58,7 @@ class BackupEngine(
             .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
             .associateBy { it.path }
         val sourcePaths = sourceFiles.map { it.path }.toSet()
+        debugLog.debug(TAG, "scanned ${sourceFiles.size} source and ${targetFiles.size} target files")
 
         if (baselineExists && pair.deletionPolicy != DeletionPolicy.KEEP_ON_TARGET) {
             DeletionSafety.requireNonEmptyBackupSource(sourceFiles.size, targetFiles.size, pair.allowMassDeletion)
@@ -76,6 +81,7 @@ class BackupEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                debugLog.warn(TAG, "could not read source file $path", e)
                 log(pair, TransferDirection.UPLOAD, path, 0, null, TransferResult.FAILED, e.describe(), actionStart)
                 summary = summary.copy(failedFiles = summary.failedFiles + 1)
                 continue
@@ -111,6 +117,7 @@ class BackupEngine(
                 throw e
             } catch (e: Exception) {
                 cleanupTemp(target, tempPath)
+                debugLog.warn(TAG, "could not write target file $path", e)
                 log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.FAILED, e.describe(), actionStart)
                 summary = summary.copy(failedFiles = summary.failedFiles + 1)
             }
@@ -221,5 +228,6 @@ class BackupEngine(
 
     companion object {
         const val VERSIONS_DIR = SyncPaths.VERSIONS_DIR
+        private const val TAG = "BackupEngine"
     }
 }

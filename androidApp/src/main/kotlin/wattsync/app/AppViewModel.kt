@@ -1,6 +1,9 @@
 package wattsync.app
 
 import android.app.Application
+import android.content.ClipData
+import android.content.Intent
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
@@ -22,6 +25,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val pairs = mutableStateListOf<StoredPair>()
     val logEntries = mutableStateListOf<TransferLogEntry>()
+    val debugLogEntries = mutableStateListOf<DebugLogEntry>()
+    val debugLogEnabled = mutableStateOf(services.debugLogEnabled)
     val runningPairId = mutableStateOf<String?>(null)
     val lastSummary = mutableStateOf<String?>(null)
     val errorMessage = mutableStateOf<String?>(null)
@@ -30,6 +35,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         pairs.addAll(pairStore.load())
         refreshLog()
+        if (debugLogEnabled.value) refreshDebugLog()
     }
 
     fun addPair(request: AddPairRequest) {
@@ -97,7 +103,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 storeCredentials(pair.id, pair.sourceConfig(), PairRunner.SOURCE_SIDE, credentials, true, saveCredentials)
                 storeCredentials(pair.id, pair.targetConfig(), PairRunner.TARGET_SIDE, credentials, false, saveCredentials)
-                lastSummary.value = PairRunner(context).use { it.run(pair, credentials) }
+                lastSummary.value = PairRunner(services, services.debugLog())
+                    .use { it.run(pair, credentials) }
             } catch (e: RunAlreadyInProgressException) {
                 warningMessage.value = "This pair is already running (scheduled run in progress)."
             } catch (e: Exception) {
@@ -119,7 +126,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSummary.value = null
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                PairRunner(services).use { it.clearHistory(pair.id) }
+                PairRunner(services, services.debugLog()).use { it.clearHistory(pair.id) }
                 lastSummary.value =
                     "Cleared the sync history of \"${pair.name}\"; the next run is a full sync."
             } catch (e: RunAlreadyInProgressException) {
@@ -130,6 +137,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 refreshLog()
             }
+        }
+    }
+
+    fun setDebugLogEnabled(enabled: Boolean) {
+        services.debugLogEnabled = enabled
+        debugLogEnabled.value = enabled
+        refreshDebugLog()
+    }
+
+    fun refreshDebugLog(minLevel: DebugLevel = DebugLevel.DEBUG) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val entries = services.debugLog()
+                    .entries(minLevel, limit = 500)
+                    .sortedByDescending { it.timestamp }
+                debugLogEntries.clear()
+                debugLogEntries.addAll(entries)
+            } catch (e: Exception) {
+                errorMessage.value = "Could not read the debug log: ${e.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    fun clearDebugLog() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                services.debugLog().clear()
+                refreshDebugLog()
+            } catch (e: Exception) {
+                errorMessage.value = "Could not clear the debug log: ${e.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    fun exportDebugLog(): Intent? {
+        val file = services.debugLogFile
+        if (!file.exists()) return null
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "wattsync debug log")
+            clipData = ClipData.newRawUri(file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 

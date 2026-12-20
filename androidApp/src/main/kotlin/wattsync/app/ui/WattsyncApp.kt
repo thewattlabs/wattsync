@@ -23,6 +23,7 @@ import wattsync.app.AppViewModel
 enum class AppScreen(val label: String, val glyph: String) {
     PAIRS("Pairs", "⇄"),
     LOG("Log", "≡"),
+    DEBUG("Debug", "⋯"),
 }
 
 @Composable
@@ -55,6 +56,7 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
             when (screen) {
                 AppScreen.PAIRS -> PairsScreen(appViewModel, Modifier.weight(1f))
                 AppScreen.LOG -> LogScreen(appViewModel, Modifier.weight(1f))
+                AppScreen.DEBUG -> DebugScreen(appViewModel, Modifier.weight(1f))
             }
         }
     }

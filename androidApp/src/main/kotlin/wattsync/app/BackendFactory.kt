@@ -162,25 +162,24 @@ class BackendFactory(private val services: AppServices) {
             SftpBackend(config).also { backend -> closeables.add { backend.close() } }
         }
         BackendKind.MEGA -> {
-            if (BuildConfig.MEGA_APP_KEY.isBlank()) {
-                throw MissingCredentialException(
-                    "This build has no MEGA application key (MEGA_APP_KEY), so MEGA cannot authenticate. " +
-                        "Rebuild with the key MEGA issues for this client.",
-                )
-            }
             val email = endpoint.username?.takeIf { it.isNotBlank() }
                 ?: throw MissingCredentialException("MEGA email is missing for the $side side")
+            val sessionKey = credentialSecretKey(pair.id, side, CredentialKind.SESSION)
+            val session = services.secrets.get(sessionKey)
             val password = passwordFor(credentials, side)
                 ?: services.secrets.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
-                ?: throw MissingCredentialException(
+            if (session == null && password == null) {
+                throw MissingCredentialException(
                     "MEGA password is missing for the $side side; enter it and save it in Keystore",
                 )
+            }
             val gateway = SwigMegaGateway(
                 cacheDirectory = File(services.context.cacheDir, MEGA_CACHE_DIR),
-                appKey = BuildConfig.MEGA_APP_KEY,
                 email = email,
                 password = password,
+                session = session,
                 pin = twoFactorFor(credentials, side),
+                onSession = { key -> services.secrets.put(sessionKey, key) },
             )
             MegaBackend(gateway, endpoint.rootPath).also { closeables.add { gateway.close() } }
         }

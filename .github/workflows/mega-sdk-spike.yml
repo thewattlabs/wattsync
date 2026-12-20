@@ -12,8 +12,11 @@ permissions:
 jobs:
   build-libmega:
     name: Build libmega.so for one Android ABI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      MEGA_SDK_COMMIT: 6b382d59be1034037ff7db03b0f3b75633af1c05
+      NDK_VERSION: r27b
     steps:
       - uses: actions/checkout@v5
 
@@ -22,38 +25,41 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Android SDK and NDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
-        with:
-          packages: "platform-tools ndk;28.2.13676358"
-          log-accepted-android-sdk-licenses: false
-
-      - name: Set Android NDK path
-        run: |
-          echo "NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
-          test -f "$ANDROID_HOME/ndk/28.2.13676358/ndk-build"
-
-      - name: Install the SDK's build tools
+      - name: Install the toolchain MEGA's own docker image pins
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            swig autoconf autoconf-archive automake libtool nasm pkg-config wget unzip zip
+            autoconf autoconf-archive automake build-essential cmake curl git \
+            libtool-bin nasm pkg-config python3 swig unzip wget zip
+
+      - name: Use the distribution cmake, not the hosted toolcache one
+        run: |
+          set -euo pipefail
+          echo "PATH=/usr/bin:$PATH" >> "$GITHUB_ENV"
+          cmake --version | head -1
+          test "$(cmake --version | head -1 | sed 's/.* //')" \< "4.0" || {
+            echo "cmake 4.x is what broke the earlier attempt"; exit 1; }
+
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        run: |
+          set -euo pipefail
+          wget -q "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+          unzip -q "android-ndk-${NDK_VERSION}-linux.zip"
+          rm "android-ndk-${NDK_VERSION}-linux.zip"
+          echo "NDK_ROOT=$PWD/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
+          test -f "$PWD/android-ndk-${NDK_VERSION}/ndk-build"
 
       - name: Clone the pinned SDK and vcpkg
         run: |
           set -euo pipefail
-          git clone --filter=blob:none https://github.com/meganz/sdk.git mega-sdk
-          git -C mega-sdk checkout 6b382d59be1034037ff7db03b0f3b75633af1c05
-          # Full history: the SDK's vcpkg.json pins a baseline commit, and `git show <sha>:versions/baseline.json`
-          # needs that commit to exist locally.
+          git clone https://github.com/meganz/sdk.git mega-sdk
+          git -C mega-sdk checkout "$MEGA_SDK_COMMIT"
           git clone https://github.com/microsoft/vcpkg.git vcpkg
           ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
 
       - name: Build libmega.so (arm64-v8a)
         working-directory: mega-sdk/examples/android/ExampleApp/app/src/main/jni
         env:
-          NDK_ROOT: ${{ env.NDK_ROOT }}
-          ANDROID_NDK_HOME: ${{ env.NDK_ROOT }}
           VCPKG_ROOT: ${{ github.workspace }}/vcpkg
           BUILD_ARCHS: arm64-v8a
           LOG_FILE: /dev/stdout
@@ -63,8 +69,6 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          echo "--- libmega.so candidates ---"
-          find . -name "libmega.so" -o -name "*.jar" | head -20
           find . -name "libmega.so" -exec ls -la {} \;
-          echo "--- generated java bindings ---"
-          find . -path "*nz*" -name "*.java" | head -10
+          find . -name "*.jar" -exec ls -la {} \;
+          find . -path "*nz/mega*" -name "*.java" | head -5

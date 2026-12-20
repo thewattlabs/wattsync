@@ -47,31 +47,29 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.webdav.WebDavBackend",
-            measuredBy = "wattsync.core.webdav.WebDavBackendTest",
-            measurement = BackendMeasurement.CONTRACT_TESTS,
-            reason = "a conformance subclass needs the mock DAV server and a denied-listing case; " +
-                "tracked as the follow-up to this registry",
+            measuredBy = "wattsync.core.webdav.WebDavBackendConformanceTest",
+            measurement = BackendMeasurement.CONFORMANCE,
         ),
         BackendCoverage(
             backend = "wattsync.core.sftp.SftpBackend",
             measuredBy = "wattsync.core.sftp.SftpBackendTest",
             measurement = BackendMeasurement.CONTRACT_TESTS,
             reason = "a conformance subclass needs the in-process sshd fixture and a denied-listing case; " +
-                "tracked as the follow-up to this registry",
+                "tracked in #64",
         ),
         BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",
             measuredBy = "wattsync.core.filen.FilenBackendTest",
             measurement = BackendMeasurement.CONTRACT_TESTS,
             reason = "a conformance subclass needs the mock filen server and the native crypto library; " +
-                "tracked as the follow-up to this registry",
+                "tracked in #64",
         ),
         BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",
             measuredBy = "wattsync.core.vault.VaultBackendTest",
             measurement = BackendMeasurement.CONTRACT_TESTS,
             reason = "a conformance subclass needs a created vault and the native crypto library; " +
-                "tracked as the follow-up to this registry",
+                "tracked in #64",
         ),
         BackendCoverage(
             backend = "wattsync.core.local.SafLocalBackend",

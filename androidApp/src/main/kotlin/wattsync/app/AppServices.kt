@@ -7,6 +7,7 @@ import wattsync.core.log.FileDebugLog
 import wattsync.core.log.FileTransferLogStore
 import wattsync.core.log.NoOpDebugLog
 import wattsync.core.secrets.AndroidKeystoreSecretStore
+import wattsync.core.state.FileBackendPresetStore
 import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.PairRunLock
 
@@ -23,6 +24,7 @@ class AppServices private constructor(val context: Context) {
     val pairs = PairStore(context)
     val transferLog = FileTransferLogStore(File(context.filesDir, TRANSFER_LOG_FILE))
     val syncState = FileSyncStateStore(File(context.filesDir, SYNC_STATE_FILE))
+    val presets = FileBackendPresetStore(File(context.filesDir, PRESETS_FILE))
     val secrets = AndroidKeystoreSecretStore(context)
     val runLock = PairRunLock(File(context.filesDir, LOCKS_DIR))
 
@@ -50,6 +52,7 @@ class AppServices private constructor(val context: Context) {
         const val DEBUG_LOG_FILE = "debug-log.jsonl"
         const val PREFS_NAME = "wattsync"
         const val KEY_DEBUG_LOG_ENABLED = "debug-log-enabled"
+        const val PRESETS_FILE = "backend-presets.json"
 
         @Volatile
         private var instance: AppServices? = null

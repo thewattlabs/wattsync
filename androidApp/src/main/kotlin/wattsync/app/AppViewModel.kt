@@ -9,13 +9,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
+import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import wattsync.core.log.DebugLevel
 import wattsync.core.log.DebugLogEntry
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.sync.RunAlreadyInProgressException
+import wattsync.core.model.BackendPreset
 import wattsync.core.model.BackendType
+import wattsync.core.model.SftpAuthMode
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -29,6 +32,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val logEntries = mutableStateListOf<TransferLogEntry>()
     val debugLogEntries = mutableStateListOf<DebugLogEntry>()
     val debugLogEnabled = mutableStateOf(services.debugLogEnabled)
+    val presets = mutableStateListOf<BackendPreset>()
     val runningPairId = mutableStateOf<String?>(null)
     val lastSummary = mutableStateOf<String?>(null)
     val errorMessage = mutableStateOf<String?>(null)
@@ -38,6 +42,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pairs.addAll(pairStore.load())
         refreshLog()
         if (debugLogEnabled.value) refreshDebugLog()
+        refreshPresets()
+    }
+
+    fun savePreset(endpoint: StoredEndpoint, name: String) {
+        val preset = endpoint.toPreset(
+            id = UUID.randomUUID().toString(),
+            name = name.trim(),
+            createdAtEpochMillis = Clock.System.now().toEpochMilliseconds(),
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                services.presets.put(preset)
+                refreshPresets()
+            } catch (e: Exception) {
+                errorMessage.value = "Could not save the preset: ${e.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    fun removePreset(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                services.presets.remove(id)
+                refreshPresets()
+            } catch (e: Exception) {
+                errorMessage.value = "Could not delete the preset: ${e.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    fun refreshPresets() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val stored = services.presets.all()
+                presets.clear()
+                presets.addAll(stored)
+            } catch (e: Exception) {
+                errorMessage.value = "Could not read the presets: ${e.message ?: "unknown error"}"
+            }
+        }
     }
 
     fun addPair(request: AddPairRequest) {

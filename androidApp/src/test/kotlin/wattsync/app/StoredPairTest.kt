@@ -2,6 +2,7 @@ package wattsync.app
 
 import kotlinx.serialization.json.Json
 import wattsync.core.model.BackendType
+import wattsync.core.model.SftpAuthMode
 import wattsync.core.model.DeletionPolicy
 import kotlin.test.Test
 import kotlin.test.assertEquals

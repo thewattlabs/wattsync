@@ -14,10 +14,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import wattsync.app.SftpAuthMode
+import wattsync.core.model.SftpAuthMode
 import wattsync.app.StoredEndpoint
 import wattsync.app.defaultEndpoint
+import wattsync.app.toEndpoint
 import wattsync.app.label
+import wattsync.core.model.BackendPreset
 import wattsync.core.model.BackendType
 
 @Composable
@@ -26,9 +28,24 @@ fun EndpointEditor(
     endpoint: StoredEndpoint,
     onChange: (StoredEndpoint) -> Unit,
     onPickLocal: () -> Unit,
+    presets: List<BackendPreset> = emptyList(),
 ) {
     Column {
         Text(label, style = MaterialTheme.typography.titleMedium)
+        if (presets.isNotEmpty()) {
+            Text("Use a saved preset:", style = MaterialTheme.typography.bodySmall)
+            presets.chunked(2).forEach { row ->
+                Row {
+                    row.forEach { preset ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onChange(preset.toEndpoint()) },
+                            label = { Text(preset.name) },
+                        )
+                    }
+                }
+            }
+        }
         BackendType.entries.chunked(2).forEach { types ->
             Row {
                 types.forEach { type ->

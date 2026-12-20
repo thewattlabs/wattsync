@@ -62,7 +62,7 @@ class PairRunner(
      * history deserves to know a run is using it, not to have the app block for ten minutes.
      */
     suspend fun clearHistory(pairId: String) =
-        PairHistory.clear(pairId, runLock, stateStore, logStore)
+        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore)
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val startedAt = Clock.System.now()

@@ -7,8 +7,7 @@ Instructions for coding agents working in this repository. Read this before chan
 
 wattsync is a Kotlin Multiplatform + Rust app for two-way sync and one-way backup between local storage, WebDAV,
 SFTP and filen.io, with optional Cryptomator vault encryption. Android is the only shipping target; desktop and web
-are planned. Licensed AGPL-3.0. Design and phases live in `docs/plan.md`, licensing decisions and
-the clean-room rules for third-party reference material in `docs/licensing.md`.
+are planned. Licensed AGPL-3.0. Design and phases live in `docs/plan.md`.
 
 | Path | Contents |
 | --- | --- |

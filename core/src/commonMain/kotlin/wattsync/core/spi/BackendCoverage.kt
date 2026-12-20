@@ -66,6 +66,11 @@ object BackendCoverageRegistry {
             measurement = BackendMeasurement.CONFORMANCE,
         ),
         BackendCoverage(
+            backend = "wattsync.core.mega.MegaBackend",
+            measuredBy = "wattsync.core.mega.MegaBackendConformanceTest",
+            measurement = BackendMeasurement.CONFORMANCE,
+        ),
+        BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",
             measuredBy = "wattsync.core.vault.VaultBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,

@@ -6,9 +6,6 @@ Third-party material keeps its own licence, listed below. This file exists to sa
 notice-retention conditions of the permissive licences (BSD-2-Clause, BSD-style, MIT, Apache-2.0)
 of the components that are distributed with, or distributed inside, the app.
 
-The decisions behind this file and the provenance audit behind it are recorded in
-docs/licensing.md.
-
 ================================================================================
 MEGA C++ SDK (meganz/sdk, pinned commit 6b382d5) — BSD-2-Clause
 ================================================================================
@@ -93,14 +90,14 @@ Kotlin stdlib/coroutines/serialization, Ktor (client-core/cio/okhttp), Compose M
 androidx documentfile/activity/lifecycle/work — each Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). Apache-2.0 notice retention is satisfied by this
 file together with each artifact's own distributed notices; an in-app open-source credits
-screen should reproduce them before the first release (tracked in docs/licensing.md).
+screen should reproduce them before the first release.
 
 ================================================================================
 Test-scope only — NOT distributed in the app
 ================================================================================
 
 - org.cryptomator:cryptofs (jvmTest only) — AGPL-3.0. Used solely to prove vault interop in
-  JVM tests; never packaged. Must stay test-scope (see docs/licensing.md).
+  JVM tests; never packaged. Must stay test-scope.
 - org.apache.sshd:sshd-sftp (jvmTest only) — Apache-2.0. Loopback SFTP test server.
 - ProtonDriveApps/sdk — MIT (c) 2025-2026 Proton AG. NOT used; the Proton backend on the
   experimental branch is an independent implementation. Listed for the record.

@@ -64,9 +64,8 @@ already known.
 
 wattsync is released under the [GNU Affero General Public License v3.0](LICENSE),
 Copyright (C) 2026 thewattlabs. Third-party material keeps its own licence; all notices are
-collected in [NOTICE](NOTICE), and the reasoning, the clean-room rules for contributors and the
-provenance audit behind the switch are recorded in [docs/licensing.md](docs/licensing.md).
-Runtime dependencies are permissively licensed, which `cargo deny` enforces on every build.
+collected in [NOTICE](NOTICE). Runtime dependencies are permissively licensed, which `cargo deny`
+enforces on every build.
 
 wattsync is an independent project. Cryptomator, filen and other names are trademarks of their respective owners;
 this project is not affiliated with, sponsored by or endorsed by them. Compatibility with the Cryptomator vault

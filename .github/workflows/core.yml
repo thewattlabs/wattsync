@@ -130,6 +130,10 @@ jobs:
             grep -qx "lib/$abi/libmega.so" <<< "$contents" \
               || { echo "libmega.so missing for $abi"; exit 1; }
           done
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            grep -qx "lib/$abi/libproton_drive_sdk.so" <<< "$contents" \
+              || { echo "the Proton Drive SDK is missing for $abi"; exit 1; }
+          done
           dexes=$(grep -E '^classes[0-9]*\.dex$' <<< "$contents")
           for marker in com/jcraft/jsch/JSch wattsync/core/local/SafLocalBackend; do
             found=0

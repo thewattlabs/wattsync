@@ -38,6 +38,7 @@ Requirements:
   APK without `libwattsync_crypto.so` would crash as soon as a vault or filen account is used.
   Pass `-PskipNativeCrypto=true` only when you deliberately want a crypto-less build.
 - Android SDK with `platforms;android-37.1`
+- The app requires **Android 9 (API 29) or newer**, because the Proton Drive SDK declares that floor.
 - The [MEGA SDK](https://github.com/meganz/sdk) toolchain for the MEGA backend: NDK r27b in `MEGA_NDK_ROOT`, a
   bootstrapped [vcpkg](https://github.com/microsoft/vcpkg) in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's
   build). `scripts/build-mega-sdk.sh` builds the pinned SDK for `arm64-v8a` and `x86_64` into `androidApp/build/mega`,

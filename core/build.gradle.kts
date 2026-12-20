@@ -8,7 +8,7 @@ kotlin {
     android {
         namespace = "wattsync.core"
         compileSdk { version = release(37) { minorApiLevel = 1 } }
-        minSdk = 26
+        minSdk = 29
         withHostTest {}
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)

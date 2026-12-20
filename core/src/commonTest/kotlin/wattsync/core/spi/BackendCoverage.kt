@@ -52,10 +52,8 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.sftp.SftpBackend",
-            measuredBy = "wattsync.core.sftp.SftpBackendTest",
-            measurement = BackendMeasurement.CONTRACT_TESTS,
-            reason = "a conformance subclass needs the in-process sshd fixture and a denied-listing case; " +
-                "tracked in #64",
+            measuredBy = "wattsync.core.sftp.SftpBackendConformanceTest",
+            measurement = BackendMeasurement.CONFORMANCE,
         ),
         BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",

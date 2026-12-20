@@ -107,9 +107,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-            }
-        }
-    }
 
     fun addPair(request: AddPairRequest) {
         val pair = StoredPair(

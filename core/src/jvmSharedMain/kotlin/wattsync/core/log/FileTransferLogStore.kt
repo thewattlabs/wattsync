@@ -2,8 +2,7 @@ package wattsync.core.log
 
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import wattsync.core.persist.writeAtomically
 
 class FileTransferLogStore(
     private val file: File,
@@ -61,18 +60,7 @@ class FileTransferLogStore(
             }
         }
         val rewritten = survivors.joinToString("") { "$it\n" }
-        val temp = File(file.parentFile, "${file.name}.tmp")
-        temp.writeText(rewritten)
-        try {
-            Files.move(
-                temp.toPath(),
-                file.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (e: Exception) {
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        writeAtomically(file, rewritten)
     }
 
     companion object {

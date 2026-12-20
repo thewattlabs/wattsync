@@ -44,7 +44,9 @@ jobs:
           set -euo pipefail
           git clone --filter=blob:none https://github.com/meganz/sdk.git mega-sdk
           git -C mega-sdk checkout 6b382d59be1034037ff7db03b0f3b75633af1c05
-          git clone --depth 1 https://github.com/microsoft/vcpkg.git vcpkg
+          # Full history: the SDK's vcpkg.json pins a baseline commit, and `git show <sha>:versions/baseline.json`
+          # needs that commit to exist locally.
+          git clone https://github.com/microsoft/vcpkg.git vcpkg
           ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
 
       - name: Build libmega.so (arm64-v8a)

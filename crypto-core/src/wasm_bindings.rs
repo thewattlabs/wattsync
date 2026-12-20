@@ -2,6 +2,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::error::CryptoError;
 use crate::filen;
+use crate::srp;
 use crate::vault;
 use crate::vault::names;
 use crate::vault::RAW_KEY_LEN;
@@ -210,4 +211,27 @@ pub fn filen_random_hex(length: usize) -> Vec<u8> {
 #[wasm_bindgen]
 pub fn filen_new_uuid() -> Vec<u8> {
     vault::new_uuid().into_bytes()
+}
+
+#[wasm_bindgen]
+pub fn proton_srp_login(
+    password: &[u8],
+    salt: &[u8],
+    modulus: &[u8],
+    server_ephemeral: &[u8],
+    client_secret: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let proofs = if client_secret.is_empty() {
+        srp::login(password, salt, modulus, server_ephemeral)
+    } else {
+        srp::login_with_secret(password, salt, modulus, server_ephemeral, client_secret)
+    };
+    proofs
+        .map(|proofs| srp::concat_proofs(&proofs))
+        .map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_srp_server_proof_matches(expected: &[u8], received: &[u8]) -> bool {
+    srp::server_proof_matches(expected, received)
 }

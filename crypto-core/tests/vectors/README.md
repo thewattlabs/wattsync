@@ -17,3 +17,20 @@ exercised by `crypto-core/src/filen.rs`: the auth v2/v3 derived password and
 encryption key, the name HMAC and the blake3 hash. They are public algorithm
 outputs computed from dummy salts and passphrases; no account credentials,
 keys or personal data are involved.
+
+# Proton SRP-6a vector
+
+`proton-srp.json` holds one complete client side of Proton's SRP-6a login as `ProtonMail/go-srp`
+(MIT License, Copyright (c) 2019 Proton Technologies AG) computed it with a pinned random stream:
+the published modulus, a salt, the server ephemeral, the client secret that stream produced, and the
+three values the client ends up with (`clientEphemeral`, `clientProof`, `expectedServerProof`) plus
+the bcrypt `hashedPasswordHex` that feeds them.
+
+`clientSecretHex` is `01..ff00` rather than a uniform value, so the little-endian handling of every
+field is exercised instead of hidden by a palindromic byte pattern. No account credentials are
+involved: the password is a throwaway, and the modulus and the server ephemeral are public values
+from the reference exchange.
+
+`crypto-core/src/srp.rs` reads this file through `include_str!` and the Kotlin `ProtonSrpJniTest`
+reads it through `wattsync.projectRoot`, so the Rust port and the native boundary are measured
+against the same oracle.

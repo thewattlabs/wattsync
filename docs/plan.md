@@ -157,4 +157,24 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
   - **`compileSdk` aligned**: `core` and `androidApp` both build against API 37.1, matching `platforms;android-37.1`.
   - **Edge-to-edge**: `MainActivity` calls `enableEdgeToEdge()` and pads by `WindowInsets.safeDrawing`, so content is
     no longer drawn under the system bars with `targetSdk` 37.
-- **Next**: phase 6 (desktop shell) and phase 7 (web/Wasm shell)
+- **Phase 5.5 — audit follow-up of the open feature work (in progress)**: an audit of the eight open pull requests for #28–#35 found that the three new backends could not work against real accounts and that one of them could corrupt data, so the work is split into reviewable slices that land in this order. The first three are in review; nothing below is on `main` yet.
+  1. **One crash-safe replace**: a single `writeAtomically` behind the sync-state and transfer-log stores instead of a copy per store (#50, in review).
+  2. **A written SPI contract**: `Backend` states that `list` is recursive, that an absent path is `NotFoundException` and never an empty listing, that a failed listing throws, and that deleting an absent path is a no-op; `BackendConformance` asserts all of it and runs against every backend (#51, in review).
+  3. **One provider for the durable stores**: `AppServices`, so the ViewModel, the runner and the worker stop holding separate caches of the same state, log and Keystore (#52, in review).
+  4. **A navigation scaffold** replacing the per-feature toggle buttons (in progress).
+  5. **This documentation baseline.**
+- **Backend status**: see [Backend status](#backend-status) below. Proton Drive, Mega.io and BitLocker are **not selectable**; the code for the first two lives on open branches, is exercised there by its mock-server tests, and none of it is on `main`.
+
+- **Next**: finish the audit follow-up slices above (navigation scaffold, then the feature work of #28–#35 on top of them), then phase 6 (desktop shell) and phase 7 (web/Wasm shell)
+
+## Backend status
+
+| Side | Status |
+| --- | --- |
+| Local (SAF, `java.nio.file`), WebDAV, filen.io, SFTP | shipped |
+| Cryptomator vault, `SIV_GCM` (either side) | shipped |
+| Proton Drive | experimental, not selectable: the key hierarchy, name encryption/hash and Proton's SRP variant are not implemented, and the primitives have no vectors yet (#28, #44, #45) |
+| Mega.io | experimental, not selectable: the v3 derivations have no vectors, shared nodes need RSA key exchange, and `list` still returns one level instead of the tree the engines expect (#29, #46, #47) |
+| BitLocker-protected volumes | not supported: the MS-FVE metadata chain and the Elephant diffuser were never implemented against a real volume, so no pair can select one (#30, #48, #49) |
+
+A backend moves out of "experimental" when it passes `BackendConformance`, has vectors for every format it reinterprets, and has been run against a real account (or, for BitLocker, a real encrypted image).

@@ -57,10 +57,8 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",
-            measuredBy = "wattsync.core.filen.FilenBackendTest",
-            measurement = BackendMeasurement.CONTRACT_TESTS,
-            reason = "a conformance subclass needs the mock filen server and the native crypto library; " +
-                "tracked in #64",
+            measuredBy = "wattsync.core.filen.FilenBackendConformanceTest",
+            measurement = BackendMeasurement.CONFORMANCE,
         ),
         BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",

@@ -27,6 +27,14 @@ class MockFilenServer(
     val crypto = JniFilenCrypto()
     var lastAuthorization: String? = null
         private set
+
+    /**
+     * Answers 403 to every folder listing below the root.
+     *
+     * This is how the conformance suite produces a path that exists but cannot be read: the root
+     * listing keeps working, so the rest of the contract can still be asserted around it.
+     */
+    var denyNonRootFolderListing: Boolean = false
     val requestLog = mutableListOf<String>()
 
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -176,6 +184,10 @@ class MockFilenServer(
 
     private fun directoryContent(body: ByteArray, exchange: HttpExchange) {
         val uuid = parse(body).string("uuid")
+        if (denyNonRootFolderListing && uuid != ROOT_UUID) {
+            respond(emptyMap(), exchange, httpStatus = 403)
+            return
+        }
         val children = items.values.filter { it.parent == uuid }
         val uploads = children.filter { !it.directory }.map { fileJson(it) }
         val folders = children.filter { it.directory }.map { folderJson(it) }

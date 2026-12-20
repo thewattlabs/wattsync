@@ -36,6 +36,11 @@ import wattsync.core.spi.NotFoundException
  * - **Every request answers on a listener thread**, so each call is bridged to a suspending
  *   `CompletableDeferred`-style await, and the whole adapter runs on [Dispatchers.IO].
  *
+ * The second factor is a parameter rather than a prompt: an account with 2FA cannot be logged into
+ * without a code, and this class runs inside scheduled work as often as in front of a person. With
+ * no code it says so through [MissingCredentialException], which the runner treats as permanent, so
+ * a 2FA account reports the missing code once instead of retrying forever.
+ *
  * The one SDK shape chosen deliberately: uploads use the name-based `startUpload` overload that the
  * SDK marks deprecated, because the replacement takes a `MegaUploadOptions` whose Java surface this
  * project has never compiled against. Both reach the same transfer, and the deprecated one is the
@@ -46,7 +51,10 @@ class SwigMegaGateway(
     private val appKey: String,
     private val email: String,
     private val password: String,
+    pin: String? = null,
 ) : MegaGateway {
+
+    private val pin: String? = pin?.takeIf { it.isNotBlank() }
 
     private val api by lazy { MegaApiJava(appKey, USER_AGENT, cacheDirectory.absolutePath, null) }
 
@@ -62,9 +70,24 @@ class SwigMegaGateway(
     override suspend fun connect() {
         connectMutex.withLock {
             if (connected) return
-            withContext(Dispatchers.IO) {
-                awaitRequest { listener -> api.login(email, password, listener) }
-                awaitRequest { listener -> api.fetchNodes(listener) }
+            val code = pin
+            try {
+                withContext(Dispatchers.IO) {
+                    if (code == null) {
+                        awaitRequest { listener -> api.login(email, password, listener) }
+                    } else {
+                        awaitRequest { listener -> api.multiFactorAuthLogin(email, password, code, listener) }
+                    }
+                    awaitRequest { listener -> api.fetchNodes(listener) }
+                }
+            } catch (failure: MegaRequestFailure) {
+                if (failure.errorCode == MegaError.API_EMFAREQUIRED) {
+                    throw MissingCredentialException(
+                        "This MEGA account uses two-factor authentication. Enter a 2FA code for this run: " +
+                            "a scheduled run cannot provide one.",
+                    )
+                }
+                throw failure
             }
             connected = true
         }
@@ -191,6 +214,11 @@ class SwigMegaGateway(
         modifiedAtEpochMillis = modificationTime,
     )
 
+    private class MegaRequestFailure(
+        val errorCode: Int,
+        message: String,
+    ) : BackendException(message)
+
     private suspend fun awaitRequest(start: (MegaRequestListenerInterface) -> Unit): MegaRequest =
         suspendCancellableCoroutine { continuation ->
             start(object : MegaRequestListenerInterface {
@@ -210,7 +238,7 @@ class SwigMegaGateway(
                         continuation.resume(request)
                     } else {
                         continuation.resumeWithException(
-                            BackendException("MEGA request failed: ${e.errorString ?: e.errorCode}"),
+                            MegaRequestFailure(e.errorCode, "MEGA request failed: ${e.errorString ?: e.errorCode}"),
                         )
                     }
                 }

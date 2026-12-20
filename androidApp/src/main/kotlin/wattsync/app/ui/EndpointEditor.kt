@@ -184,7 +184,10 @@ fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, side: Str
         BackendType.WEBDAV -> if (endpoint.username != null) {
             SecretField(state.password, "$side WebDAV password")
         }
-        BackendType.MEGA_IO -> SecretField(state.password, "$side MEGA password")
+        BackendType.MEGA_IO -> {
+            SecretField(state.password, "$side MEGA password")
+            SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
+        }
         BackendType.FILEN_IO -> {
             SecretField(state.password, "$side filen.io password")
             SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")

@@ -1,0 +1,62 @@
+name: mega-sdk-spike
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/mega-sdk-spike.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-libmega:
+    name: Build libmega.so for one Android ABI
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK and NDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools ndk;28.2.13676358"
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install the SDK's build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            swig autoconf autoconf-archive automake libtool nasm pkg-config wget unzip zip
+
+      - name: Clone the pinned SDK and vcpkg
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/meganz/sdk.git mega-sdk
+          git -C mega-sdk checkout 6b382d59be1034037ff7db03b0f3b75633af1c05
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git vcpkg
+          ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+
+      - name: Build libmega.so (arm64-v8a)
+        working-directory: mega-sdk/examples/android/ExampleApp/app/src/main/jni
+        env:
+          NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
+          VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+          BUILD_ARCHS: arm64-v8a
+          LOG_FILE: /dev/stdout
+        run: bash cmake.sh
+
+      - name: Report what was produced
+        if: always()
+        run: |
+          set -uo pipefail
+          echo "--- libmega.so candidates ---"
+          find . -name "libmega.so" -o -name "*.jar" | head -20
+          find . -name "libmega.so" -exec ls -la {} \;
+          echo "--- generated java bindings ---"
+          find . -path "*nz*" -name "*.java" | head -10

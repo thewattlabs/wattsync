@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import wattsync.core.log.DebugLevel
 import wattsync.core.log.DebugLogEntry
+import wattsync.core.log.RunRecord
+import wattsync.core.log.RunStatus
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.sync.RunAlreadyInProgressException
 import wattsync.core.model.BackendPreset
@@ -33,6 +35,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val debugLogEntries = mutableStateListOf<DebugLogEntry>()
     val debugLogEnabled = mutableStateOf(services.debugLogEnabled)
     val presets = mutableStateListOf<BackendPreset>()
+    val runRecords = mutableStateListOf<RunRecord>()
+    val totalRuns = mutableStateOf(0)
+    val successfulRuns = mutableStateOf(0)
+    val failedRuns = mutableStateOf(0)
+    val totalBytesTransferred = mutableStateOf(0L)
     val runningPairId = mutableStateOf<String?>(null)
     val lastSummary = mutableStateOf<String?>(null)
     val errorMessage = mutableStateOf<String?>(null)
@@ -43,6 +50,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshLog()
         if (debugLogEnabled.value) refreshDebugLog()
         refreshPresets()
+        refreshDashboard()
+    }
+
+    fun refreshDashboard() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val records = services.runRecords.recentRuns(limit = DASHBOARD_RUN_LIMIT)
+                runRecords.clear()
+                runRecords.addAll(records)
+                totalRuns.value = records.size
+                successfulRuns.value = records.count { it.status == RunStatus.SUCCESS }
+                failedRuns.value = records.count { it.status == RunStatus.FAILED }
+                totalBytesTransferred.value = records.sumOf { it.uploadedBytes + it.downloadedBytes }
+            } catch (e: Exception) {
+                errorMessage.value = "Could not read the run history: ${e.message ?: "unknown error"}"
+            }
+        }
     }
 
     fun savePreset(endpoint: StoredEndpoint, name: String) {
@@ -158,6 +182,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 runningPairId.value = null
                 refreshLog()
+                refreshDashboard()
             }
         }
     }
@@ -240,6 +265,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage.value = "Could not read the transfer log: ${e.message ?: "unknown error"}"
             }
         }
+    }
+
+    companion object {
+        const val DASHBOARD_RUN_LIMIT = 100
     }
 
     private suspend fun storeCredentials(

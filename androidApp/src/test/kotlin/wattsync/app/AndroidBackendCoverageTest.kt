@@ -2,6 +2,7 @@ package wattsync.app
 
 import java.io.File
 import java.lang.reflect.Modifier
+import java.util.jar.JarFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -29,7 +30,8 @@ class AndroidBackendCoverageTest {
 
         assertTrue(
             found.contains("wattsync.core.local.SafLocalBackend"),
-            "the classpath scan did not even find the Android-only backend, so it proves nothing",
+            "the scan did not find the Android-only backend, so it proves nothing; it read " +
+                "${classRoots()} and found $found",
         )
         assertEquals(
             emptySet(),
@@ -66,13 +68,26 @@ class AndroidBackendCoverageTest {
     )
         .map { File(it.toURI()) }
         .distinct()
-        .filter { it.isDirectory }
 
-    private fun classNamesUnder(root: File): List<String> =
-        root.walkTopDown()
+    /**
+     * A Gradle module can put a variant's classes on the classpath as a directory or as a jar, and
+     * which one it is depends on the task that produced it, so both are read.
+     */
+    private fun classNamesUnder(root: File): List<String> = when {
+        root.isDirectory -> root.walkTopDown()
             .filter { it.isFile && it.name.endsWith(".class") && it.name != "module-info.class" }
             .map { file ->
                 file.relativeTo(root).invariantSeparatorsPath.removeSuffix(".class").replace('/', '.')
             }
             .toList()
+
+        root.name.endsWith(".jar") -> JarFile(root).use { jar ->
+            jar.entries().asSequence()
+                .filter { !it.isDirectory && it.name.endsWith(".class") && it.name != "module-info.class" }
+                .map { it.name.removeSuffix(".class").replace('/', '.') }
+                .toList()
+        }
+
+        else -> emptyList()
+    }
 }

@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import wattsync.core.log.DebugLevel
+import wattsync.core.log.DebugLogEntry
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.sync.RunAlreadyInProgressException
 import wattsync.core.model.BackendType

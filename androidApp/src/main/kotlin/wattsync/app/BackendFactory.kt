@@ -37,7 +37,8 @@ internal fun backendKindFor(type: BackendType): BackendKind = when (type) {
     BackendType.SFTP -> BackendKind.SFTP
 }
 
-
+/**
+ * A backend together with the sockets behind it, so a caller can always close what it opened.
  *
  * Closing is suspending because an SFTP session disconnects off the calling thread; there is no
  * non-suspending `Closeable` shape this can honestly implement.

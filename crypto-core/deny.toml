@@ -17,8 +17,9 @@ ignore = []
 
 [licenses]
 version = 2
-# Permissive licences only; the crate ships inside an Android application.
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CC0-1.0"]
+# Permissive licences only for dependencies; the crate ships inside an Android application.
+# AGPL-3.0 is allowed for the wattsync crate itself.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CC0-1.0", "AGPL-3.0"]
 confidence-threshold = 0.93
 
 [bans]

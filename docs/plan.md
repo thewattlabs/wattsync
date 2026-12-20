@@ -5,6 +5,7 @@ Privacy-friendly folder and file synchronisation across cloud and local drives, 
 ## Decisions (confirmed)
 
 - **Repository**: `thewattlabs/wattsync` (this repo)
+- **License**: AGPL-3.0; third-party notices in `NOTICE`
 - **Architecture**: Kotlin Multiplatform + Compose Multiplatform for the app; **Rust `crypto-core`** for all Cryptomator vault cryptography (option 1: shared Rust core from day one)
   - Android + desktop (JVM): Rust compiled as native library, called via JNI
   - Web (later): Rust compiled to Wasm (`wasm-bindgen`), called from Kotlin/Wasm via JS interop

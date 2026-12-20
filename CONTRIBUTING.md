@@ -2,7 +2,7 @@
 
 Thanks for taking a look at wattsync. Bug reports, fixes and reviews are welcome.
 
-By contributing you agree that your contribution is licensed under the [MIT License](LICENSE).
+By contributing you agree that your contribution is licensed under the [AGPL-3.0 License](LICENSE).
 
 Automated contributors start with [AGENTS.md](AGENTS.md), which records the invariants this project will not trade
 away for a passing build.

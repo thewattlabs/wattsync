@@ -62,11 +62,10 @@ already known.
 
 ## License
 
-wattsync is released under the [MIT License](LICENSE).
-
-Third-party material keeps its own licence: the Cryptomator SIV test vectors in `crypto-core/tests/vectors/` are MIT,
-Copyright (c) 2015-2017 Cryptomator, as noted in that directory, and the runtime dependencies are permissively
-licensed, which `cargo deny` enforces on every build.
+wattsync is released under the [GNU Affero General Public License v3.0](LICENSE),
+Copyright (C) 2026 thewattlabs. Third-party material keeps its own licence; all notices are
+collected in [NOTICE](NOTICE). Runtime dependencies are permissively licensed, which `cargo deny`
+enforces on every build.
 
 wattsync is an independent project. Cryptomator, filen and other names are trademarks of their respective owners;
 this project is not affiliated with, sponsored by or endorsed by them. Compatibility with the Cryptomator vault

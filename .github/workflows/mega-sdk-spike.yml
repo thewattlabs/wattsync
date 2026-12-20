@@ -28,6 +28,11 @@ jobs:
           packages: "platform-tools ndk;28.2.13676358"
           log-accepted-android-sdk-licenses: false
 
+      - name: Set Android NDK path
+        run: |
+          echo "NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          test -f "$ANDROID_HOME/ndk/28.2.13676358/ndk-build"
+
       - name: Install the SDK's build tools
         run: |
           sudo apt-get update
@@ -45,7 +50,8 @@ jobs:
       - name: Build libmega.so (arm64-v8a)
         working-directory: mega-sdk/examples/android/ExampleApp/app/src/main/jni
         env:
-          NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
+          NDK_ROOT: ${{ env.NDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.NDK_ROOT }}
           VCPKG_ROOT: ${{ github.workspace }}/vcpkg
           BUILD_ARCHS: arm64-v8a
           LOG_FILE: /dev/stdout

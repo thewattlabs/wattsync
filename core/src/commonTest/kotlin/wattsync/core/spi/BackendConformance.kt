@@ -25,6 +25,20 @@ abstract class BackendConformance {
 
     protected abstract val backend: Backend
 
+    /**
+     * Puts [path] into a state where listing it must fail for a reason other than "not found", and
+     * returns `true`. Returns `false` when this backend cannot be driven into that state on this
+     * platform.
+     *
+     * The default refuses, so a subclass has to say which of the two it is: a silent `false` would
+     * turn the distinction this suite exists to pin into an untested claim.
+     */
+    protected open suspend fun denyListing(path: String): Boolean =
+        throw BackendException(
+            "${this::class.simpleName ?: "the conformance subclass"} must supply a denied-listing case " +
+                "(denyListing) or state why it cannot",
+        )
+
     @Test
     fun writeIsReadableAndMetadataAgrees() = runTest {
         val content = "hello".encodeToByteArray()
@@ -76,6 +90,25 @@ abstract class BackendConformance {
     fun listOfMissingPathThrowsNotFound() = runTest {
         assertFailsWith<NotFoundException>("an unreadable path must not look like an empty folder") {
             backend.list("absent-directory")
+        }
+    }
+
+    @Test
+    fun listingADeniedPathThrowsInsteadOfReturningEmpty() = runTest {
+        backend.createDirectory("denied-directory")
+        backend.write("denied-directory/hidden.txt", byteArrayOf(1))
+        backend.write("denied-sibling.txt", byteArrayOf(2))
+        if (denyListing("denied-directory")) {
+            val failure = assertFailsWith<BackendException> { backend.list("denied-directory") }
+
+            assertFalse(
+                failure is NotFoundException,
+                "a path that exists but cannot be read is unknown, not absent: ${failure.message}",
+            )
+            assertTrue(
+                backend.exists("denied-sibling.txt"),
+                "the refused listing must not have changed anything",
+            )
         }
     }
 

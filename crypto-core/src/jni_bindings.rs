@@ -1,8 +1,9 @@
 use jni::objects::{JByteArray, JClass};
-use jni::sys::{jbyteArray, jint};
+use jni::sys::{jboolean, jbyteArray, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::filen;
+use crate::srp;
 use crate::vault;
 use crate::vault::names;
 use crate::vault::RAW_KEY_LEN;
@@ -468,4 +469,79 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
     _class: JClass,
 ) -> jbyteArray {
     to_jbyte_array(&mut env, vault::new_uuid().as_bytes())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_login(
+    mut env: JNIEnv,
+    _class: JClass,
+    password: JByteArray,
+    salt: JByteArray,
+    modulus: JByteArray,
+    server_ephemeral: JByteArray,
+    client_secret: JByteArray,
+) -> jbyteArray {
+    let password = match get_bytes(&mut env, &password) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let salt = match get_bytes(&mut env, &salt) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let modulus = match get_bytes(&mut env, &modulus) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let server_ephemeral = match get_bytes(&mut env, &server_ephemeral) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let client_secret = match get_bytes(&mut env, &client_secret) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let proofs = if client_secret.is_empty() {
+        srp::login(&password, &salt, &modulus, &server_ephemeral)
+    } else {
+        srp::login_with_secret(
+            &password,
+            &salt,
+            &modulus,
+            &server_ephemeral,
+            &client_secret,
+        )
+    };
+    match proofs {
+        Ok(proofs) => to_jbyte_array(&mut env, &srp::concat_proofs(&proofs)),
+        Err(e) => fail(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_serverProofMatches(
+    mut env: JNIEnv,
+    _class: JClass,
+    expected: JByteArray,
+    received: JByteArray,
+) -> jboolean {
+    let expected = match get_bytes(&mut env, &expected) {
+        Ok(value) => value,
+        Err(_) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
+            return JNI_FALSE;
+        }
+    };
+    let received = match get_bytes(&mut env, &received) {
+        Ok(value) => value,
+        Err(_) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
+            return JNI_FALSE;
+        }
+    };
+    if srp::server_proof_matches(&expected, &received) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }

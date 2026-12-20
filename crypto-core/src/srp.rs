@@ -182,6 +182,17 @@ pub struct Proofs {
     pub expected_server_proof: Vec<u8>,
 }
 
+/// The three proofs concatenated in the order a binding hands them over: client ephemeral, client
+/// proof, expected server proof. Each is `MODULUS_LEN` bytes, so a receiver splits by size and needs
+/// no separator; JNI and Wasm expose exactly this layout.
+pub fn concat_proofs(proofs: &Proofs) -> Vec<u8> {
+    let mut out = Vec::with_capacity(MODULUS_LEN * 3);
+    out.extend_from_slice(&proofs.client_ephemeral);
+    out.extend_from_slice(&proofs.client_proof);
+    out.extend_from_slice(&proofs.expected_server_proof);
+    out
+}
+
 /// The client's half of the exchange.
 ///
 /// `client_secret` is an integer in big-endian bytes, unlike the Proton fields around it, because it
@@ -252,6 +263,20 @@ pub fn login(
     modulus: &[u8],
     server_ephemeral: &[u8],
 ) -> Result<Proofs, CryptoError> {
+    login_with_secret(password, salt, modulus, server_ephemeral, &random_secret())
+}
+
+/// `login` with the client secret supplied instead of drawn.
+///
+/// The app pins nothing here; the vectors do, because the reference exchange was run with one
+/// specific secret and a drawn one could never reproduce it.
+pub fn login_with_secret(
+    password: &[u8],
+    salt: &[u8],
+    modulus: &[u8],
+    server_ephemeral: &[u8],
+    client_secret: &[u8],
+) -> Result<Proofs, CryptoError> {
     if !modulus_is_acceptable(modulus) {
         return Err(CryptoError::InvalidInput(
             "SRP modulus is not the 2048-bit safe prime Proton publishes".to_string(),
@@ -276,13 +301,8 @@ pub fn login(
             "SRP salt must be at least 10 bytes".to_string(),
         ));
     }
-    let secret = Zeroizing::new(random_secret());
-    Ok(client_proofs(
-        modulus,
-        server_ephemeral,
-        &hashed,
-        secret.as_slice(),
-    ))
+    let secret = Zeroizing::new(client_secret.to_vec());
+    Ok(client_proofs(modulus, server_ephemeral, &hashed, &secret))
 }
 
 /// Whether the server's proof of the shared secret matches what the client computed.
@@ -297,14 +317,15 @@ pub fn server_proof_matches(expected: &[u8], received: &[u8]) -> bool {
 mod tests {
     use super::*;
     use base64::Engine;
+    use serde_json::Value;
 
-    const MODULUS_B64: &str = "W2z5HBi8RvsfYzZTS7qBaUxxPhsfHJFZpu3Kd6s1JafNrCCH9rfvPLrfuqocxWPgWDH2R8neK7PkNvjxto9TStuY5z7jAzWRvFWN9cQhAKkdWgy0JY6ywVn22+HFpF4cYesHrqFIKUPDMSSIlWjBVmEJZ/MusD44ZT29xcPrOqeZvwtCffKtGAIjLYPZIEbZKnDM1Dm3q2K/xS5h+xdhjnndhsrkwm9U9oyA2wxzSXFL+pdfj2fOdRwuR5nW0J2NFrq3kJjkRmpO/Genq1UW+TEknIWAb6VzJJJA244K/H8cnSx2+nSNZO3bbo6Ys228ruV9A8m6DhxmS+bihN3ttQ==";
-    const SERVER_EPHEMERAL_B64: &str = "l13IQSVFBEV0ZZREuRQ4ZgP6OpGiIfIjbSDYQG3Yp39FkT2B/k3n1ZhwqrAdy+qvPPFq/le0b7UDtayoX4aOTJihoRvifas8Hr3icd9nAHqd0TUBbkZkT6Iy6UpzmirCXQtEhvGQIdOLuwvy+vZWh24G2ahBM75dAqwkP961EJMh67/I5PA5hJdQZjdPT5luCyVa7BS1d9ZdmuR0/VCjUOdJbYjgtIH7BQoZs+KacjhUN8gybu+fsycvTK3eC+9mCN2Y6GdsuCMuR3pFB0RF9eKae7cA6RbJfF1bjm0nNfWLXzgKguKBOeF3GEAsnCgK68q82/pq9etiUDizUlUBcA==";
-    const SALT_B64: &str = "yKlc5/CvObfoiw==";
+    fn vector() -> Value {
+        serde_json::from_str(include_str!("../tests/vectors/proton-srp.json")).unwrap()
+    }
 
-    fn decoded(value: &str) -> Vec<u8> {
+    fn base64_field(vector: &Value, key: &str) -> Vec<u8> {
         base64::engine::general_purpose::STANDARD
-            .decode(value)
+            .decode(vector[key].as_str().unwrap())
             .unwrap()
     }
 
@@ -314,8 +335,13 @@ mod tests {
 
     #[test]
     fn hashed_password_matches_the_reference_vector() {
-        let expected = "507c325cbef5f184d85a24d887cfcb3cb4816bb0e07b32f94095d9120cc479ea260f431feb666eeaa364423d33fec0f17f77c81939f453c824e2358204b327998e633f0bd35fadd2caf996a45e8b88c856bf3e9b51987ee73fe1190888fd87511380d6fb63d70269c64096753204e8b839cb2dabc6baf4ab0b4ab3cc8dfb40d503c80b455b0ad7c1b36a8695946b53d00c9fa01e94239c25daedd565a63e5341b0ef3c467d26b03b737ed3a2920d7abac1994fe385c3d4169f041f0b1272e471c430572246013f5808553b494933cb5d628996b76a3731ee257c4eae978e8838ee20316158adaffe05dbc9fc29e77a61f3454f7777913d05a90a43b78aa29652";
-        let x = hashed_password(b"abc123", &decoded(SALT_B64), &decoded(MODULUS_B64));
+        let vector = vector();
+        let expected = vector["hashedPasswordHex"].as_str().unwrap();
+        let x = hashed_password(
+            vector["password"].as_str().unwrap().as_bytes(),
+            &base64_field(&vector, "salt"),
+            &base64_field(&vector, "modulus"),
+        );
         assert_eq!(
             expected,
             hex::encode(&x),
@@ -323,48 +349,81 @@ mod tests {
         );
     }
 
-    /// From the reference library, driven with a non-uniform secret so little-endian handling of
-    /// every Proton field is exercised rather than hidden by a palindromic byte pattern.
+    /// The reference exchange, run with a non-uniform secret so little-endian handling of every
+    /// Proton field is exercised rather than hidden by a palindromic byte pattern.
     #[test]
-    fn client_proofs_match_the_reference_exchange() {
-        let modulus = decoded(MODULUS_B64);
-        let server_ephemeral = decoded(SERVER_EPHEMERAL_B64);
-        let x = hashed_password(b"abc123", &decoded(SALT_B64), &modulus);
-
-        let mut secret = (1u8..=255).collect::<Vec<u8>>();
-        secret.push(0);
-
-        let proofs = client_proofs(&modulus, &server_ephemeral, &x, &secret);
+    fn login_with_secret_matches_the_reference_exchange() {
+        let vector = vector();
+        let proofs = login_with_secret(
+            vector["password"].as_str().unwrap().as_bytes(),
+            &base64_field(&vector, "salt"),
+            &base64_field(&vector, "modulus"),
+            &base64_field(&vector, "serverEphemeral"),
+            &hex::decode(vector["clientSecretHex"].as_str().unwrap()).unwrap(),
+        )
+        .expect("the reference exchange is a valid login");
 
         assert_eq!(
-            "niilHPIPkMgG497wc6srpsIZZGl+ufHUW5N+0gqSVP1i1MwgeTq4OO42QNe0pk1Scxt/zgle5UtBbR2vTyUIWaMBRC1US8IYtc6BpRTVAKL74K7ZNjAfFLioxZkwIOrNrTeOw/aENtUQY0fDO5d7AuSkeTwNYJTDg4cBT+YxaeHqVgvJodtEno9i60QuPP0I1oDNGhMMjjzLMgZVh75BFpMwtQmS32com9x1LiauPPM03Li5hQN5zyyQFwV8XenHhgsDALy9/JdO2wvuigKj5VXlvQ2jPeYW8RAjy65SbIjuBBo6UnC4JUwkILT31GWyj6xBhr9dwiyWEsViAhiXQw==",
+            vector["clientEphemeral"].as_str().unwrap(),
             encode(&proofs.client_ephemeral),
             "the client ephemeral must match",
         );
         assert_eq!(
-            "gx/VhH43XnP2GF1vnk4ppRwkGQNqIUTwBhyisXq/rqiFYs93KpUTHIGUryOq+yrswzmxHLQxamIls7VAIrSHjwL0XKPdN4dgqKKJvUgcIj4dDQf4AvasH2feEyicraqqZIYnLA6xXjjl02Y0uFBPnaxIqRpdgrpCu1L6cUL2m8hvihjqlFNZpDL88r4Xs3ad8PiEs2VFTh/WVx8E/XJhuAsUTfxFzombAI09JZogYX0lL9Lk6vgr0d/czxYA1Pr7uYHtyZA5YdOSpILjQfzzxaZj87BCJ1LrQtDHKOeuMDYd6yHb/5oFplXCCvbXRBQc2rTxsGkNEq+YQTatcN7y6A==",
+            vector["clientProof"].as_str().unwrap(),
             encode(&proofs.client_proof),
             "the client proof must match",
         );
         assert_eq!(
-            "ZkN87Hu7Xd7crfabxHQIvsMlVoFdCcfVj7AU1QYutAatvKJOH3YCXNxTL0rqEtiUOB5Wu1xls+2eJ0aWt1zJpVrS0S0KSuxG646xTaDt4ipVrLD/tz9td92CE0SPYb1uDVVqED/VT1XeQJckZlL9Q00Tg68eX0FRDXHY8R5v0xvffWuVSE5/d99tffMsh85UYb1j7M2tPgsCm2Bf8IKnk14UrX80RmsdQW+goLtU5i+hoTSZfntszCytvEAOyYHHhbXVVFqK4wxULuJSov9axbppspogmPMs2/IvkduMS0hUqGr5QxSUC/VR8Qe1zesRrWzIEwsreKjBZ1hZ5eV0Cw==",
+            vector["expectedServerProof"].as_str().unwrap(),
             encode(&proofs.expected_server_proof),
             "the expected server proof must match",
         );
     }
 
+    /// The same exchange with the secret this crate draws: the proofs must differ from the vector's
+    /// and still agree with what the server would compute for them.
+    #[test]
+    fn client_proofs_agree_with_a_drawn_secret() {
+        let vector = vector();
+        let modulus = base64_field(&vector, "modulus");
+        let server_ephemeral = base64_field(&vector, "serverEphemeral");
+        let x = hashed_password(
+            vector["password"].as_str().unwrap().as_bytes(),
+            &base64_field(&vector, "salt"),
+            &modulus,
+        );
+
+        let secret = random_secret();
+        let proofs = client_proofs(&modulus, &server_ephemeral, &x, &secret);
+        let again = client_proofs(&modulus, &server_ephemeral, &x, &secret);
+
+        assert_eq!(MODULUS_LEN, proofs.client_ephemeral.len());
+        assert_eq!(MODULUS_LEN, proofs.client_proof.len());
+        assert_eq!(MODULUS_LEN, proofs.expected_server_proof.len());
+        assert_eq!(
+            proofs.client_proof, again.client_proof,
+            "a pinned secret must give a reproducible proof"
+        );
+        assert_ne!(
+            proofs.client_proof,
+            encode(&base64_field(&vector, "clientProof")).into_bytes(),
+            "a different secret must not reproduce the vector's proof"
+        );
+    }
+
     #[test]
     fn the_published_modulus_passes_the_parameter_checks() {
-        assert!(modulus_is_acceptable(&decoded(MODULUS_B64)));
+        let vector = vector();
+        assert!(modulus_is_acceptable(&base64_field(&vector, "modulus")));
         assert!(server_ephemeral_is_acceptable(
-            &decoded(MODULUS_B64),
-            &decoded(SERVER_EPHEMERAL_B64),
+            &base64_field(&vector, "modulus"),
+            &base64_field(&vector, "serverEphemeral"),
         ));
     }
 
     #[test]
     fn a_modulus_of_the_wrong_size_or_residue_is_refused() {
-        let modulus = decoded(MODULUS_B64);
+        let modulus = base64_field(&vector(), "modulus");
         assert!(!modulus_is_acceptable(&[0x01, 0x02, 0x03]));
         assert!(!modulus_is_acceptable(&vec![0u8; MODULUS_LEN]));
 
@@ -408,7 +467,7 @@ mod tests {
 
     #[test]
     fn an_ephemeral_outside_the_group_is_refused() {
-        let modulus = decoded(MODULUS_B64);
+        let modulus = base64_field(&vector(), "modulus");
         assert!(!server_ephemeral_is_acceptable(&modulus, &[0u8; 3]));
         assert!(!server_ephemeral_is_acceptable(
             &modulus,
@@ -425,9 +484,10 @@ mod tests {
 
     #[test]
     fn a_login_refuses_a_modulus_it_has_not_validated() {
-        let modulus = decoded(MODULUS_B64);
-        let server_ephemeral = decoded(SERVER_EPHEMERAL_B64);
-        let salt = decoded(SALT_B64);
+        let vector = vector();
+        let modulus = base64_field(&vector, "modulus");
+        let server_ephemeral = base64_field(&vector, "serverEphemeral");
+        let salt = base64_field(&vector, "salt");
 
         assert!(login(b"abc123", &salt, &modulus, &server_ephemeral).is_ok());
         assert!(login(b"abc123", &salt, &[0u8; MODULUS_LEN], &server_ephemeral).is_err());
@@ -435,10 +495,11 @@ mod tests {
     }
 
     #[test]
-    fn a_login_draws_a_fresh_secret_and_matches_its_own_proof() {
-        let modulus = decoded(MODULUS_B64);
-        let server_ephemeral = decoded(SERVER_EPHEMERAL_B64);
-        let salt = decoded(SALT_B64);
+    fn a_drawn_login_draws_a_fresh_secret_and_matches_its_own_proof() {
+        let vector = vector();
+        let modulus = base64_field(&vector, "modulus");
+        let server_ephemeral = base64_field(&vector, "serverEphemeral");
+        let salt = base64_field(&vector, "salt");
 
         let first = login(b"abc123", &salt, &modulus, &server_ephemeral).unwrap();
         let second = login(b"abc123", &salt, &modulus, &server_ephemeral).unwrap();

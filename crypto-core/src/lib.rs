@@ -5,6 +5,7 @@ pub mod kdf;
 pub mod keys;
 pub mod keywrap;
 pub mod siv;
+pub mod srp;
 pub mod vault;
 
 #[cfg(feature = "jni-bindings")]

@@ -16,7 +16,7 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
         val resolved = resolveDir(normalized, create = false)
-            ?: throw BackendException("vault directory is missing or unreadable: ${path.ifEmpty { "/" }}")
+            ?: throw NotFoundException("not found: ${path.ifEmpty { "/" }}")
         val out = mutableListOf<FileEntry>()
         listInto(normalized, resolved, out)
         return out
@@ -126,6 +126,7 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
     override suspend fun delete(path: String, recursive: Boolean) {
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) throw BackendException("cannot delete vault root")
+        if (!recursive) refuseNonEmptyDirectory(normalized)
         val resolved = resolveDir(Paths.parent(normalized), create = false) ?: return
         val node = nodePath(resolved, Paths.name(normalized))
         if (!inner.exists(node)) return
@@ -137,6 +138,21 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
                 inner.delete(vault.dirPath(dirId), recursive = true)
             } catch (e: NotFoundException) {
             }
+        }
+    }
+
+    /**
+     * The delete below removes a directory tree through the vault layout, so `recursive = false`
+     * needs the same guard the plain backends have: a caller that asked for the safe delete of one
+     * path must not lose a folder. A path that is absent, or is a file, needs no guard.
+     */
+    private suspend fun refuseNonEmptyDirectory(normalized: String) {
+        val self = metadataOrNull(normalized) ?: return
+        if (!self.isDirectory) return
+        if (list(normalized).isNotEmpty()) {
+            throw BackendException(
+                "refusing to delete the non-empty directory $normalized without recursive",
+            )
         }
     }
 

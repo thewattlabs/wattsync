@@ -14,6 +14,9 @@ import wattsync.core.test.FakeBackend
  * found by reading the code. This test is the part that does not depend on somebody reading: a new
  * implementation on the JVM classpath that is absent from [BackendCoverageRegistry] stops the build,
  * so its author has to either run it against [BackendConformance] or say, in the registry, why not.
+ *
+ * Only public implementations count: a `private class` in a test file is a decorator the tests put
+ * underneath a backend, and nothing outside its own file could select it as a pair endpoint.
  */
 class BackendCoverageTest {
 
@@ -120,6 +123,7 @@ class BackendCoverageTest {
             .flatMap { classNamesUnder(it) }
             .mapNotNull { name -> loadOrNull(name, loader) }
             .filter { backend.isAssignableFrom(it) }
+            .filter { Modifier.isPublic(it.modifiers) }
             .filterNot { it.isInterface || Modifier.isAbstract(it.modifiers) }
             .filterNot { it.isAnonymousClass || it.isLocalClass || it.isSynthetic }
             .map { it.name }

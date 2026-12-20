@@ -66,10 +66,8 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",
-            measuredBy = "wattsync.core.vault.VaultBackendTest",
-            measurement = BackendMeasurement.CONTRACT_TESTS,
-            reason = "a conformance subclass needs a created vault and the native crypto library; " +
-                "tracked in #64",
+            measuredBy = "wattsync.core.vault.VaultBackendConformanceTest",
+            measurement = BackendMeasurement.CONFORMANCE,
         ),
         BackendCoverage(
             backend = "wattsync.core.local.SafLocalBackend",

@@ -157,6 +157,70 @@ class DeletionSafetyTest {
     }
 
     @Test
+    fun emptyingASmallSideNeedsTheOptIn() = runTest {
+        repeat(4) { index -> source.files["file-$index.txt"] = "content $index".encodeToByteArray() }
+        engine.run(pair, source, target)
+        assertEquals(4, target.files.size)
+
+        repeat(4) { index -> source.files.remove("file-$index.txt") }
+        assertFailsWith<DeletionSafetyException> { engine.run(pair, source, target) }
+        assertEquals(4, target.files.size, "an emptied side must survive the refusal intact")
+
+        val summary = engine.run(pair.copy(allowMassDeletion = true), source, target)
+        assertEquals(4, summary.deletedFiles)
+        assertEquals(0, target.files.size)
+    }
+
+    @Test
+    fun deletingTheOnlyFileStillPropagates() = runTest {
+        source.files["only.txt"] = "only".encodeToByteArray()
+        engine.run(pair, source, target)
+
+        source.files.remove("only.txt")
+        val summary = engine.run(pair, source, target)
+
+        assertEquals(1, summary.deletedFiles)
+        assertFalse(target.files.containsKey("only.txt"))
+    }
+
+    @Test
+    fun emptyingASideIsRefusedBelowTheAbsoluteFloor() {
+        assertFailsWith<DeletionSafetyException> {
+            DeletionSafety.requirePlausiblePlan("target", deleted = 2, surviving = 0, allowMassDeletion = false)
+        }
+        assertFailsWith<DeletionSafetyException> {
+            DeletionSafety.requirePlausiblePlan("target", deleted = 4, surviving = 0, allowMassDeletion = false)
+        }
+    }
+
+    @Test
+    fun aSingleFileIsNeverTreatedAsAnEmptying() {
+        DeletionSafety.requirePlausiblePlan("target", deleted = 1, surviving = 0, allowMassDeletion = false)
+    }
+
+    @Test
+    fun mostOfALargeSideIsRefused() {
+        assertFailsWith<DeletionSafetyException> {
+            DeletionSafety.requirePlausiblePlan("target", deleted = 6, surviving = 2, allowMassDeletion = false)
+        }
+    }
+
+    @Test
+    fun aSmallFractionOfALargeSideIsAllowed() {
+        DeletionSafety.requirePlausiblePlan("target", deleted = 6, surviving = 34, allowMassDeletion = false)
+    }
+
+    @Test
+    fun aPartialDeletionOfASmallSideIsStillAllowed() {
+        DeletionSafety.requirePlausiblePlan("target", deleted = 3, surviving = 1, allowMassDeletion = false)
+    }
+
+    @Test
+    fun noDeletionsAreAlwaysAllowed() {
+        DeletionSafety.requirePlausiblePlan("target", deleted = 0, surviving = 0, allowMassDeletion = false)
+    }
+
+    @Test
     fun scanFailuresDoNotEmitDeleteLogEntries() = runTest {
         source.files["a.txt"] = "hello".encodeToByteArray()
         engine.run(pair, source, target)

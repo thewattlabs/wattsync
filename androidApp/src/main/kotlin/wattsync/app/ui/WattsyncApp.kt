@@ -22,6 +22,7 @@ import wattsync.app.AppViewModel
 
 enum class AppScreen(val label: String, val glyph: String) {
     PAIRS("Pairs", "⇄"),
+    FILES("Files", "▣"),
     DASHBOARD("Dashboard", "▤"),
     LOG("Log", "≡"),
     PRESETS("Presets", "★"),
@@ -57,6 +58,7 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
             AppStatusBar(appViewModel)
             when (screen) {
                 AppScreen.PAIRS -> PairsScreen(appViewModel, Modifier.weight(1f))
+                AppScreen.FILES -> FileBrowserScreen(appViewModel, Modifier.weight(1f))
                 AppScreen.DASHBOARD -> DashboardScreen(appViewModel, Modifier.weight(1f))
                 AppScreen.LOG -> LogScreen(appViewModel, Modifier.weight(1f))
                 AppScreen.PRESETS -> PresetsScreen(appViewModel, Modifier.weight(1f))

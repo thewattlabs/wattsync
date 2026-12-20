@@ -25,8 +25,7 @@ enum class AppScreen(val label: String, val glyph: String) {
     FILES("Files", "▣"),
     DASHBOARD("Dashboard", "▤"),
     LOG("Log", "≡"),
-    PRESETS("Presets", "★"),
-    DEBUG("Debug", "⋯"),
+    SETTINGS("Settings", "⚙"),
 }
 
 @Composable
@@ -61,8 +60,7 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
                 AppScreen.FILES -> FileBrowserScreen(appViewModel, Modifier.weight(1f))
                 AppScreen.DASHBOARD -> DashboardScreen(appViewModel, Modifier.weight(1f))
                 AppScreen.LOG -> LogScreen(appViewModel, Modifier.weight(1f))
-                AppScreen.PRESETS -> PresetsScreen(appViewModel, Modifier.weight(1f))
-                AppScreen.DEBUG -> DebugScreen(appViewModel, Modifier.weight(1f))
+                AppScreen.SETTINGS -> SettingsScreen(appViewModel, Modifier.weight(1f))
             }
         }
     }

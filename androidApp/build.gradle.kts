@@ -73,6 +73,14 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // MEGA issues an application key per client, and the SDK refuses to authenticate without
+        // one. It is supplied at build time rather than invented here; an empty value builds, and
+        // MEGA logins then fail with MEGA's own error instead of ours.
+        buildConfigField(
+            "String",
+            "MEGA_APP_KEY",
+            "\"${providers.environmentVariable("MEGA_APP_KEY").orElse("").get()}\"",
+        )
     }
 
     compileOptions {
@@ -82,6 +90,10 @@ android {
 
     lint {
         checkDependencies = true
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     sourceSets.getByName("main") {

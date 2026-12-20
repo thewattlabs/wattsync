@@ -2,7 +2,7 @@
 
 Privacy-friendly folder and file synchronisation, cloud and local drives, Cryptomator compatible.
 
-Multiplatform app (Android now, desktop and web later) for two-way sync and one-way backup between local storage, WebDAV, filen.io and SFTP, with optional Cryptomator vault encryption.
+Multiplatform app (Android now, desktop and web later) for two-way sync and one-way backup between local storage, WebDAV, filen.io, SFTP and MEGA, with optional Cryptomator vault encryption.
 
 Status: early development, no tagged release yet. The vault format and backends are tested against the published
 specifications, but the app has no stable release and no on-device runtime test suite.
@@ -38,6 +38,12 @@ Requirements:
   APK without `libwattsync_crypto.so` would crash as soon as a vault or filen account is used.
   Pass `-PskipNativeCrypto=true` only when you deliberately want a crypto-less build.
 - Android SDK with `platforms;android-37.1`
+- The [MEGA SDK](https://github.com/meganz/sdk) toolchain for the MEGA backend: NDK r27b in `MEGA_NDK_ROOT`, a
+  bootstrapped [vcpkg](https://github.com/microsoft/vcpkg) in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's
+  build). `scripts/build-mega-sdk.sh` builds the pinned SDK for `arm64-v8a` and `x86_64` into `androidApp/build/mega`,
+  and the build **fails** without it; `-PskipMegaSdk=true` is the explicit opt-out. MEGA issues application keys per
+  client, so set `MEGA_APP_KEY` to yours when building: without it the app still builds and runs, but MEGA logins are
+  refused by MEGA.
 
 The Gradle wrapper is pinned by SHA-256, so a build runs the distribution this repository actually reviewed.
 

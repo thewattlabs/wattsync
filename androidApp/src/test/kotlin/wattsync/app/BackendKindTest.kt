@@ -30,5 +30,6 @@ class BackendKindTest {
         assertEquals(BackendKind.WEBDAV, backendKindFor(BackendType.WEBDAV))
         assertEquals(BackendKind.FILEN, backendKindFor(BackendType.FILEN_IO))
         assertEquals(BackendKind.SFTP, backendKindFor(BackendType.SFTP))
+        assertEquals(BackendKind.MEGA, backendKindFor(BackendType.MEGA_IO))
     }
 }

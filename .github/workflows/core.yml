@@ -11,6 +11,7 @@ on:
       - "gradle.properties"
       - "gradle/**"
       - "gradlew*"
+      - "scripts/**"
       - ".github/workflows/core.yml"
   pull_request:
     paths:
@@ -22,6 +23,7 @@ on:
       - "gradle.properties"
       - "gradle/**"
       - "gradlew*"
+      - "scripts/**"
       - ".github/workflows/core.yml"
 
 permissions:
@@ -54,12 +56,54 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Install the MEGA SDK toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf autoconf-archive automake build-essential cmake curl libtool-bin nasm \
+            pkg-config python3 swig unzip wget zip
+          # The distribution cmake (3.28) must win over the hosted toolcache one (4.x): CMake 4
+          # breaks the SDK's vcpkg triplet, and libzen then fails on a PCH mismatch.
+          echo "PATH=/usr/bin:$PATH" >> "$GITHUB_ENV"
+          cmake --version | head -1
+
+      - name: Install NDK r27b for the MEGA SDK
+        run: |
+          set -euo pipefail
+          wget -q https://dl.google.com/android/repository/android-ndk-r27b-linux.zip
+          unzip -q android-ndk-r27b-linux.zip
+          rm android-ndk-r27b-linux.zip
+          echo "MEGA_NDK_ROOT=$PWD/android-ndk-r27b" >> "$GITHUB_ENV"
+          test -f "$PWD/android-ndk-r27b/ndk-build"
+
+      - name: Clone vcpkg for the MEGA SDK
+        run: |
+          set -euo pipefail
+          git clone https://github.com/microsoft/vcpkg.git vcpkg
+          ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          echo "VCPKG_ROOT=$PWD/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Cache vcpkg binaries for the MEGA SDK
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-mega-r27b-${{ hashFiles('scripts/build-mega-sdk.sh', 'androidApp/build.gradle.kts') }}
+          restore-keys: vcpkg-mega-r27b-
+
+      - name: Cache the MEGA build tree
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: androidApp/build/mega
+          key: mega-build-r27b-${{ hashFiles('scripts/build-mega-sdk.sh', 'androidApp/build.gradle.kts') }}
+          restore-keys: mega-build-r27b-
       - name: Test core and build Android app
+        env:
+          VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
         run: >
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g
           -Pkotlin.compiler.execution.strategy=in-process --console=plain
           :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
-          -PskipMegaSdk=true
       - name: Verify packaged APK contents
         run: |
           set -euo pipefail
@@ -67,6 +111,10 @@ jobs:
           contents=$(unzip -Z1 "$apk")
           for abi in arm64-v8a armeabi-v7a x86 x86_64; do
             grep -qx "lib/$abi/libwattsync_crypto.so" <<< "$contents"
+          done
+          for abi in arm64-v8a x86_64; do
+            grep -qx "lib/$abi/libmega.so" <<< "$contents" \
+              || { echo "libmega.so missing for $abi"; exit 1; }
           done
           dexes=$(grep -E '^classes[0-9]*\.dex$' <<< "$contents")
           for marker in com/jcraft/jsch/JSch wattsync/core/local/SafLocalBackend; do

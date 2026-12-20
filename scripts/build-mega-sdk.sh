@@ -44,6 +44,8 @@ mkdir -p "${JNI_OUT}" "${JAVA_OUT}"
 for ABI in ${MEGA_ABIS}; do
     BUILD_DIR="${MEGA_WORK_DIR}/build-${ABI}"
     echo "=== MEGA SDK ${SDK_COMMIT} for ${ABI} ==="
+    # Licensing guard: these switches must stay OFF. FreeImage (GPL), FFmpeg (LGPL/GPL) and
+    # libmediainfo (LGPL) would put copyleft code into the distributed libmega.so. See NOTICE.
     cmake -S "${SDK_SRC}" --preset mega-android -B "${BUILD_DIR}" \
         -DVCPKG_ROOT="${VCPKG_ROOT}" \
         -DCMAKE_BUILD_TYPE=Release \

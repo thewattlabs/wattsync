@@ -93,6 +93,21 @@ readline. These switches must stay OFF — enabling any of them would put copyle
 the distributed binary.
 
 ================================================================================
+ProtonMail/go-srp — MIT, algorithm and test vector ported into crypto-core/src/srp.rs
+================================================================================
+
+Proton's SRP-6a exchange as implemented by go-srp (github.com/ProtonMail/go-srp, MIT, Copyright (c)
+2019 Proton Technologies AG) is ported into `crypto-core/src/srp.rs`: the little-endian fixed-width
+encoding of every field, the four-part `expand_hash`, the bcrypt password step whose fixed "proton"
+suffix completes a 10-byte salt to bcrypt's 16 bytes, and the client proofs. The test vector in that
+file (modulus, salt, server ephemeral, and the expected client and server proofs) comes from the
+same project.
+
+Independent verification: the vector values were produced by running go-srp itself against a pinned
+random stream, not by copying its expected constants, so the Rust port is measured against the Go
+implementation rather than against itself.
+
+================================================================================
 Proton Drive SDK (me.proton.drive:sdk 0.36.0, shipped) — GPL-3.0 as published, MIT in its source
 ================================================================================
 

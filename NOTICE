@@ -10,10 +10,10 @@ of the components that are distributed with, or distributed inside, the app.
 MEGA C++ SDK (meganz/sdk, pinned commit 6b382d5) — BSD-2-Clause
 ================================================================================
 
-Built as libmega.so (arm64-v8a, x86_64) by scripts/build-mega-sdk.sh via
-.github/workflows/mega-sdk.yml, and packaged into the APK together with the SWIG-generated
-nz.mega.sdk Java bindings (wired in androidApp/build.gradle.kts sourceSets; verifyMegaSdk
-fails the build if either is missing).
+Built as libmega.so (arm64-v8a, x86_64) by scripts/build-mega-sdk.sh, run by the `core`
+workflow through the :androidApp:buildMegaSdk task, and packaged into the APK together with the
+SWIG-generated nz.mega.sdk Java bindings (wired in androidApp/build.gradle.kts sourceSets;
+verifyMegaSdk fails the build if either is missing).
 
 Copyright (c) 2013, Mega Limited
 All rights reserved.
@@ -93,6 +93,38 @@ readline. These switches must stay OFF — enabling any of them would put copyle
 the distributed binary.
 
 ================================================================================
+Proton Drive SDK (me.proton.drive:sdk 0.36.0, shipped) — GPL-3.0 as published, MIT in its source
+================================================================================
+
+Consumed as the published Android library (AAR) from Maven Central, unmodified: no Proton source
+file is patched, so every copyright and licence header in it is retained as shipped.
+
+Licence, stated exactly because the upstream sources disagree with each other:
+
+- The published POMs declare "GNU GENERAL PUBLIC LICENSE, Version 3.0" — verified on 0.9.4, 0.30.0,
+  0.33.0-rust, 0.33.1, 0.34.0, 0.35.0 and 0.36.0.
+- The ProtonDriveApps/sdk repository's LICENSE.md is the MIT License, Copyright (c) 2025-2026
+  Proton AG.
+
+This notice records both and treats the stricter declaration, GPL-3.0, as the one that applies.
+wattsync itself is AGPL-3.0, and AGPLv3 §13 permits linking or combining a covered work with a
+work licensed under GPLv3 and conveying the result, so the combination is conveyed under AGPL-3.0
+as a whole. Nothing in the SDK's terms is relaxed by this file.
+
+Packaged into the APK for arm64-v8a, armeabi-v7a and x86_64 (the AAR declares no x86 variant):
+libproton_drive_sdk.so, libproton_drive_sdk_jni.so, libproton_crypto.so, libssl.so, libcrypto.so
+and libe_sqlite3.so.
+
+The AAR links third-party code of its own, reproduced here for the record:
+
+- OpenSSL (libssl.so, libcrypto.so) — Apache-2.0. Copyright (c) The OpenSSL Project Authors.
+- SQLite (libe_sqlite3.so) — public domain. Copyright (c) D. Richard Hipp et al.
+
+Its JVM dependencies (kotlin-stdlib, kotlinx-coroutines, kotlinx-serialization-json,
+protobuf-javalite, okhttp) are resolved from Maven and licensed Apache-2.0, as recorded for the
+other runtime dependencies below.
+
+================================================================================
 JSch (com.github.mwiede:jsch, SFTP backend, shipped) — BSD-style
 ================================================================================
 
@@ -143,8 +175,6 @@ Test-scope only — NOT distributed in the app
 - org.cryptomator:cryptofs (jvmTest only) — AGPL-3.0. Used solely to prove vault interop in
   JVM tests; never packaged. Must stay test-scope.
 - org.apache.sshd:sshd-sftp (jvmTest only) — Apache-2.0. Loopback SFTP test server.
-- ProtonDriveApps/sdk — MIT (c) 2025-2026 Proton AG. NOT used; the Proton backend on the
-  experimental branch is an independent implementation. Listed for the record.
 - ProtonMail/go-srp — MIT (c) 2019 Proton Technologies AG. Referenced in a code comment only;
   no code taken.
 

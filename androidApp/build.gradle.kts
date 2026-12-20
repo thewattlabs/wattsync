@@ -15,6 +15,52 @@ val androidAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 val composeVersion = "1.13.0"
 val cryptoJniLibs = rootDir.toPath().resolve("crypto-core/jniLibs").toFile()
 
+/**
+ * The official MEGA C++ SDK (BSD-2-Clause), built from a pinned commit.
+ *
+ * The pin is not decoration: the SDK's interface and its cryptographic model are still moving, so an
+ * update has to be a deliberate commit with a green build, never a floating branch.
+ *
+ * Only the ABIs named here are built — each one costs a full C++ build of the SDK and its static
+ * dependencies, so adding an ABI is a decision about CI time, not a list to fill in. `MEGA_NDK_ROOT`
+ * overrides the NDK used for this build, and `-PskipMegaSdk=true` opts out explicitly (the app then
+ * ships without MEGA at all, which is what a machine without the NDK can do).
+ */
+val megaSdkCommit = "6b382d59be1034037ff7db03b0f3b75633af1c05"
+val megaAbis = listOf("arm64-v8a", "x86_64")
+val skipMegaSdk = providers.gradleProperty("skipMegaSdk").map(String::toBoolean).orElse(false)
+val megaWorkDir = layout.buildDirectory.dir("mega").get().asFile
+val megaNdkRoot: String = providers.environmentVariable("MEGA_NDK_ROOT")
+    .orElse(providers.environmentVariable("ANDROID_NDK_ROOT"))
+    .orElse(providers.environmentVariable("ANDROID_NDK_HOME"))
+    .getOrElse("")
+val vcpkgRoot: String = providers.environmentVariable("VCPKG_ROOT").getOrElse("")
+
+val buildMegaSdk = tasks.register<Exec>("buildMegaSdk") {
+    group = "build"
+    description = "Builds the official MEGA C++ SDK for the shipped Android ABIs"
+    onlyIf { !skipMegaSdk.get() }
+    inputs.property("megaSdkCommit", megaSdkCommit)
+    inputs.property("megaAbis", megaAbis.joinToString(","))
+    outputs.dir(megaWorkDir.resolve("jniLibs"))
+    outputs.dir(megaWorkDir.resolve("java"))
+    doFirst {
+        check(megaNdkRoot.isNotBlank()) {
+            "Android NDK not found for the MEGA SDK build. Set MEGA_NDK_ROOT (or ANDROID_NDK_ROOT), " +
+                "or build with -PskipMegaSdk=true for an explicit MEGA-free build."
+        }
+        check(vcpkgRoot.isNotBlank()) {
+            "VCPKG_ROOT is not set; the MEGA SDK resolves its dependencies through vcpkg."
+        }
+    }
+    environment("MEGA_WORK_DIR", megaWorkDir.absolutePath)
+    environment("MEGA_NDK_ROOT", megaNdkRoot)
+    environment("MEGA_ABIS", megaAbis.joinToString(" "))
+    environment("MEGA_SDK_COMMIT", megaSdkCommit)
+    environment("VCPKG_ROOT", vcpkgRoot)
+    commandLine("bash", rootProject.file("scripts/build-mega-sdk.sh").absolutePath)
+}
+
 android {
     namespace = "wattsync.app"
     compileSdk {
@@ -40,8 +86,32 @@ android {
 
     sourceSets.getByName("main") {
         jniLibs.srcDir(cryptoJniLibs)
+        jniLibs.srcDir(megaWorkDir.resolve("jniLibs"))
+        java.srcDir(megaWorkDir.resolve("java"))
     }
 }
+
+val verifyMegaSdk = tasks.register("verifyMegaSdk") {
+    group = "verification"
+    description = "Checks libmega.so and the SWIG bindings were produced for every shipped ABI"
+    dependsOn(buildMegaSdk)
+    doLast {
+        if (skipMegaSdk.get()) {
+            logger.warn("skipMegaSdk=true: the APK will not contain libmega.so or the MEGA bindings")
+            return@doLast
+        }
+        val missing = megaAbis.filterNot { abi ->
+            File(megaWorkDir.resolve("jniLibs"), "$abi/libmega.so").isFile
+        }
+        check(missing.isEmpty()) { "libmega.so missing for $missing; the APK would ship without MEGA" }
+        val swig = File(megaWorkDir.resolve("java"), "nz/mega/sdk")
+        check(swig.isDirectory && swig.listFiles().orEmpty().isNotEmpty()) {
+            "the SWIG bindings are missing from $swig"
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(verifyMegaSdk) }
 
 dependencies {
     implementation(project(":core"))

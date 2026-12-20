@@ -41,9 +41,9 @@ Requirements:
 - The [MEGA SDK](https://github.com/meganz/sdk) toolchain for the MEGA backend: NDK r27b in `MEGA_NDK_ROOT`, a
   bootstrapped [vcpkg](https://github.com/microsoft/vcpkg) in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's
   build). `scripts/build-mega-sdk.sh` builds the pinned SDK for `arm64-v8a` and `x86_64` into `androidApp/build/mega`,
-  and the build **fails** without it; `-PskipMegaSdk=true` is the explicit opt-out. MEGA issues application keys per
-  client, so set `MEGA_APP_KEY` to yours when building: without it the app still builds and runs, but MEGA logins are
-  refused by MEGA.
+  and the build **fails** without it, because the app's MEGA adapter is written against those bindings and does not
+  compile without them. MEGA issues application keys per client, so set `MEGA_APP_KEY` to yours when building:
+  without it the app still builds and runs, but MEGA logins are refused by MEGA.
 
 The Gradle wrapper is pinned by SHA-256, so a build runs the distribution this repository actually reviewed.
 

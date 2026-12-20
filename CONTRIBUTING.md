@@ -21,6 +21,9 @@ away for a passing build.
   them on purpose, since an APK without `libwattsync_crypto.so` would crash as soon as a vault or filen account is
   used
 - Android SDK with `platforms;android-37.1`
+- The MEGA SDK toolchain, because the app's MEGA adapter is compiled against its bindings: NDK r27b in `MEGA_NDK_ROOT`,
+  a bootstrapped vcpkg in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's build). `MEGA_APP_KEY` supplies the
+  application key MEGA requires per client; an empty value builds but MEGA refuses the login.
 
 ## Build and test
 

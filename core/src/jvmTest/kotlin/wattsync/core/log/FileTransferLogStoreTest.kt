@@ -82,7 +82,7 @@ class FileTransferLogStoreTest {
     fun clearForPairKeepsRecordsItCannotDecode() = runTest {
         store.append(entry("pair-1", "a.txt"))
         val file = File(dir, "nested/transfer-log.jsonl")
-        file.appendText("{\"truncated\":")
+        file.appendText("{\"truncated\":\n")
         store.append(entry("pair-2", "b.txt"))
 
         store.clearForPair("pair-1")

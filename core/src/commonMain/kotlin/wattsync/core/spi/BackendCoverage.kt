@@ -71,6 +71,11 @@ object BackendCoverageRegistry {
             measurement = BackendMeasurement.CONFORMANCE,
         ),
         BackendCoverage(
+            backend = "wattsync.core.proton.ProtonDriveBackend",
+            measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
+            measurement = BackendMeasurement.CONFORMANCE,
+        ),
+        BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",
             measuredBy = "wattsync.core.vault.VaultBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,

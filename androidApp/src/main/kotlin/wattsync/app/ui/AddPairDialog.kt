@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -25,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import wattsync.core.model.BackendPreset
 import wattsync.app.AddPairRequest
 import wattsync.app.StoredEndpoint
 import wattsync.app.VaultMode
@@ -43,6 +46,8 @@ import wattsync.core.model.SyncMode
 fun AddPairDialog(
     onDismiss: () -> Unit,
     onAdd: (AddPairRequest) -> Unit,
+    presets: List<BackendPreset> = emptyList(),
+    onSavePreset: (StoredEndpoint, String) -> Unit = { _, _ -> },
 ) {
     var name by remember { mutableStateOf("") }
     var source by remember { mutableStateOf(StoredEndpoint()) }
@@ -61,6 +66,10 @@ fun AddPairDialog(
     var saveCredentials by remember { mutableStateOf(false) }
     var allowMassDeletion by remember { mutableStateOf(false) }
     var pickingSource by remember { mutableStateOf(true) }
+    var saveSourceAsPreset by remember { mutableStateOf(false) }
+    var saveTargetAsPreset by remember { mutableStateOf(false) }
+    var sourcePresetName by remember { mutableStateOf("") }
+    var targetPresetName by remember { mutableStateOf("") }
     val sourceCredentials = remember { CredentialState() }
     val targetCredentials = remember { CredentialState() }
     val context = LocalContext.current
@@ -123,6 +132,7 @@ fun AddPairDialog(
                         pickingSource = true
                         picker.launch(null)
                     },
+                    presets = presets,
                 )
                 sourceEndpointError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 VaultSection(
@@ -143,6 +153,7 @@ fun AddPairDialog(
                         pickingSource = false
                         picker.launch(null)
                     },
+                    presets = presets,
                 )
                 targetEndpointError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 VaultSection(
@@ -240,6 +251,37 @@ fun AddPairDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                Text("Save as a preset:", style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = saveSourceAsPreset,
+                        onCheckedChange = { saveSourceAsPreset = it },
+                    )
+                    Text("Source", style = MaterialTheme.typography.bodySmall)
+                    if (saveSourceAsPreset) {
+                        OutlinedTextField(
+                            value = sourcePresetName,
+                            onValueChange = { sourcePresetName = it },
+                            label = { Text("Preset name") },
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = saveTargetAsPreset,
+                        onCheckedChange = { saveTargetAsPreset = it },
+                    )
+                    Text("Target", style = MaterialTheme.typography.bodySmall)
+                    if (saveTargetAsPreset) {
+                        OutlinedTextField(
+                            value = targetPresetName,
+                            onValueChange = { targetPresetName = it },
+                            label = { Text("Preset name") },
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                        )
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = scheduleEnabled, onCheckedChange = { scheduleEnabled = it })
                     Text("Schedule periodic runs")
@@ -261,6 +303,12 @@ fun AddPairDialog(
         confirmButton = {
             TextButton(
                 onClick = {
+                    if (saveSourceAsPreset && sourcePresetName.isNotBlank()) {
+                        onSavePreset(source, sourcePresetName)
+                    }
+                    if (saveTargetAsPreset && targetPresetName.isNotBlank()) {
+                        onSavePreset(target, targetPresetName)
+                    }
                     onAdd(
                         AddPairRequest(
                             name = name,

@@ -15,6 +15,7 @@ import wattsync.core.log.DebugLog
 import wattsync.core.log.NoOpDebugLog
 import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
+import wattsync.core.model.SftpAuthMode
 import wattsync.core.model.EndpointRef
 import wattsync.core.model.PassphraseHandling
 import wattsync.core.model.SideEncryption

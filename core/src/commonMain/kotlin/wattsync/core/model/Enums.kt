@@ -35,3 +35,8 @@ enum class PassphraseHandling {
     CACHED_IN_SECRET_STORE,
     PROMPT_BEFORE_RUN,
 }
+
+enum class SftpAuthMode {
+    PASSWORD,
+    PRIVATE_KEY,
+}

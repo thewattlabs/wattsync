@@ -5,17 +5,12 @@ import wattsync.core.model.BackendType
 import wattsync.core.model.ConflictPolicy
 import wattsync.core.model.DeletionPolicy
 import wattsync.core.model.Schedule
+import wattsync.core.model.SftpAuthMode
 import wattsync.core.model.SyncMode
 
 enum class VaultMode {
     EXISTING,
     CREATE_NEW,
-}
-
-@Serializable
-enum class SftpAuthMode {
-    PASSWORD,
-    PRIVATE_KEY,
 }
 
 enum class CredentialKind {

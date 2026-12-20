@@ -1,6 +1,7 @@
 package wattsync.app
 
 import wattsync.core.model.BackendType
+import wattsync.core.model.SftpAuthMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

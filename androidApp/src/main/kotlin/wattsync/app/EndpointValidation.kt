@@ -1,6 +1,7 @@
 package wattsync.app
 
 import wattsync.core.model.BackendType
+import wattsync.core.model.SftpAuthMode
 
 fun BackendType.label(): String = when (this) {
     BackendType.LOCAL -> "Local"

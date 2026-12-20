@@ -117,9 +117,17 @@ val verifyMegaSdk = tasks.register("verifyMegaSdk") {
         }
         check(missing.isEmpty()) { "libmega.so missing for $missing; the APK would ship without MEGA" }
         val swig = File(megaWorkDir.resolve("java"), "nz/mega/sdk")
-        check(swig.isDirectory && swig.listFiles().orEmpty().isNotEmpty()) {
-            "the SWIG bindings are missing from $swig"
-        }
+        val required = listOf(
+            "MegaApiJava.java",
+            "MegaError.java",
+            "MegaNode.java",
+            "MegaRequest.java",
+            "MegaTransfer.java",
+            "MegaRequestListenerInterface.kt",
+            "MegaTransferListenerInterface.kt",
+        )
+        val absent = required.filterNot { File(swig, it).isFile }
+        check(absent.isEmpty()) { "the SWIG bindings in $swig are missing $absent" }
     }
 }
 

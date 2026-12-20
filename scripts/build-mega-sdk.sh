@@ -41,6 +41,12 @@ export ANDROID_NDK_HOME="${MEGA_NDK_ROOT}"
 export VCPKG_ROOT
 mkdir -p "${JNI_OUT}" "${JAVA_OUT}"
 
+# The listener interfaces the app implements are checked-in Kotlin sources, not SWIG output, and the
+# SDK's CMake build only stages the generated Java next to the library. Copy both, so the module
+# compiles against the same source tree the pin names.
+cp -f "${SDK_SRC}"/bindings/java/nz/mega/sdk/*.java "${JAVA_OUT}/"
+cp -f "${SDK_SRC}"/bindings/java/nz/mega/sdk/*.kt "${JAVA_OUT}/"
+
 for ABI in ${MEGA_ABIS}; do
     BUILD_DIR="${MEGA_WORK_DIR}/build-${ABI}"
     echo "=== MEGA SDK ${SDK_COMMIT} for ${ABI} ==="
@@ -65,4 +71,4 @@ done
 
 echo "=== produced ==="
 ls -la "${JNI_OUT}"/*/libmega.so
-echo "java classes: $(find "${JAVA_OUT}" -name '*.java' | wc -l)"
+echo "java classes: $(find "${JAVA_OUT}" -name '*.java' | wc -l), kotlin interfaces: $(find "${JAVA_OUT}" -name '*.kt' | wc -l)"

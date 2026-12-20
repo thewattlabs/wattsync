@@ -8,6 +8,13 @@ class MockWebDavServer {
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     val files = mutableMapOf<String, ByteArray>()
     val dirs = mutableSetOf<String>()
+
+    /**
+     * Paths that answer 403 to everything, which is how a test produces a path that exists but
+     * cannot be read — the difference between "unknown" and "absent" that the contract is about.
+     */
+    val deniedPaths = mutableSetOf<String>()
+
     var lastAuthorization: String? = null
 
     val port: Int get() = server.address.port
@@ -26,6 +33,10 @@ class MockWebDavServer {
         lastAuthorization = exchange.requestHeaders.getFirst("Authorization")
         val path = exchange.requestURI.path
         try {
+            if (path in deniedPaths) {
+                respond(exchange, 403)
+                return
+            }
             when (exchange.requestMethod) {
                 "PROPFIND" -> handlePropfind(exchange, path)
                 "GET" -> handleGet(exchange, path)
@@ -112,6 +123,9 @@ class MockWebDavServer {
 
     private fun handleDelete(exchange: HttpExchange, path: String) {
         val existed = files.remove(path) != null || dirs.remove(path)
+        val prefix = "$path/"
+        files.keys.filter { it.startsWith(prefix) }.forEach { files.remove(it) }
+        dirs.removeIf { it.startsWith(prefix) }
         respond(exchange, if (existed) 204 else 404)
     }
 

@@ -55,7 +55,11 @@ class WebDavBackend(
 
     private suspend fun collect(dir: String, out: MutableList<FileEntry>, visited: MutableSet<String>) {
         if (!visited.add(dir)) return
-        for (entry in propfind(dir, depth = 1)) {
+        val entries = propfind(dir, depth = 1)
+        if (entries.any { relativePath(it.href) == dir && !it.isCollection }) {
+            throw BackendException("not a directory: $dir")
+        }
+        for (entry in entries) {
             val rel = relativePath(entry.href) ?: continue
             if (rel.isEmpty() || rel == dir) continue
             if (dir.isNotEmpty() && !rel.startsWith("$dir/")) continue
@@ -101,6 +105,7 @@ class WebDavBackend(
 
     override suspend fun delete(path: String, recursive: Boolean) {
         val normalized = Paths.normalize(path)
+        if (!recursive) refuseNonEmptyCollection(normalized)
         val response = client.request(urlFor(normalized)) {
             method = HttpMethod.Delete
             applyAuth()
@@ -108,6 +113,32 @@ class WebDavBackend(
         val status = response.status.value
         if (status == 404) return
         requireSuccess(status, "DELETE $normalized")
+    }
+
+    /**
+     * DELETE on a collection removes it and everything inside, whatever the caller asked for, so the
+     * `recursive = false` case cannot be left to the server: the guard has to happen before the
+     * request. A path that does not exist needs no guard (the DELETE is a no-op), and a listing that
+     * fails for any other reason propagates rather than being read as "empty".
+     */
+    private suspend fun refuseNonEmptyCollection(normalized: String) {
+        if (normalized.isEmpty()) return
+        val self = try {
+            metadata(normalized)
+        } catch (notFound: NotFoundException) {
+            return
+        }
+        if (!self.isDirectory) return
+        val children = propfind(normalized, depth = 1).filter { entry ->
+            val relative = relativePath(entry.href)
+            relative != null && relative != normalized
+        }
+        if (children.isNotEmpty()) {
+            throw BackendException(
+                "refusing to delete the non-empty directory $normalized without recursive: " +
+                    "WebDAV removes the whole collection",
+            )
+        }
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {

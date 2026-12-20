@@ -51,6 +51,22 @@ class FileTransferLogStore(
         }
     }
 
+    override suspend fun clearForPair(pairId: String) {
+        synchronized(lock) {
+            if (!file.exists()) return
+            val survivors = file.readLines().filter { line ->
+                if (line.isBlank()) return@filter false
+                val entry = try {
+                    TransferLogCodec.decode(line)
+                } catch (e: Exception) {
+                    null
+                }
+                entry == null || entry.syncPairId != pairId
+            }
+            writeAtomically(file, survivors.joinToString("") { "$it\n" })
+        }
+    }
+
     private fun compact() {
         val survivors = mutableListOf<String>()
         file.forEachLine { line ->

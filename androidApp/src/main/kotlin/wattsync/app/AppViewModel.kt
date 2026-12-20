@@ -109,6 +109,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearHistory(pair: StoredPair) {
+        if (runningPairId.value == pair.id) {
+            warningMessage.value = "A sync run for this pair is in progress; clear the history after it finishes."
+            return
+        }
+        errorMessage.value = null
+        warningMessage.value = null
+        lastSummary.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                PairRunner(services).use { it.clearHistory(pair.id) }
+                lastSummary.value =
+                    "Cleared the sync history of \"${pair.name}\"; the next run is a full sync."
+            } catch (e: RunAlreadyInProgressException) {
+                warningMessage.value =
+                    "A sync run for this pair is in progress; clear the history after it finishes."
+            } catch (e: Exception) {
+                errorMessage.value = "Could not clear the sync history: ${e.message ?: "unknown error"}"
+            } finally {
+                refreshLog()
+            }
+        }
+    }
+
     fun refreshLog() {
         viewModelScope.launch(Dispatchers.IO) {
             try {

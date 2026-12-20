@@ -40,6 +40,13 @@ interface TransferLogStore {
     suspend fun entriesForPair(pairId: String): List<TransferLogEntry>
 
     suspend fun allEntries(): List<TransferLogEntry>
+
+    /**
+     * Removes [pairId]'s entries and keeps every other pair's, including records this version
+     * cannot decode: an unreadable line may belong to another pair, and dropping it would delete
+     * history that is not ours to delete.
+     */
+    suspend fun clearForPair(pairId: String)
 }
 
 class InMemoryTransferLogStore : TransferLogStore {
@@ -53,6 +60,10 @@ class InMemoryTransferLogStore : TransferLogStore {
         entries.filter { it.syncPairId == pairId }
 
     override suspend fun allEntries(): List<TransferLogEntry> = entries.toList()
+
+    override suspend fun clearForPair(pairId: String) {
+        entries.removeAll { it.syncPairId == pairId }
+    }
 }
 
 object TransferLogCodec {

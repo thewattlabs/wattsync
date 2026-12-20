@@ -31,6 +31,12 @@ interface SyncStateStore {
     suspend fun put(pairId: String, path: String, source: FileState, target: FileState)
 
     suspend fun remove(pairId: String, path: String)
+
+    /**
+     * Forgets every path of [pairId], so the next run compares hashes against nothing and treats
+     * the whole pair as new. Other pairs in the same file are untouched.
+     */
+    suspend fun clearForPair(pairId: String)
 }
 
 class InMemorySyncStateStore : SyncStateStore {
@@ -45,5 +51,9 @@ class InMemorySyncStateStore : SyncStateStore {
 
     override suspend fun remove(pairId: String, path: String) {
         pairs[pairId]?.remove(path)
+    }
+
+    override suspend fun clearForPair(pairId: String) {
+        pairs.remove(pairId)
     }
 }

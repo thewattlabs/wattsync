@@ -63,4 +63,41 @@ class FileTransferLogStoreTest {
     fun emptyWhenFileMissing() = runTest {
         assertEquals(0, store.allEntries().size)
     }
+
+    @Test
+    fun clearForPairKeepsOtherPairs() = runTest {
+        store.append(entry("pair-1", "a.txt"))
+        store.append(entry("pair-2", "b.txt"))
+        store.append(entry("pair-1", "c.txt"))
+
+        store.clearForPair("pair-1")
+
+        assertEquals(0, store.entriesForPair("pair-1").size)
+        assertEquals(listOf("b.txt"), store.entriesForPair("pair-2").map { it.relativePath })
+        assertEquals(listOf("b.txt"), FileTransferLogStore(File(dir, "nested/transfer-log.jsonl"))
+            .allEntries().map { it.relativePath })
+    }
+
+    @Test
+    fun clearForPairKeepsRecordsItCannotDecode() = runTest {
+        store.append(entry("pair-1", "a.txt"))
+        val file = File(dir, "nested/transfer-log.jsonl")
+        file.appendText("{\"truncated\":")
+        store.append(entry("pair-2", "b.txt"))
+
+        store.clearForPair("pair-1")
+
+        val text = file.readText()
+        assertTrue(text.contains("{\"truncated\":"), "an undecodable record was dropped: $text")
+        assertEquals(listOf("b.txt"), store.allEntries().map { it.relativePath })
+        assertEquals(emptyList(), dir.resolve("nested").listFiles().orEmpty()
+            .map { it.name }.filter { it.endsWith(".tmp") })
+    }
+
+    @Test
+    fun clearForPairOnMissingFileDoesNothing() = runTest {
+        store.clearForPair("pair-1")
+
+        assertEquals(0, store.allEntries().size)
+    }
 }

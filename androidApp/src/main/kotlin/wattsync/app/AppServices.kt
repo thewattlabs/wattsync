@@ -5,6 +5,7 @@ import java.io.File
 import wattsync.core.log.FileTransferLogStore
 import wattsync.core.secrets.AndroidKeystoreSecretStore
 import wattsync.core.state.FileSyncStateStore
+import wattsync.core.sync.PairRunLock
 
 /**
  * The app's durable stores, created once per process.
@@ -20,10 +21,12 @@ class AppServices private constructor(val context: Context) {
     val transferLog = FileTransferLogStore(File(context.filesDir, TRANSFER_LOG_FILE))
     val syncState = FileSyncStateStore(File(context.filesDir, SYNC_STATE_FILE))
     val secrets = AndroidKeystoreSecretStore(context)
+    val runLock = PairRunLock(File(context.filesDir, LOCKS_DIR))
 
     companion object {
         const val TRANSFER_LOG_FILE = "transfer-log.jsonl"
         const val SYNC_STATE_FILE = "sync-state.json"
+        const val LOCKS_DIR = "locks"
 
         @Volatile
         private var instance: AppServices? = null

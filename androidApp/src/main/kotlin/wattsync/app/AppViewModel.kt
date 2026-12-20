@@ -5,22 +5,20 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import wattsync.core.log.FileTransferLogStore
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.sync.RunAlreadyInProgressException
 import wattsync.core.model.BackendType
-import wattsync.core.secrets.AndroidKeystoreSecretStore
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context = application
-    private val pairStore = PairStore(context)
-    private val logStore = FileTransferLogStore(File(context.filesDir, "transfer-log.jsonl"))
-    private val secretStore = AndroidKeystoreSecretStore(context)
+    private val services = AppServices.of(application)
+    private val pairStore = services.pairs
+    private val logStore = services.transferLog
+    private val secretStore = services.secrets
 
     val pairs = mutableStateListOf<StoredPair>()
     val logEntries = mutableStateListOf<TransferLogEntry>()

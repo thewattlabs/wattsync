@@ -11,7 +11,7 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
 
     override suspend fun doWork(): Result {
         val pairId = inputData.getString(KEY_PAIR_ID) ?: return Result.failure()
-        val pair = PairStore(applicationContext).load().firstOrNull { it.id == pairId }
+        val pair = AppServices.of(applicationContext).pairs.load().firstOrNull { it.id == pairId }
             ?: return Result.failure()
         return PairRunner(applicationContext).use { runner ->
             try {

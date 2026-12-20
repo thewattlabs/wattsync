@@ -1,0 +1,53 @@
+package wattsync.core.mega
+
+/**
+ * One node in a MEGA account, addressed by its full path from the account root.
+ *
+ * [path] is `/`-separated and never starts with `/`, matching the `Backend` contract, so an adapter
+ * can hand the SDK's node tree through without inventing a second path language.
+ */
+data class MegaNode(
+    val path: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val modifiedAtEpochMillis: Long?,
+)
+
+/**
+ * The MEGA operations [`MegaBackend`] depends on.
+ *
+ * The split is deliberate: everything that can be got wrong about *paths* — recursion, the root the
+ * pair points at, refusals, "absent" versus "unreadable" — lives in [`MegaBackend`] and is measured
+ * by `BackendConformance` against an in-memory gateway. The SWIG-backed implementation of this
+ * interface is the only part that needs the SDK, the native library and a real account, and it does
+ * nothing but translate.
+ *
+ * An absent path is `null` from [node] and an empty list from [children]. A path that exists but
+ * cannot be read throws: the same distinction every other backend is measured on, which is what the
+ * conformance suite's denied-listing case asserts.
+ */
+interface MegaGateway {
+
+    /** Authenticates and fetches the node tree; throws on any failure. */
+    suspend fun connect()
+
+    /** The node at [path], or `null` when there is none. The root is a directory at `""`. */
+    suspend fun node(path: String): MegaNode?
+
+    /** The direct children of the directory at [path]; empty when it has none. */
+    suspend fun children(path: String): List<MegaNode>
+
+    suspend fun download(path: String): ByteArray
+
+    suspend fun upload(path: String, content: ByteArray)
+
+    suspend fun createFolder(path: String)
+
+    /** Removes [path] and everything below it. MEGA keeps it in the rubbish bin. */
+    suspend fun remove(path: String)
+
+    /** Moves [sourcePath] to [targetPath], replacing whatever is there. */
+    suspend fun move(sourcePath: String, targetPath: String)
+
+    suspend fun close()
+}

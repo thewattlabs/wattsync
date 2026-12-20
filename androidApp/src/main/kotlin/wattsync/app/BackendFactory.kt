@@ -7,6 +7,7 @@ import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
+import wattsync.core.model.SftpAuthMode
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
 import wattsync.core.spi.Backend

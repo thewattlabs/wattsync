@@ -3,12 +3,10 @@ package wattsync.app
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import io.ktor.client.HttpClient
-import java.io.Closeable
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
-import wattsync.core.model.SftpAuthMode
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
 import wattsync.core.spi.Backend
@@ -17,10 +15,15 @@ import wattsync.core.vault.VaultBackend
 import wattsync.core.vault.VaultManager
 import wattsync.core.webdav.WebDavBackend
 
-/** A backend together with the sockets behind it, so a caller can always close what it opened. */
-class OpenedBackend(val backend: Backend, private val closeables: List<Closeable>) : Closeable {
-    override fun close() {
-        closeables.forEach { runCatching { it.close() } }
+/**
+ * A backend together with the sockets behind it, so a caller can always close what it opened.
+ *
+ * Closing is suspending because an SFTP session disconnects off the calling thread; there is no
+ * non-suspending `Closeable` shape this can honestly implement.
+ */
+class OpenedBackend(val backend: Backend, private val onClose: List<suspend () -> Unit>) {
+    suspend fun close() {
+        onClose.forEach { close -> runCatching { close() } }
     }
 }
 
@@ -42,7 +45,7 @@ class BackendFactory(private val services: AppServices, private val client: Http
         credentials: RunCredentials = RunCredentials(),
         allowVaultCreation: Boolean = false,
     ): OpenedBackend {
-        val closeables = mutableListOf<Closeable>()
+        val closeables = mutableListOf<suspend () -> Unit>()
         try {
             val inner = create(pair, endpoint, side, credentials, closeables)
             val vaulted = if (side == PairRunner.SOURCE_SIDE) pair.sourceVault else pair.targetVault
@@ -55,7 +58,7 @@ class BackendFactory(private val services: AppServices, private val client: Http
             )
             return OpenedBackend(VaultBackend(inner, vault), closeables.toList())
         } catch (e: Exception) {
-            closeables.forEach { runCatching { it.close() } }
+            closeables.forEach { close -> runCatching { close() } }
             throw e
         }
     }
@@ -65,7 +68,7 @@ class BackendFactory(private val services: AppServices, private val client: Http
         endpoint: StoredEndpoint,
         side: String,
         credentials: RunCredentials,
-        closeables: MutableList<Closeable>,
+        closeables: MutableList<suspend () -> Unit>,
     ): Backend = when (endpoint.type) {
         BackendType.LOCAL -> {
             val root = DocumentFile.fromTreeUri(services.context, Uri.parse(endpoint.location))
@@ -130,7 +133,7 @@ class BackendFactory(private val services: AppServices, private val client: Http
                     rootPath = endpoint.rootPath.ifBlank { "/" },
                 )
             }
-            SftpBackend(config).also { closeables.add(it) }
+            SftpBackend(config).also { backend -> closeables.add { backend.close() } }
         }
     }
 

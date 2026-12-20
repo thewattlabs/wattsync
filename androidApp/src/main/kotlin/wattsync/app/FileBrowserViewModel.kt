@@ -8,9 +8,9 @@ import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
-import java.io.Closeable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import wattsync.core.spi.Backend
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.listChildren
@@ -59,8 +59,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private var backend: OpenedBackend? = null
 
     fun open(pair: StoredPair, side: String) {
-        closeBackend()
         viewModelScope.launch(Dispatchers.IO) {
+            closeBackend()
             isLoading.value = true
             errorMessage.value = null
             searchResults.clear()
@@ -126,7 +126,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun close() {
-        closeBackend()
+        viewModelScope.launch(Dispatchers.IO) { closeBackend() }
         clearEntries()
         searchResults.clear()
         searchQuery.value = ""
@@ -142,8 +142,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
-        closeBackend()
+        val opened = backend
+        backend = null
         client.close()
+        if (opened != null) runBlocking { opened.close() }
     }
 
     private suspend fun loadDirectory(target: Backend, path: String) {
@@ -167,8 +169,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         entries.clear()
     }
 
-    private fun closeBackend() {
-        (backend as? Closeable)?.let { runCatching { it.close() } }
+    private suspend fun closeBackend() {
+        val opened = backend
         backend = null
+        opened?.close()
     }
 }

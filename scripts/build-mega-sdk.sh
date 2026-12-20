@@ -41,10 +41,20 @@ export ANDROID_NDK_HOME="${MEGA_NDK_ROOT}"
 export VCPKG_ROOT
 mkdir -p "${JNI_OUT}" "${JAVA_OUT}"
 
-# The two listener interfaces the adapter implements are checked-in Kotlin sources, not SWIG output,
-# and the SDK's CMake build only stages the Java it generates. Copy exactly those two: the rest of
-# that directory is Android glue (GfxProcessor, MegaApiAndroid) that needs AndroidX and is not part
-# of a library build.
+# The SDK's CMake build stages only the Java it generates, but the class the app drives — MegaApiJava,
+# with its Delegate* listeners — is hand-written in the source tree, together with a few Android and
+# Swing helpers that need platform libraries an app module is not a place to build. Copy the portable
+# sources and skip anything that imports Android, AWT or Swing, so the module never compiles glue it
+# does not use.
+for source in "${SDK_SRC}"/bindings/java/nz/mega/sdk/*.java; do
+    if grep -qE '^import (android|androidx|java\.awt|javax\.swing)\.' "${source}"; then
+        continue
+    fi
+    cp -f "${source}" "${JAVA_OUT}/"
+done
+
+# The two listener interfaces the adapter implements are Kotlin instead of SWIG output, so the app
+# module compiles them from the generated directory.
 for interface in MegaRequestListenerInterface MegaTransferListenerInterface; do
     cp -f "${SDK_SRC}/bindings/java/nz/mega/sdk/${interface}.kt" "${JAVA_OUT}/"
 done

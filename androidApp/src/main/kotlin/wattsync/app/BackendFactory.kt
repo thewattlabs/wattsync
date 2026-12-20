@@ -2,7 +2,6 @@ package wattsync.app
 
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
-import io.ktor.client.HttpClient
 import wattsync.core.filen.FilenBackend
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.local.SafLocalBackend
@@ -15,6 +14,28 @@ import wattsync.core.vault.JniVaultCrypto
 import wattsync.core.vault.VaultBackend
 import wattsync.core.vault.VaultManager
 import wattsync.core.webdav.WebDavBackend
+
+/**
+ * The construction path one [BackendType] takes.
+ *
+ * It exists so the mapping is a value a unit test can check, rather than a `when` buried in a
+ * method that needs an Android `Context` to run. There is deliberately no "unsupported" member:
+ * [backendKindFor] is exhaustive over [BackendType], so adding a type without a backend is a
+ * compile error instead of a runtime surprise.
+ */
+internal enum class BackendKind {
+    SAF,
+    WEBDAV,
+    FILEN,
+    SFTP,
+}
+
+internal fun backendKindFor(type: BackendType): BackendKind = when (type) {
+    BackendType.LOCAL -> BackendKind.SAF
+    BackendType.WEBDAV -> BackendKind.WEBDAV
+    BackendType.FILEN_IO -> BackendKind.FILEN
+    BackendType.SFTP -> BackendKind.SFTP
+}
 
 /**
  * A backend together with the sockets behind it, so a caller can always close what it opened.
@@ -37,7 +58,7 @@ class OpenedBackend(val backend: Backend, private val onClose: List<suspend () -
  * a browse that initialised a vault would write a masterkey because a user looked at a screen. The
  * flag is the difference, so it is a parameter rather than a copy of the logic.
  */
-class BackendFactory(private val services: AppServices, private val client: HttpClient) {
+class BackendFactory(private val services: AppServices) {
 
     suspend fun open(
         pair: StoredPair,
@@ -70,19 +91,19 @@ class BackendFactory(private val services: AppServices, private val client: Http
         side: String,
         credentials: RunCredentials,
         closeables: MutableList<suspend () -> Unit>,
-    ): Backend = when (endpoint.type) {
-        BackendType.LOCAL -> {
+    ): Backend = when (backendKindFor(endpoint.type)) {
+        BackendKind.SAF -> {
             val root = DocumentFile.fromTreeUri(services.context, Uri.parse(endpoint.location))
                 ?: throw IllegalStateException("Invalid $side local folder")
             SafLocalBackend(services.context, root)
         }
-        BackendType.WEBDAV -> {
+        BackendKind.WEBDAV -> {
             val password = passwordFor(credentials, side)
                 ?: services.secrets.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
                 ?: if (side == PairRunner.TARGET_SIDE) services.secrets.get(secretKey(pair.id)) else null
-            WebDavBackend(client, endpoint.location, endpoint.username, password)
+            WebDavBackend(services.http, endpoint.location, endpoint.username, password)
         }
-        BackendType.FILEN_IO -> {
+        BackendKind.FILEN -> {
             val username = endpoint.username?.takeIf { it.isNotBlank() }
                 ?: throw MissingCredentialException("Filen email is missing for the $side side")
             val password = passwordFor(credentials, side)
@@ -91,7 +112,7 @@ class BackendFactory(private val services: AppServices, private val client: Http
                     "Filen password is missing for the $side side; enter it and save it in Keystore",
                 )
             FilenBackend.connect(
-                client,
+                services.http,
                 JniFilenCrypto(),
                 username,
                 password,
@@ -99,7 +120,7 @@ class BackendFactory(private val services: AppServices, private val client: Http
                 rootPath = endpoint.rootPath,
             )
         }
-        BackendType.SFTP -> {
+        BackendKind.SFTP -> {
             val username = endpoint.username?.takeIf { it.isNotBlank() }
                 ?: throw MissingCredentialException("SFTP username is missing for the $side side")
             val fingerprint = endpoint.hostKeyFingerprint

@@ -173,8 +173,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 storeCredentials(pair.id, pair.sourceConfig(), PairRunner.SOURCE_SIDE, credentials, true, saveCredentials)
                 storeCredentials(pair.id, pair.targetConfig(), PairRunner.TARGET_SIDE, credentials, false, saveCredentials)
-                lastSummary.value = PairRunner(services, services.debugLog())
-                    .use { it.run(pair, credentials) }
+                lastSummary.value = PairRunner(services, services.debugLog()).run(pair, credentials)
             } catch (e: RunAlreadyInProgressException) {
                 warningMessage.value = "This pair is already running (scheduled run in progress)."
             } catch (e: Exception) {
@@ -197,7 +196,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSummary.value = null
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                PairRunner(services, services.debugLog()).use { it.clearHistory(pair.id) }
+                PairRunner(services, services.debugLog()).clearHistory(pair.id)
                 lastSummary.value =
                     "Cleared the sync history of \"${pair.name}\"; the next run is a full sync."
             } catch (e: RunAlreadyInProgressException) {

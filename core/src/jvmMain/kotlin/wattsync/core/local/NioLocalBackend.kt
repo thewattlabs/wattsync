@@ -22,7 +22,7 @@ class NioLocalBackend(private val root: File) : Backend {
 
     override suspend fun list(path: String): List<FileEntry> {
         val dir = resolve(path)
-        if (!dir.exists()) return emptyList()
+        if (!dir.exists()) throw NotFoundException("not found: $path")
         if (!dir.isDirectory) throw BackendException("not a directory: $path")
         val out = mutableListOf<FileEntry>()
         val visited = mutableSetOf<String>()

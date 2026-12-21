@@ -1,6 +1,8 @@
+use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass};
-use jni::sys::{jboolean, jbyteArray, jint, JNI_FALSE, JNI_TRUE};
-use jni::JNIEnv;
+use jni::strings::JNIString;
+use jni::sys::{jboolean, jint, JNI_FALSE, JNI_TRUE};
+use jni::{jni_str, Env, EnvUnowned};
 
 use crate::filen;
 use crate::proton;
@@ -9,43 +11,52 @@ use crate::vault;
 use crate::vault::names;
 use crate::vault::RAW_KEY_LEN;
 
-fn to_jbyte_array(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
-    match env.byte_array_from_slice(bytes) {
-        Ok(array) => array.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+fn to_jbyte_array<'local>(
+    env: &mut Env<'local>,
+    bytes: &[u8],
+) -> jni::errors::Result<JByteArray<'local>> {
+    env.byte_array_from_slice(bytes)
 }
 
-fn get_bytes(env: &mut JNIEnv, array: &JByteArray) -> Result<Vec<u8>, ()> {
+fn get_bytes<'local>(env: &mut Env<'local>, array: &JByteArray<'local>) -> Result<Vec<u8>, ()> {
     env.convert_byte_array(array).map_err(|_| ())
 }
 
-fn missing_argument(env: &mut JNIEnv) -> jbyteArray {
-    let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
-    std::ptr::null_mut()
+fn missing_argument<'local, T>(env: &mut Env<'local>) -> jni::errors::Result<T> {
+    let _ = env.throw_new(
+        jni_str!("java/lang/IllegalArgumentException"),
+        JNIString::new("invalid JNI argument"),
+    );
+    Err(jni::errors::Error::JavaException)
 }
 
-fn get_string(env: &mut JNIEnv, array: &JByteArray) -> Result<String, ()> {
+fn get_string<'local>(env: &mut Env<'local>, array: &JByteArray<'local>) -> Result<String, ()> {
     let bytes = get_bytes(env, array)?;
     String::from_utf8(bytes).map_err(|_| ())
 }
 
-fn get_raw_key(env: &mut JNIEnv, array: &JByteArray) -> Result<[u8; RAW_KEY_LEN], ()> {
+fn get_raw_key<'local>(
+    env: &mut Env<'local>,
+    array: &JByteArray<'local>,
+) -> Result<[u8; RAW_KEY_LEN], ()> {
     let bytes = get_bytes(env, array)?;
     bytes.try_into().map_err(|_| ())
 }
 
-fn respond(env: &mut JNIEnv, result: Result<Vec<u8>, crate::error::CryptoError>) -> jbyteArray {
+fn respond<'local>(
+    env: &mut Env<'local>,
+    result: Result<Vec<u8>, crate::error::CryptoError>,
+) -> jni::errors::Result<JByteArray<'local>> {
     match result {
         Ok(bytes) => to_jbyte_array(env, &bytes),
         Err(e) => fail(env, e),
     }
 }
 
-fn respond_string(
-    env: &mut JNIEnv,
+fn respond_string<'local>(
+    env: &mut Env<'local>,
     result: Result<String, crate::error::CryptoError>,
-) -> jbyteArray {
+) -> jni::errors::Result<JByteArray<'local>> {
     match result {
         Ok(s) => to_jbyte_array(env, s.as_bytes()),
         Err(e) => fail(env, e),
@@ -54,190 +65,24 @@ fn respond_string(
 
 /// Surfaces the concrete crypto error to Kotlin instead of returning a bare `null`, so callers can
 /// tell a wrong passphrase from a corrupt file or an unsupported format.
-fn fail(env: &mut JNIEnv, error: crate::error::CryptoError) -> jbyteArray {
-    let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
-    std::ptr::null_mut()
+///
+/// The pending exception is handed back as an error so the policy that finishes the native method
+/// sees it already thrown and does not replace it with its own `RuntimeException`.
+fn fail<'local>(
+    env: &mut Env<'local>,
+    error: crate::error::CryptoError,
+) -> jni::errors::Result<JByteArray<'local>> {
+    let _ = env.throw_new(
+        jni_str!("java/lang/IllegalStateException"),
+        JNIString::new(error.to_string()),
+    );
+    Err(jni::errors::Error::JavaException)
 }
 
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_createVault(
-    mut env: JNIEnv,
-    _class: JClass,
-    passphrase: JByteArray,
-) -> jbyteArray {
-    let passphrase = match get_string(&mut env, &passphrase) {
-        Ok(p) => p,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(&mut env, vault::create_vault(&passphrase))
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_unlockVault(
-    mut env: JNIEnv,
-    _class: JClass,
-    masterkey_file: JByteArray,
-    vault_config_file: JByteArray,
-    passphrase: JByteArray,
-) -> jbyteArray {
-    let masterkey_file = match get_string(&mut env, &masterkey_file) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let vault_config_file = match get_string(&mut env, &vault_config_file) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let passphrase = match get_string(&mut env, &passphrase) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(
-        &mut env,
-        vault::unlock_vault(&masterkey_file, &vault_config_file, &passphrase),
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_hashDirectoryId(
-    mut env: JNIEnv,
-    _class: JClass,
-    raw_key: JByteArray,
-    dir_id: JByteArray,
-) -> jbyteArray {
-    let raw_key = match get_raw_key(&mut env, &raw_key) {
-        Ok(k) => k,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let dir_id = match get_string(&mut env, &dir_id) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(&mut env, names::hash_directory_id(&raw_key, &dir_id))
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptName(
-    mut env: JNIEnv,
-    _class: JClass,
-    raw_key: JByteArray,
-    dir_id: JByteArray,
-    cleartext_name: JByteArray,
-) -> jbyteArray {
-    let raw_key = match get_raw_key(&mut env, &raw_key) {
-        Ok(k) => k,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let dir_id = match get_string(&mut env, &dir_id) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let cleartext_name = match get_string(&mut env, &cleartext_name) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(
-        &mut env,
-        names::encrypt_name(&raw_key, &dir_id, &cleartext_name),
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptName(
-    mut env: JNIEnv,
-    _class: JClass,
-    raw_key: JByteArray,
-    dir_id: JByteArray,
-    ciphertext_name: JByteArray,
-) -> jbyteArray {
-    let raw_key = match get_raw_key(&mut env, &raw_key) {
-        Ok(k) => k,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let dir_id = match get_string(&mut env, &dir_id) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let ciphertext_name = match get_string(&mut env, &ciphertext_name) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(
-        &mut env,
-        names::decrypt_name(&raw_key, &dir_id, &ciphertext_name),
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_shortenName(
-    mut env: JNIEnv,
-    _class: JClass,
-    ciphertext_name: JByteArray,
-) -> jbyteArray {
-    let ciphertext_name = match get_string(&mut env, &ciphertext_name) {
-        Ok(s) => s,
-        Err(_) => return missing_argument(&mut env),
-    };
-    to_jbyte_array(&mut env, names::shorten_name(&ciphertext_name).as_bytes())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptFileContent(
-    mut env: JNIEnv,
-    _class: JClass,
-    raw_key: JByteArray,
-    plaintext: JByteArray,
-) -> jbyteArray {
-    let raw_key = match get_raw_key(&mut env, &raw_key) {
-        Ok(k) => k,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let plaintext = match get_bytes(&mut env, &plaintext) {
-        Ok(b) => b,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let (enc_key, _) = vault::split_raw_key(&raw_key);
-    respond(
-        &mut env,
-        vault::file::encrypt_file_content(enc_key, &plaintext),
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptFileContent(
-    mut env: JNIEnv,
-    _class: JClass,
-    raw_key: JByteArray,
-    ciphertext: JByteArray,
-) -> jbyteArray {
-    let raw_key = match get_raw_key(&mut env, &raw_key) {
-        Ok(k) => k,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let ciphertext = match get_bytes(&mut env, &ciphertext) {
-        Ok(b) => b,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let (enc_key, _) = vault::split_raw_key(&raw_key);
-    respond(
-        &mut env,
-        vault::file::decrypt_file_content(enc_key, &ciphertext),
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_randomBytes(
-    mut env: JNIEnv,
-    _class: JClass,
-    length: jint,
-) -> jbyteArray {
-    if !(0..=1024).contains(&length) {
-        return std::ptr::null_mut();
-    }
-    to_jbyte_array(&mut env, &vault::random_bytes(length as usize))
-}
-
-fn optional_bytes(env: &mut JNIEnv, array: &JByteArray) -> Result<Option<Vec<u8>>, ()> {
+fn optional_bytes<'local>(
+    env: &mut Env<'local>,
+    array: &JByteArray<'local>,
+) -> Result<Option<Vec<u8>>, ()> {
     let bytes = get_bytes(env, array)?;
     if bytes.is_empty() {
         Ok(None)
@@ -251,451 +96,725 @@ fn valid_random_length(length: jint) -> bool {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_deriveAuth(
-    mut env: JNIEnv,
-    _class: JClass,
-    password: JByteArray,
-    salt: JByteArray,
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_createVault<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    passphrase: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let passphrase = match get_string(env, &passphrase) {
+                Ok(p) => p,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(env, vault::create_vault(&passphrase))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_unlockVault<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    masterkey_file: JByteArray<'local>,
+    vault_config_file: JByteArray<'local>,
+    passphrase: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let masterkey_file = match get_string(env, &masterkey_file) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            let vault_config_file = match get_string(env, &vault_config_file) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            let passphrase = match get_string(env, &passphrase) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                vault::unlock_vault(&masterkey_file, &vault_config_file, &passphrase),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_hashDirectoryId<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    raw_key: JByteArray<'local>,
+    dir_id: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let raw_key = match get_raw_key(env, &raw_key) {
+                Ok(k) => k,
+                Err(_) => return missing_argument(env),
+            };
+            let dir_id = match get_string(env, &dir_id) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(env, names::hash_directory_id(&raw_key, &dir_id))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptName<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    raw_key: JByteArray<'local>,
+    dir_id: JByteArray<'local>,
+    cleartext_name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let raw_key = match get_raw_key(env, &raw_key) {
+                Ok(k) => k,
+                Err(_) => return missing_argument(env),
+            };
+            let dir_id = match get_string(env, &dir_id) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            let cleartext_name = match get_string(env, &cleartext_name) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(env, names::encrypt_name(&raw_key, &dir_id, &cleartext_name))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptName<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    raw_key: JByteArray<'local>,
+    dir_id: JByteArray<'local>,
+    ciphertext_name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let raw_key = match get_raw_key(env, &raw_key) {
+                Ok(k) => k,
+                Err(_) => return missing_argument(env),
+            };
+            let dir_id = match get_string(env, &dir_id) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            let ciphertext_name = match get_string(env, &ciphertext_name) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                names::decrypt_name(&raw_key, &dir_id, &ciphertext_name),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_shortenName<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    ciphertext_name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let ciphertext_name = match get_string(env, &ciphertext_name) {
+                Ok(s) => s,
+                Err(_) => return missing_argument(env),
+            };
+            to_jbyte_array(env, names::shorten_name(&ciphertext_name).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_encryptFileContent<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    raw_key: JByteArray<'local>,
+    plaintext: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let raw_key = match get_raw_key(env, &raw_key) {
+                Ok(k) => k,
+                Err(_) => return missing_argument(env),
+            };
+            let plaintext = match get_bytes(env, &plaintext) {
+                Ok(b) => b,
+                Err(_) => return missing_argument(env),
+            };
+            let (enc_key, _) = vault::split_raw_key(&raw_key);
+            respond(env, vault::file::encrypt_file_content(enc_key, &plaintext))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptFileContent<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    raw_key: JByteArray<'local>,
+    ciphertext: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let raw_key = match get_raw_key(env, &raw_key) {
+                Ok(k) => k,
+                Err(_) => return missing_argument(env),
+            };
+            let ciphertext = match get_bytes(env, &ciphertext) {
+                Ok(b) => b,
+                Err(_) => return missing_argument(env),
+            };
+            let (enc_key, _) = vault::split_raw_key(&raw_key);
+            respond(env, vault::file::decrypt_file_content(enc_key, &ciphertext))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_randomBytes<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    length: jint,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            if !(0..=1024).contains(&length) {
+                return Ok(JByteArray::null());
+            }
+            to_jbyte_array(env, &vault::random_bytes(length as usize))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_deriveAuth<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    password: JByteArray<'local>,
+    salt: JByteArray<'local>,
     auth_version: jint,
-) -> jbyteArray {
-    let password = match get_string(&mut env, &password) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let salt = match get_string(&mut env, &salt) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let result = filen::derive_auth(&password, &salt, auth_version as u32).and_then(|auth| {
-        serde_json::to_string(&auth)
-            .map_err(|e| crate::error::CryptoError::InvalidInput(format!("json: {e}")))
-    });
-    respond_string(&mut env, result)
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let password = match get_string(env, &password) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let salt = match get_string(env, &salt) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let result =
+                filen::derive_auth(&password, &salt, auth_version as u32).and_then(|auth| {
+                    serde_json::to_string(&auth)
+                        .map_err(|e| crate::error::CryptoError::InvalidInput(format!("json: {e}")))
+                });
+            respond_string(env, result)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_encryptMetadata(
-    mut env: JNIEnv,
-    _class: JClass,
-    plaintext: JByteArray,
-    key: JByteArray,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_encryptMetadata<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    plaintext: JByteArray<'local>,
+    key: JByteArray<'local>,
     version: jint,
-    nonce: JByteArray,
-) -> jbyteArray {
-    let plaintext = match get_string(&mut env, &plaintext) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let key = match get_string(&mut env, &key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let nonce = match optional_bytes(&mut env, &nonce) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(
-        &mut env,
-        filen::encrypt_metadata(&plaintext, &key, version as u32, nonce.as_deref()),
-    )
+    nonce: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let plaintext = match get_string(env, &plaintext) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key = match get_string(env, &key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let nonce = match optional_bytes(env, &nonce) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                filen::encrypt_metadata(&plaintext, &key, version as u32, nonce.as_deref()),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_decryptMetadata(
-    mut env: JNIEnv,
-    _class: JClass,
-    encrypted: JByteArray,
-    key: JByteArray,
-) -> jbyteArray {
-    let encrypted = match get_string(&mut env, &encrypted) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let key = match get_string(&mut env, &key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(&mut env, filen::decrypt_metadata(&encrypted, &key))
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_decryptMetadata<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    encrypted: JByteArray<'local>,
+    key: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let encrypted = match get_string(env, &encrypted) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key = match get_string(env, &key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(env, filen::decrypt_metadata(&encrypted, &key))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_encryptData(
-    mut env: JNIEnv,
-    _class: JClass,
-    plaintext: JByteArray,
-    key: JByteArray,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_encryptData<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    plaintext: JByteArray<'local>,
+    key: JByteArray<'local>,
     version: jint,
-    nonce: JByteArray,
-) -> jbyteArray {
-    let plaintext = match get_bytes(&mut env, &plaintext) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let key = match get_string(&mut env, &key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let nonce = match optional_bytes(&mut env, &nonce) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond(
-        &mut env,
-        filen::encrypt_data(&plaintext, &key, version as u32, nonce.as_deref()),
-    )
+    nonce: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let plaintext = match get_bytes(env, &plaintext) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key = match get_string(env, &key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let nonce = match optional_bytes(env, &nonce) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond(
+                env,
+                filen::encrypt_data(&plaintext, &key, version as u32, nonce.as_deref()),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_decryptData(
-    mut env: JNIEnv,
-    _class: JClass,
-    ciphertext: JByteArray,
-    key: JByteArray,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_decryptData<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    ciphertext: JByteArray<'local>,
+    key: JByteArray<'local>,
     version: jint,
-) -> jbyteArray {
-    let ciphertext = match get_bytes(&mut env, &ciphertext) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let key = match get_string(&mut env, &key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond(
-        &mut env,
-        filen::decrypt_data(&ciphertext, &key, version as u32),
-    )
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let ciphertext = match get_bytes(env, &ciphertext) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key = match get_string(env, &key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond(env, filen::decrypt_data(&ciphertext, &key, version as u32))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_hashName(
-    mut env: JNIEnv,
-    _class: JClass,
-    name: JByteArray,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_hashName<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    name: JByteArray<'local>,
     auth_version: jint,
-    hmac_key: JByteArray,
-) -> jbyteArray {
-    let name = match get_string(&mut env, &name) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let hmac_key = match optional_bytes(&mut env, &hmac_key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond_string(
-        &mut env,
-        filen::hash_name(&name, auth_version as u32, hmac_key.as_deref()),
-    )
+    hmac_key: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let name = match get_string(env, &name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let hmac_key = match optional_bytes(env, &hmac_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                filen::hash_name(&name, auth_version as u32, hmac_key.as_deref()),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_deriveHmacKey(
-    mut env: JNIEnv,
-    _class: JClass,
-    private_key: JByteArray,
-) -> jbyteArray {
-    let private_key = match get_string(&mut env, &private_key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    respond(&mut env, filen::derive_hmac_key(&private_key))
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_deriveHmacKey<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    private_key: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let private_key = match get_string(env, &private_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond(env, filen::derive_hmac_key(&private_key))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_sha512Hex(
-    mut env: JNIEnv,
-    _class: JClass,
-    data: JByteArray,
-) -> jbyteArray {
-    let data = match get_bytes(&mut env, &data) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    to_jbyte_array(&mut env, filen::sha512_hex(&data).as_bytes())
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_sha512Hex<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    data: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let data = match get_bytes(env, &data) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            to_jbyte_array(env, filen::sha512_hex(&data).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_blake3Hex(
-    mut env: JNIEnv,
-    _class: JClass,
-    data: JByteArray,
-) -> jbyteArray {
-    let data = match get_bytes(&mut env, &data) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    to_jbyte_array(&mut env, filen::blake3_hex(&data).as_bytes())
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_blake3Hex<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    data: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let data = match get_bytes(env, &data) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            to_jbyte_array(env, filen::blake3_hex(&data).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomBytes(
-    mut env: JNIEnv,
-    _class: JClass,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomBytes<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
     length: jint,
-) -> jbyteArray {
-    if !valid_random_length(length) {
-        return std::ptr::null_mut();
-    }
-    to_jbyte_array(&mut env, &filen::random_bytes(length as usize))
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            if !valid_random_length(length) {
+                return Ok(JByteArray::null());
+            }
+            to_jbyte_array(env, &filen::random_bytes(length as usize))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomString(
-    mut env: JNIEnv,
-    _class: JClass,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomString<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
     length: jint,
-) -> jbyteArray {
-    if !valid_random_length(length) {
-        return std::ptr::null_mut();
-    }
-    to_jbyte_array(&mut env, filen::random_string(length as usize).as_bytes())
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            if !valid_random_length(length) {
+                return Ok(JByteArray::null());
+            }
+            to_jbyte_array(env, filen::random_string(length as usize).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomAlphanumeric(
-    mut env: JNIEnv,
-    _class: JClass,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomAlphanumeric<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
     length: jint,
-) -> jbyteArray {
-    if !valid_random_length(length) {
-        return std::ptr::null_mut();
-    }
-    to_jbyte_array(
-        &mut env,
-        filen::random_alphanumeric(length as usize).as_bytes(),
-    )
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            if !valid_random_length(length) {
+                return Ok(JByteArray::null());
+            }
+            to_jbyte_array(env, filen::random_alphanumeric(length as usize).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomHex(
-    mut env: JNIEnv,
-    _class: JClass,
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomHex<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
     length: jint,
-) -> jbyteArray {
-    if !valid_random_length(length) {
-        return std::ptr::null_mut();
-    }
-    to_jbyte_array(&mut env, filen::random_hex(length as usize).as_bytes())
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            if !valid_random_length(length) {
+                return Ok(JByteArray::null());
+            }
+            to_jbyte_array(env, filen::random_hex(length as usize).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid(
-    mut env: JNIEnv,
-    _class: JClass,
-) -> jbyteArray {
-    to_jbyte_array(&mut env, vault::new_uuid().as_bytes())
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_newUuid<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            to_jbyte_array(env, vault::new_uuid().as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_login(
-    mut env: JNIEnv,
-    _class: JClass,
-    password: JByteArray,
-    salt: JByteArray,
-    modulus: JByteArray,
-    server_ephemeral: JByteArray,
-    client_secret: JByteArray,
-) -> jbyteArray {
-    let password = match get_bytes(&mut env, &password) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let salt = match get_bytes(&mut env, &salt) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let modulus = match get_bytes(&mut env, &modulus) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let server_ephemeral = match get_bytes(&mut env, &server_ephemeral) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let client_secret = match get_bytes(&mut env, &client_secret) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let proofs = if client_secret.is_empty() {
-        srp::login(&password, &salt, &modulus, &server_ephemeral)
-    } else {
-        srp::login_with_secret(
-            &password,
-            &salt,
-            &modulus,
-            &server_ephemeral,
-            &client_secret,
-        )
-    };
-    match proofs {
-        Ok(proofs) => to_jbyte_array(&mut env, &srp::concat_proofs(&proofs)),
-        Err(e) => fail(&mut env, e),
-    }
+pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_login<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    password: JByteArray<'local>,
+    salt: JByteArray<'local>,
+    modulus: JByteArray<'local>,
+    server_ephemeral: JByteArray<'local>,
+    client_secret: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let password = match get_bytes(env, &password) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let salt = match get_bytes(env, &salt) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let modulus = match get_bytes(env, &modulus) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let server_ephemeral = match get_bytes(env, &server_ephemeral) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let client_secret = match get_bytes(env, &client_secret) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let proofs = if client_secret.is_empty() {
+                srp::login(&password, &salt, &modulus, &server_ephemeral)
+            } else {
+                srp::login_with_secret(
+                    &password,
+                    &salt,
+                    &modulus,
+                    &server_ephemeral,
+                    &client_secret,
+                )
+            };
+            match proofs {
+                Ok(proofs) => to_jbyte_array(env, &srp::concat_proofs(&proofs)),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_serverProofMatches(
-    mut env: JNIEnv,
-    _class: JClass,
-    expected: JByteArray,
-    received: JByteArray,
+pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_serverProofMatches<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    expected: JByteArray<'local>,
+    received: JByteArray<'local>,
 ) -> jboolean {
-    let expected = match get_bytes(&mut env, &expected) {
-        Ok(value) => value,
-        Err(_) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
-            return JNI_FALSE;
-        }
-    };
-    let received = match get_bytes(&mut env, &received) {
-        Ok(value) => value,
-        Err(_) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", "invalid JNI argument");
-            return JNI_FALSE;
-        }
-    };
-    if srp::server_proof_matches(&expected, &received) {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jboolean> {
+            let expected = match get_bytes(env, &expected) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let received = match get_bytes(env, &received) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            Ok(if srp::server_proof_matches(&expected, &received) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_modulusFromClearSigned(
-    mut env: JNIEnv,
-    _class: JClass,
-    armored: JByteArray,
-) -> jbyteArray {
-    let armored = match get_bytes(&mut env, &armored) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    match srp::modulus_from_clear_signed(&armored) {
-        Ok(modulus) => to_jbyte_array(&mut env, &modulus),
-        Err(e) => fail(&mut env, e),
-    }
+pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_modulusFromClearSigned<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    armored: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let armored = match get_bytes(env, &armored) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match srp::modulus_from_clear_signed(&armored) {
+                Ok(modulus) => to_jbyte_array(env, &modulus),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAccountKey(
-    mut env: JNIEnv,
-    _class: JClass,
-    armored: JByteArray,
-    password: JByteArray,
-    key_salt: JByteArray,
-) -> jbyteArray {
-    let armored = match get_bytes(&mut env, &armored) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let password = match get_bytes(&mut env, &password) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let key_salt = match get_bytes(&mut env, &key_salt) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    match proton::unlock_account_key(&armored, &password, &key_salt) {
-        Ok(fingerprint) => to_jbyte_array(&mut env, fingerprint.as_bytes()),
-        Err(e) => fail(&mut env, e),
-    }
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAccountKey<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    armored: JByteArray<'local>,
+    password: JByteArray<'local>,
+    key_salt: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let armored = match get_bytes(env, &armored) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let password = match get_bytes(env, &password) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key_salt = match get_bytes(env, &key_salt) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::unlock_account_key(&armored, &password, &key_salt) {
+                Ok(fingerprint) => to_jbyte_array(env, fingerprint.as_bytes()),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKey(
-    mut env: JNIEnv,
-    _class: JClass,
-    address_key: JByteArray,
-    encrypted_token: JByteArray,
-    token_signature: JByteArray,
-    account_key: JByteArray,
-    password: JByteArray,
-    key_salt: JByteArray,
-) -> jbyteArray {
-    let address_key = match get_bytes(&mut env, &address_key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let encrypted_token = match get_bytes(&mut env, &encrypted_token) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let token_signature = match get_bytes(&mut env, &token_signature) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let account_key = match get_bytes(&mut env, &account_key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let password = match get_bytes(&mut env, &password) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let key_salt = match get_bytes(&mut env, &key_salt) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    match proton::unlock_address_key(
-        &address_key,
-        &encrypted_token,
-        &token_signature,
-        &account_key,
-        &password,
-        &key_salt,
-    ) {
-        Ok(fingerprint) => to_jbyte_array(&mut env, fingerprint.as_bytes()),
-        Err(e) => fail(&mut env, e),
-    }
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKey<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    address_key: JByteArray<'local>,
+    encrypted_token: JByteArray<'local>,
+    token_signature: JByteArray<'local>,
+    account_key: JByteArray<'local>,
+    password: JByteArray<'local>,
+    key_salt: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let address_key = match get_bytes(env, &address_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let encrypted_token = match get_bytes(env, &encrypted_token) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let token_signature = match get_bytes(env, &token_signature) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let account_key = match get_bytes(env, &account_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let password = match get_bytes(env, &password) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key_salt = match get_bytes(env, &key_salt) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::unlock_address_key(
+                &address_key,
+                &encrypted_token,
+                &token_signature,
+                &account_key,
+                &password,
+                &key_salt,
+            ) {
+                Ok(fingerprint) => to_jbyte_array(env, fingerprint.as_bytes()),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKeyArmored(
-    mut env: JNIEnv,
-    _class: JClass,
-    address_key: JByteArray,
-    encrypted_token: JByteArray,
-    token_signature: JByteArray,
-    account_key: JByteArray,
-    password: JByteArray,
-    key_salt: JByteArray,
-) -> jbyteArray {
-    let address_key = match get_bytes(&mut env, &address_key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let encrypted_token = match get_bytes(&mut env, &encrypted_token) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let token_signature = match get_bytes(&mut env, &token_signature) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let account_key = match get_bytes(&mut env, &account_key) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let password = match get_bytes(&mut env, &password) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    let key_salt = match get_bytes(&mut env, &key_salt) {
-        Ok(value) => value,
-        Err(_) => return missing_argument(&mut env),
-    };
-    match proton::unlock_address_key_armored(
-        &address_key,
-        &encrypted_token,
-        &token_signature,
-        &account_key,
-        &password,
-        &key_salt,
-    ) {
-        Ok(armored) => to_jbyte_array(&mut env, &armored),
-        Err(e) => fail(&mut env, e),
-    }
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKeyArmored<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    address_key: JByteArray<'local>,
+    encrypted_token: JByteArray<'local>,
+    token_signature: JByteArray<'local>,
+    account_key: JByteArray<'local>,
+    password: JByteArray<'local>,
+    key_salt: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let address_key = match get_bytes(env, &address_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let encrypted_token = match get_bytes(env, &encrypted_token) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let token_signature = match get_bytes(env, &token_signature) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let account_key = match get_bytes(env, &account_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let password = match get_bytes(env, &password) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key_salt = match get_bytes(env, &key_salt) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::unlock_address_key_armored(
+                &address_key,
+                &encrypted_token,
+                &token_signature,
+                &account_key,
+                &password,
+                &key_salt,
+            ) {
+                Ok(armored) => to_jbyte_array(env, &armored),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }

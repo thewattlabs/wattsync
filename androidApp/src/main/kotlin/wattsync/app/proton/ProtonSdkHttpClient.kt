@@ -19,6 +19,7 @@ import me.proton.drive.sdk.SdkHttpClient
 import me.proton.drive.sdk.SdkHttpClientException
 import me.proton.drive.sdk.SdkHttpRequest
 import me.proton.drive.sdk.SdkHttpResponse
+import wattsync.core.proton.ProtonSession as ProtonAuthSession
 
 /**
  * The session values Proton expects on every request the SDK makes.
@@ -30,7 +31,22 @@ import me.proton.drive.sdk.SdkHttpResponse
 class ProtonSession(
     val userId: String,
     val headers: Map<String, String>,
-)
+) {
+    companion object {
+        /**
+         * The session in the shape the SDK is given it: the uid as `x-pm-uid` and the access token as a
+         * bearer, both of which Proton requires on every request. Nothing else is invented here — a header
+         * this host made up would be a claim about a client it is not.
+         */
+        fun of(session: ProtonAuthSession): ProtonSession = ProtonSession(
+            userId = session.userId,
+            headers = mapOf(
+                "x-pm-uid" to session.uid,
+                "Authorization" to "Bearer ${session.accessToken}",
+            ),
+        )
+    }
+}
 
 /**
  * Where the session comes from.

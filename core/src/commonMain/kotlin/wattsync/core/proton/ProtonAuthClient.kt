@@ -32,17 +32,17 @@ class ProtonAuthClient(
     private val http: HttpClient,
     private val srp: ProtonSrp,
     private val baseUrl: String = DEFAULT_BASE_URL,
-) {
+) : ProtonAuthenticator {
     private val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
         encodeDefaults = true
     }
 
-    suspend fun login(
+    override suspend fun login(
         username: String,
         password: String,
-        twoFactorCode: String? = null,
+        twoFactorCode: String?,
     ): ProtonSession {
         val info = post("/auth/v4/info", json.encodeToString(InfoRequest.serializer(), InfoRequest(username)))
         val authInfo = decode(info, AuthInfoResponse.serializer(), "/auth/v4/info")
@@ -85,7 +85,7 @@ class ProtonAuthClient(
         return response.toSession()
     }
 
-    suspend fun refresh(session: ProtonSession): ProtonSession {
+    override suspend fun refresh(session: ProtonSession): ProtonSession {
         val body = RefreshRequest(
             uid = session.uid,
             refreshToken = session.refreshToken,

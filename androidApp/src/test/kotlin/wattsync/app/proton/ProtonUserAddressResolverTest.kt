@@ -12,6 +12,10 @@ import wattsync.core.proton.ProtonAddressKey
 import wattsync.core.proton.ProtonAddressStatus
 import wattsync.core.proton.ProtonDecryptedAddressKeys
 import wattsync.core.proton.ProtonKeyException
+import wattsync.core.proton.ProtonPublicKeys
+import wattsync.core.proton.ProtonPublicKeysSource
+import wattsync.core.proton.ProtonRecipientType
+import wattsync.core.proton.ProtonSession as ProtonAuthSession
 import wattsync.core.proton.ProtonUnlockedAccount
 import wattsync.core.proton.ProtonUnlockedAddress
 
@@ -167,13 +171,76 @@ class ProtonUserAddressResolverTest {
         }
     }
 
+    private fun aSession() = ProtonAuthSession(
+        userId = "user-id-1",
+        uid = "uid-1",
+        accessToken = "access-token-1",
+        refreshToken = "refresh-token-1",
+        scope = "full",
+    )
+
+    private fun publicKeys(
+        type: ProtonRecipientType,
+        vararg keys: String,
+    ) = ProtonPublicAddressResolver(
+        object : ProtonPublicKeysSource {
+            override suspend fun publicKeys(
+                session: ProtonAuthSession,
+                email: String,
+            ) = ProtonPublicKeys(type, keys.map { it.encodeToByteArray() })
+        },
+        object : ProtonCoreSessionSource {
+            override suspend fun coreSession() = aSession()
+        },
+    )
+
     @Test
-    fun sharingIsRefusedInItsOwnWords() {
+    fun anotherAddressesKeysArePassedOnAsTheSdkWantsThem() {
+        val resolver = publicKeys(
+            ProtonRecipientType.INTERNAL,
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----p1",
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----p2",
+        )
+
+        val keys = runBlocking { resolver.getAddressPublicKeys("other@example.com") }
+
+        assertEquals(2, keys.size)
+        assertContentEquals(
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----p1".encodeToByteArray(),
+            keys[0],
+        )
+    }
+
+    @Test
+    fun anAddressOutsideProtonIsRefusedInItsOwnWords() {
+        val resolver = publicKeys(ProtonRecipientType.EXTERNAL)
+
         val failure = assertFailsWith<ProtonSharingException> {
-            runBlocking { ProtonPublicAddressResolver().getAddressPublicKeys("other@example.com") }
+            runBlocking { resolver.getAddressPublicKeys("other@example.com") }
         }
 
         assertTrue(failure.message!!.contains("other@example.com"))
+        assertTrue(failure.message!!.contains("outside Proton"))
+    }
+
+    @Test
+    fun aRecipientTypeThisHostDoesNotKnowIsRefusedRatherThanTreatedAsInternal() {
+        val resolver = publicKeys(ProtonRecipientType.UNKNOWN)
+
+        assertFailsWith<ProtonSharingException> {
+            runBlocking { resolver.getAddressPublicKeys("other@example.com") }
+        }
+    }
+
+    @Test
+    fun anInternalAddressWithNoKeysIsRefusedRatherThanAnsweredEmpty() {
+        val resolver = publicKeys(ProtonRecipientType.INTERNAL)
+
+        val failure = assertFailsWith<ProtonSharingException> {
+            runBlocking { resolver.getAddressPublicKeys("other@example.com") }
+        }
+
+        assertTrue(failure.message!!.contains("no public keys"))
     }
 
     private companion object {

@@ -34,7 +34,7 @@ class SrpProtonSessionSource(
     private val auth: ProtonAuthenticator,
     private val store: ProtonSessionStore,
     private val login: ProtonLogin,
-) : ProtonSessionSource {
+) : ProtonSessionSource, ProtonCoreSessionSource {
 
     private val mutex = Mutex()
     private var cached: ProtonAuthSession? = null
@@ -53,6 +53,8 @@ class SrpProtonSessionSource(
         remember(renewed)
         ProtonSession.of(renewed)
     }
+
+    override suspend fun coreSession(): ProtonAuthSession = session()
 
     private suspend fun session(): ProtonAuthSession = mutex.withLock {
         cached?.let { return@withLock it }

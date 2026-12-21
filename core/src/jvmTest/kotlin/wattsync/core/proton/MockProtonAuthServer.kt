@@ -30,6 +30,7 @@ class MockProtonAuthServer {
 
     /** Answers for the authenticated Core API reads, served only when a test sets them. */
     var userKeysResponse: JsonObject? = null
+    var publicKeysResponse: JsonObject? = null
     var keySaltsResponse: JsonObject? = null
     var addressesResponse: JsonObject? = null
     var coreStatus: Int = 200
@@ -38,6 +39,7 @@ class MockProtonAuthServer {
     var coreRawBody: String? = null
 
     val headers = mutableMapOf<String, Map<String, String>>()
+    val queries = mutableMapOf<String, String>()
 
     val authBaseUrl: String get() = "http://127.0.0.1:${server.address.port}/api"
 
@@ -62,12 +64,18 @@ class MockProtonAuthServer {
         headers[path] = exchange.requestHeaders.entries.associate { (name, values) ->
             name.lowercase() to values.joinToString(",")
         }
+        exchange.requestURI.rawQuery?.let { queries[path] = it }
 
         val (status, response) = when (path) {
             "/auth/v4/info" -> 200 to infoResponse
             "/auth/v4" -> authStatus to authResponse
             "/auth/v4/refresh" -> 200 to refreshResponse
-            "/core/v4/keys" -> coreStatus to userKeysResponse
+            "/core/v4/keys" ->
+                if (exchange.requestURI.rawQuery?.contains("Email=") == true) {
+                    coreStatus to publicKeysResponse
+                } else {
+                    coreStatus to userKeysResponse
+                }
             "/core/v4/keys/salts" -> coreStatus to keySaltsResponse
             "/core/v4/addresses" -> coreStatus to addressesResponse
             else -> 404 to null

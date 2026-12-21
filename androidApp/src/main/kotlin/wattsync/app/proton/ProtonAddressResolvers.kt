@@ -6,6 +6,8 @@ import me.proton.drive.sdk.entity.Address
 import wattsync.core.proton.ProtonAddressKey
 import wattsync.core.proton.ProtonAddressStatus
 import wattsync.core.proton.ProtonKeyException
+import wattsync.core.proton.ProtonPublicKeysSource
+import wattsync.core.proton.ProtonRecipientType
 import wattsync.core.proton.ProtonUnlockedAccount
 import wattsync.core.proton.ProtonUnlockedAddress
 import wattsync.core.spi.BackendException
@@ -119,22 +121,40 @@ class ProtonUserAddressResolver(
 }
 
 /**
- * Sharing is not implemented, and says so.
+ * The other half of `ClientHost`: what the Drive SDK asks the host about somebody else's keys.
  *
- * Answering with an empty list would look like "this address has no keys", which is a claim about somebody
- * else's account that this host has no basis for; the SDK would then treat an internal recipient as
- * external. A typed refusal fails where the feature is missing instead of somewhere a share is written.
+ * `/core/v4/keys?Email=` answers with the public keys of an address, which is what a share has to be
+ * encrypted to. Reading it needs the signed-in account's session, which is why it is not a lookup anyone
+ * can do: Proton answers only for a caller it has authenticated.
  *
- * Reading `/core/v4/keys?Email=` is the work that turns this into an answer, and it needs the account's
- * session, so it belongs with the gateway rather than here (#103).
+ * Two answers are refused rather than returned:
+ *
+ * - An address Proton does not call internal has no keys for us to fetch, and an empty list would look like
+ *   "this address has no keys" — the SDK would then treat an internal recipient as external, or the other
+ *   way round. Sharing with people outside Proton is a separate feature this host does not have.
+ * - An internal address Proton returned no keys for cannot be encrypted to, and failing here says so where
+ *   the answer came from.
  */
-class ProtonPublicAddressResolver : PublicAddressResolver {
+class ProtonPublicAddressResolver(
+    private val source: ProtonPublicKeysSource,
+    private val sessions: ProtonCoreSessionSource,
+) : PublicAddressResolver {
 
-    override suspend fun getAddressPublicKeys(emailAddress: String): List<ByteArray> =
-        throw ProtonSharingException(
-            "sharing with other Proton accounts is not implemented yet, so the public keys of $emailAddress " +
-                "cannot be resolved",
-        )
+    override suspend fun getAddressPublicKeys(emailAddress: String): List<ByteArray> {
+        val answer = source.publicKeys(sessions.coreSession(), emailAddress)
+        if (answer.recipientType != ProtonRecipientType.INTERNAL) {
+            throw ProtonSharingException(
+                "$emailAddress is not a Proton account, so it has no keys here to share to: sharing with " +
+                    "addresses outside Proton is not implemented",
+            )
+        }
+        if (answer.keys.isEmpty()) {
+            throw ProtonSharingException(
+                "Proton returned no public keys for $emailAddress, so a share cannot be encrypted to it",
+            )
+        }
+        return answer.keys
+    }
 }
 
 /** Why a Proton operation this host cannot do yet was attempted. */

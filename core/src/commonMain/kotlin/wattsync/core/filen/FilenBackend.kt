@@ -9,14 +9,20 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.time.Clock
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,31 +35,108 @@ import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
 
+private val RETRYABLE_STATUSES = setOf(408, 429, 500, 502, 503, 504)
+
 private class FilenApi(
     private val client: HttpClient,
-    gatewayUrl: String,
+    endpoints: FilenEndpoints,
+    private val retry: FilenRetryPolicy,
 ) {
-    private val gateway = gatewayUrl.trimEnd('/')
+    private val gatewayHosts = FilenHostRotation(endpoints.gateway)
+    private val ingestHosts = FilenHostRotation(endpoints.ingest)
+    private val egestHosts = FilenHostRotation(endpoints.egest)
     var apiKey: String? = null
 
-    suspend fun request(
+    suspend fun gateway(
         path: String,
         body: JsonElement? = null,
         method: HttpMethod = HttpMethod.Post,
         authorized: Boolean = true,
     ): JsonElement {
-        val response = client.request("$gateway/v3$path") {
-            this.method = method
-            header(HttpHeaders.Accept, "application/json")
-            if (authorized) {
-                header(HttpHeaders.Authorization, "Bearer ${apiKey ?: throw BackendException("Filen API key is missing")}")
-            }
-            if (body != null) {
-                header(HttpHeaders.ContentType, "application/json")
-                setBody(body.toString())
+        val response = sendWithFailover(gatewayHosts) { host ->
+            client.request("$host/v3$path") {
+                this.method = method
+                header(HttpHeaders.Accept, "application/json")
+                if (authorized) {
+                    header(HttpHeaders.Authorization, bearer())
+                }
+                if (body != null) {
+                    header(HttpHeaders.ContentType, "application/json")
+                    setBody(body.toString())
+                }
             }
         }
         return parseEnvelope(response, path)
+    }
+
+    suspend fun uploadChunk(
+        uuid: String,
+        index: Int,
+        parent: String,
+        uploadKey: String,
+        hash: String,
+        content: ByteArray,
+    ): JsonObject {
+        val response = sendWithFailover(ingestHosts) { host ->
+            client.request("$host/v3/upload") {
+                method = HttpMethod.Post
+                header(HttpHeaders.Authorization, bearer())
+                parameter("uuid", uuid)
+                parameter("index", index)
+                parameter("parent", parent)
+                parameter("uploadKey", uploadKey)
+                parameter("hash", hash)
+                setBody(content)
+            }
+        }
+        return parseEnvelope(response, "/upload").jsonObject
+    }
+
+    suspend fun downloadChunk(region: String, bucket: String, uuid: String, index: Int): ByteArray {
+        val response = sendWithFailover(egestHosts) { host ->
+            val url = listOf(region, bucket, uuid, index.toString())
+                .joinToString("/", prefix = "$host/") { Paths.percentEncodeSegment(it) }
+            client.request(url) {
+                method = HttpMethod.Get
+                header(HttpHeaders.Authorization, bearer())
+            }
+        }
+        if (response.status.value !in 200..299) {
+            throw BackendException("Filen download chunk $index failed: HTTP ${response.status.value}")
+        }
+        return response.body()
+    }
+
+    private fun bearer(): String = "Bearer ${apiKey ?: throw BackendException("Filen API key is missing")}"
+
+    private suspend fun sendWithFailover(
+        hosts: FilenHostRotation,
+        send: suspend (String) -> HttpResponse,
+    ): HttpResponse {
+        var lastResponse: HttpResponse? = null
+        var transportFailure: Exception? = null
+        for (host in hosts.ordered()) {
+            for (attempt in 1..retry.attempts) {
+                val response = try {
+                    send(host)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    transportFailure = e
+                    if (attempt < retry.attempts) delay(retry.delayMillis(attempt))
+                    continue
+                }
+                hosts.prefer(host)
+                if (response.status.value !in RETRYABLE_STATUSES) return response
+                lastResponse = response
+                if (attempt < retry.attempts) delay(retry.delayMillis(attempt))
+            }
+        }
+        lastResponse?.let { return it }
+        throw BackendException(
+            "No filen host answered (${hosts.ordered().joinToString()})",
+            transportFailure,
+        )
     }
 }
 
@@ -94,15 +177,19 @@ private class FilenItem(
 }
 
 class FilenBackend private constructor(
-    private val client: HttpClient,
     private val crypto: FilenCrypto,
     private val session: FilenSession,
-    ingestUrl: String,
-    egestUrl: String,
+    private val retry: FilenRetryPolicy,
 ) : Backend {
-    private val ingest = ingestUrl.trimEnd('/')
-    private val egest = egestUrl.trimEnd('/')
     private var rootUuid = session.baseFolderUuid
+
+    /**
+     * Whether a folder's items reach filen's share and public-link mirrors, keyed by uuid.
+     *
+     * A run writes into the same handful of folders over and over, and the probe costs two
+     * requests, so it is asked once per folder.
+     */
+    private val connectedFolders = mutableMapOf<String, Boolean>()
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
@@ -156,17 +243,9 @@ class FilenBackend private constructor(
         val out = ByteArray(outputSize)
         var offset = 0
         for (index in 0 until item.chunks) {
-            val url = listOf(item.region, item.bucket, item.uuid, index.toString())
-                .joinToString("/", prefix = "$egest/") { Paths.percentEncodeSegment(it) }
-            val response = client.request(url) {
-                method = HttpMethod.Get
-                header(HttpHeaders.Authorization, "Bearer ${session.api.apiKey}")
-            }
-            if (response.status.value !in 200..299) {
-                throw BackendException("Filen download chunk $index failed: HTTP ${response.status.value}")
-            }
+            val encrypted = session.api.downloadChunk(item.region, item.bucket, item.uuid, index)
             val decrypted = try {
-                crypto.decryptData(response.body(), item.fileKey, item.version)
+                crypto.decryptData(encrypted, item.fileKey, item.version)
             } catch (e: Exception) {
                 throw BackendException("Could not decrypt Filen file chunk $index", e)
             }
@@ -183,60 +262,30 @@ class FilenBackend private constructor(
     }
 
     override suspend fun write(path: String, content: ByteArray) {
+        withDriveLock { writeLocked(path, content) }
+    }
+
+    private suspend fun writeLocked(path: String, content: ByteArray) {
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) throw BackendException("cannot write the backend root")
         val parent = ensureDirectory(Paths.parent(normalized))
+        requireSyncable(parent.uuid, "the folder \"${label(parent)}\"")
         val name = validatedName(Paths.name(normalized))
         val existing = findInDirectory(parent.uuid, name)
         if (existing?.isDirectory == true) {
             throw BackendException("a directory already exists at $normalized")
         }
+        requireNoUndiscoveredFile(parent.uuid, name, existing)
 
         val uuid = crypto.newUuid()
-        val fileKey = if (session.fileVersion == 3) {
-            crypto.randomHex(32)
-        } else {
-            crypto.randomString(32)
-        }
+        val fileVersion = session.fileVersion
+        val fileKey = if (fileVersion == 3) crypto.randomHex(32) else crypto.randomAlphanumeric(32)
         val uploadKey = crypto.randomString(32)
         val now = Clock.System.now().toEpochMilliseconds()
         val mime = mimeType(name)
-        var bucket = ""
-        var region = ""
 
         if (content.isNotEmpty()) {
-            var index = 0
-            var offset = 0
-            while (offset < content.size) {
-                val end = offset + minOf(CHUNK_SIZE, content.size - offset)
-                val plaintext = content.copyOfRange(offset, end)
-                val encrypted = crypto.encryptData(plaintext, fileKey, session.fileVersion)
-                val response = try {
-                    client.request("$ingest/v3/upload") {
-                        method = HttpMethod.Post
-                        header(HttpHeaders.Authorization, "Bearer ${session.api.apiKey}")
-                        parameter("uuid", uuid)
-                        parameter("index", index)
-                        parameter("parent", parent.uuid)
-                        parameter("uploadKey", uploadKey)
-                        parameter("hash", crypto.sha512Hex(encrypted))
-                        setBody(encrypted)
-                    }
-                } catch (e: Exception) {
-                    throw BackendException("Filen upload chunk $index failed", e)
-                }
-                val data = parseEnvelope(response, "/upload").jsonObject
-                val chunkBucket = data.requiredString("bucket")
-                val chunkRegion = data.requiredString("region")
-                if (index == 0) {
-                    bucket = chunkBucket
-                    region = chunkRegion
-                } else if (bucket != chunkBucket || region != chunkRegion) {
-                    throw BackendException("Filen changed bucket or region during an upload")
-                }
-                index++
-                offset = end
-            }
+            uploadContent(uuid, parent.uuid, uploadKey, fileKey, fileVersion, content)
         }
 
         val metadata = buildJsonObject {
@@ -249,7 +298,6 @@ class FilenBackend private constructor(
             put("hash", crypto.sha512Hex(content))
             put("blake3", crypto.blake3Hex(content))
         }
-        val encryptedMetadata = encryptCurrent(metadata.toString())
         val request = buildJsonObject {
             put("uuid", uuid)
             put("name", crypto.encryptMetadata(name, fileKey, session.metadataVersion))
@@ -257,13 +305,13 @@ class FilenBackend private constructor(
             put("size", crypto.encryptMetadata(content.size.toString(), fileKey, session.metadataVersion))
             put("parent", parent.uuid)
             put("mime", crypto.encryptMetadata(mime, fileKey, session.metadataVersion))
-            put("metadata", encryptedMetadata)
-            put("version", session.fileVersion)
+            put("metadata", encryptCurrent(metadata.toString()))
+            put("version", fileVersion)
         }
         if (content.isEmpty()) {
-            session.api.request("/upload/empty", request)
+            session.api.gateway("/upload/empty", request)
         } else {
-            session.api.request(
+            session.api.gateway(
                 "/upload/done",
                 JsonObject(
                     request + mapOf(
@@ -274,6 +322,68 @@ class FilenBackend private constructor(
                 ),
             )
         }
+        existing?.let { trash(it) }
+    }
+
+    /**
+     * Sends every chunk of [content] and reports the storage the server acknowledged.
+     *
+     * A chunk that fails is sent again in a second pass rather than abandoning the upload: the
+     * server keeps the last write of each index, so re-sending only the unacknowledged ones is
+     * cheap, and `upload/done` is not sent at all when any chunk stayed unacknowledged.
+     */
+    private suspend fun uploadContent(
+        uuid: String,
+        parentUuid: String,
+        uploadKey: String,
+        fileKey: String,
+        fileVersion: Int,
+        content: ByteArray,
+    ) {
+        val total = ((content.size.toLong() + CHUNK_SIZE - 1) / CHUNK_SIZE).toInt()
+        var region: String? = null
+        var bucket: String? = null
+        var pending = (0 until total).toList()
+        for (pass in 1..UPLOAD_PASSES) {
+            val failed = mutableListOf<Int>()
+            for (index in pending) {
+                val from = index * CHUNK_SIZE
+                val to = minOf(content.size, from + CHUNK_SIZE)
+                val encrypted = crypto.encryptData(content.copyOfRange(from, to), fileKey, fileVersion)
+                val answer = try {
+                    session.api.uploadChunk(
+                        uuid,
+                        index,
+                        parentUuid,
+                        uploadKey,
+                        crypto.sha512Hex(encrypted),
+                        encrypted,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (pass < UPLOAD_PASSES) {
+                        failed.add(index)
+                        continue
+                    }
+                    throw BackendException(
+                        "Filen upload of $uuid failed at chunk $index after $pass passes; " +
+                            "the chunks sent so far stay on the server and the file is not created",
+                        e,
+                    )
+                }
+                val chunkRegion = answer.requiredString("region")
+                val chunkBucket = answer.requiredString("bucket")
+                if (region == null) {
+                    region = chunkRegion
+                    bucket = chunkBucket
+                } else if (region != chunkRegion || bucket != chunkBucket) {
+                    throw BackendException("Filen changed bucket or region during an upload")
+                }
+            }
+            if (failed.isEmpty()) return
+            pending = failed
+        }
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
@@ -283,7 +393,15 @@ class FilenBackend private constructor(
         if (item.isDirectory && !recursive && readDirectory(item.uuid).isNotEmpty()) {
             throw BackendException("directory is not empty: $path")
         }
-        trash(item)
+        withDriveLock {
+            if (item.parent.isNotEmpty()) {
+                requireSyncable(item.parent, "the folder that holds $normalized")
+            }
+            if (item.isDirectory) {
+                requireSyncable(item.uuid, "the folder $normalized")
+            }
+            trash(item)
+        }
     }
 
     /**
@@ -292,10 +410,14 @@ class FilenBackend private constructor(
      */
     private suspend fun trash(item: FilenItem) {
         val endpoint = if (item.isDirectory) "/dir/trash" else "/file/trash"
-        session.api.request(endpoint, buildJsonObject { put("uuid", item.uuid) })
+        session.api.gateway(endpoint, buildJsonObject { put("uuid", item.uuid) })
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
+        withDriveLock { moveLocked(sourcePath, targetPath) }
+    }
+
+    private suspend fun moveLocked(sourcePath: String, targetPath: String) {
         val source = Paths.normalize(sourcePath)
         val target = Paths.normalize(targetPath)
         if (source.isEmpty() || target.isEmpty()) {
@@ -303,14 +425,21 @@ class FilenBackend private constructor(
         }
         if (source == target) return
         val item = requireItem(source)
+        if (item.parent.isNotEmpty()) {
+            requireSyncable(item.parent, "the folder that holds $source")
+        }
+        if (item.isDirectory) {
+            requireSyncable(item.uuid, "the folder $source")
+        }
         val targetParent = ensureDirectory(Paths.parent(target))
+        requireSyncable(targetParent.uuid, "the folder \"${label(targetParent)}\"")
         val targetName = validatedName(Paths.name(target))
         val existing = findInDirectory(targetParent.uuid, targetName)
         val parkedItem = existing?.takeIf { it.uuid != item.uuid }
         parkedItem?.let { rename(it, "$targetName$PARKED_SUFFIX") }
         if (item.parent != targetParent.uuid) {
             val endpoint = if (item.isDirectory) "/dir/move" else "/file/move"
-            session.api.request(
+            session.api.gateway(
                 endpoint,
                 buildJsonObject {
                     put("uuid", item.uuid)
@@ -324,22 +453,27 @@ class FilenBackend private constructor(
         }
         if (parkedItem != null) {
             try {
-                trash(parkedItem)
-            } catch (e: Exception) {
-                // The replacement is already in place; a parked item can be trashed later.
+                trashParked(parkedItem)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The replacement is in place; a parked copy is filtered from listings and can be
+                // trashed later, so failing the completed move over it would only lose the result.
             }
         }
     }
 
     override suspend fun createDirectory(path: String) {
-        ensureDirectory(Paths.normalize(path))
+        val normalized = Paths.normalize(path)
+        if (findItem(normalized) != null) return
+        withDriveLock { ensureDirectory(normalized) }
     }
 
     private suspend fun rename(item: FilenItem, newName: String) {
         val updatedMetadata = JsonObject(item.metadata + ("name" to JsonPrimitive(newName)))
         val nameHashed = hashName(newName)
         if (item.isDirectory) {
-            session.api.request(
+            session.api.gateway(
                 "/dir/metadata",
                 buildJsonObject {
                     put("uuid", item.uuid)
@@ -351,7 +485,7 @@ class FilenBackend private constructor(
             if (item.version != 2 && item.version != 3) {
                 throw BackendException("unsupported Filen file encryption version ${item.version}")
             }
-            session.api.request(
+            session.api.gateway(
                 "/file/metadata",
                 buildJsonObject {
                     put("uuid", item.uuid)
@@ -381,18 +515,27 @@ class FilenBackend private constructor(
     }
 
     private suspend fun createDirectoryItem(parentUuid: String, name: String): FilenItem {
+        requireSyncable(parentUuid, "the folder that would hold \"$name\"")
+        val nameHashed = hashName(name)
+        val known = directoryExists(parentUuid, nameHashed)
+        if (known != null) {
+            return readDirectory(parentUuid).firstOrNull { it.uuid == known }
+                ?: throw BackendException(
+                    "Filen reports a folder named \"$name\" that its parent listing does not contain",
+                )
+        }
         val uuid = crypto.newUuid()
         val now = Clock.System.now().toEpochMilliseconds()
         val metadata = buildJsonObject {
             put("name", name)
             put("creation", now)
         }
-        val response = session.api.request(
+        val response = session.api.gateway(
             "/dir/create",
             buildJsonObject {
                 put("uuid", uuid)
                 put("name", encryptCurrent(metadata.toString()))
-                put("nameHashed", hashName(name))
+                put("nameHashed", nameHashed)
                 put("parent", parentUuid)
             },
         ).jsonObject
@@ -405,6 +548,140 @@ class FilenBackend private constructor(
             etag = uuid,
             metadata = metadata,
         )
+    }
+
+    private suspend fun directoryExists(parentUuid: String, nameHashed: String): String? {
+        val answer = session.api.gateway(
+            "/dir/exists",
+            buildJsonObject {
+                put("parent", parentUuid)
+                put("nameHashed", nameHashed)
+            },
+        ).jsonObject
+        if (answer.boolean("exists") != true) return null
+        return answer.stringOrNull("uuid")
+            ?: throw BackendException("Filen reported an existing folder without its uuid")
+    }
+
+    private suspend fun requireNoUndiscoveredFile(
+        parentUuid: String,
+        name: String,
+        resolved: FilenItem?,
+    ) {
+        val answer = session.api.gateway(
+            "/file/exists",
+            buildJsonObject {
+                put("parent", parentUuid)
+                put("nameHashed", hashName(name))
+            },
+        ).jsonObject
+        if (answer.boolean("exists") != true) return
+        val uuid = answer.stringOrNull("uuid")
+            ?: throw BackendException("Filen reported an existing file without its uuid")
+        if (uuid == resolved?.uuid) return
+        throw BackendException(
+            "a Filen file named \"$name\" exists but was not in the listing this run is working from; " +
+                "run the pair again so the sync sees it",
+        )
+    }
+
+    /**
+     * Refuses to change a folder that reaches filen's shares or public links.
+     *
+     * filen keeps a share's item list and a link's tree as separate, per-recipient encrypted
+     * copies, and its own clients rewrite those copies whenever an item is added, renamed or
+     * moved. wattsync does not, so an item it wrote there would be missing from what everyone the
+     * folder is shared with can see — a listing that looks fine locally and is wrong remotely.
+     * Refusing is the only outcome that cannot be silently wrong.
+     */
+    private suspend fun requireSyncable(uuid: String, label: String) {
+        if (!isConnected(uuid)) return
+        throw BackendException(
+            "Filen $label is shared or public-linked, and wattsync cannot keep a share's item list " +
+                "in sync; move the sync root out of the share or unshare it first",
+        )
+    }
+
+    private suspend fun isConnected(uuid: String): Boolean {
+        connectedFolders[uuid]?.let { return it }
+        val shared = session.api.gateway(
+            "/item/shared",
+            buildJsonObject { put("uuid", uuid) },
+        ).jsonObject.boolean("sharing") == true
+        val connected = shared || session.api.gateway(
+            "/item/linked",
+            buildJsonObject { put("uuid", uuid) },
+        ).jsonObject.boolean("link") == true
+        connectedFolders[uuid] = connected
+        return connected
+    }
+
+    /**
+     * Holds filen's drive lock for the duration of [block].
+     *
+     * Every current filen client takes `/v3/user/lock` with the `drive-write` resource before it
+     * changes a folder, so a run that skipped it could interleave with the user's own app and
+     * overwrite its rename or upload. The lease lasts 60 seconds and is refreshed while held; a
+     * release that fails costs the account's other devices the rest of the lease and nothing else.
+     */
+    private suspend fun <T> withDriveLock(block: suspend () -> T): T = coroutineScope {
+        val uuid = crypto.newUuid()
+        acquireDriveLock(uuid)
+        val refresher = launch {
+            while (true) {
+                delay(LOCK_REFRESH_MILLIS)
+                val refreshed = try {
+                    lockRequest(uuid, "refresh")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep the keep-alive going: a transport failure says nothing about the lease,
+                    // and the request layer has already retried it.
+                    true
+                }
+                if (!refreshed) return@launch
+            }
+        }
+        try {
+            block()
+        } finally {
+            refresher.cancel()
+            try {
+                lockRequest(uuid, "release")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The lease expires on its own, so a lost release delays other devices rather
+                // than leaving the account locked; it must not fail work that already succeeded.
+            }
+        }
+    }
+
+    private suspend fun acquireDriveLock(uuid: String) {
+        for (poll in 0 until retry.lockPolls) {
+            if (lockRequest(uuid, "acquire")) return
+            if (poll < retry.lockPolls - 1) delay(retry.delayMillis(poll + 1))
+        }
+        throw BackendException(
+            "Another Filen client has been holding the account's write lock; " +
+                "finish or close that app's sync and run this pair again",
+        )
+    }
+
+    private suspend fun lockRequest(uuid: String, type: String): Boolean {
+        val answer = session.api.gateway(
+            "/user/lock",
+            buildJsonObject {
+                put("uuid", uuid)
+                put("type", type)
+                put("resource", DRIVE_LOCK_RESOURCE)
+            },
+        ).jsonObject
+        return when (type) {
+            "acquire" -> answer.boolean("acquired") == true
+            "refresh" -> answer.boolean("refreshed") == true
+            else -> answer.boolean("released") == true
+        }
     }
 
     private suspend fun requireItem(path: String): FilenItem =
@@ -439,7 +716,7 @@ class FilenBackend private constructor(
     )
 
     private suspend fun readDirectory(uuid: String): List<FilenItem> {
-        val data = session.api.request(
+        val data = session.api.gateway(
             "/dir/content",
             buildJsonObject { put("uuid", uuid) },
         ).jsonObject
@@ -479,7 +756,10 @@ class FilenBackend private constructor(
             val folder = element.jsonObject
             val encrypted = folder.requiredString("name")
             val metadata = if (encrypted == "default") {
-                buildJsonObject { put("name", "Default") }
+                buildJsonObject {
+                    put("name", "Default")
+                    folder.long("timestamp")?.let { put("creation", it) }
+                }
             } else {
                 decryptObject(encrypted)
             }
@@ -532,6 +812,13 @@ class FilenBackend private constructor(
     private fun hashName(name: String): String =
         crypto.hashName(name, session.authVersion, session.hmacKey)
 
+    private fun label(item: FilenItem): String = item.name.ifEmpty { "the account root" }
+
+    private suspend fun trashParked(parked: FilenItem) {
+        val endpoint = if (parked.isDirectory) "/dir/trash" else "/file/trash"
+        session.api.gateway(endpoint, buildJsonObject { put("uuid", parked.uuid) })
+    }
+
     private fun timestampToMillis(timestamp: Long?): Long? {
         if (timestamp == null || timestamp <= 0) return null
         val now = Clock.System.now().toEpochMilliseconds()
@@ -558,22 +845,64 @@ class FilenBackend private constructor(
         return toInt()
     }
 
-    private fun mimeType(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-        "txt" -> "text/plain"
-        "json" -> "application/json"
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "gif" -> "image/gif"
-        "pdf" -> "application/pdf"
-        "zip" -> "application/zip"
-        "mp3" -> "audio/mpeg"
-        "mp4" -> "video/mp4"
-        else -> "application/octet-stream"
-    }
+    private fun mimeType(name: String): String =
+        MIME_TYPES[name.substringAfterLast('.', "").lowercase()] ?: "application/octet-stream"
 
     companion object {
         private const val CHUNK_SIZE = 1024 * 1024
         private const val PARKED_SUFFIX = ".wattsync-parked"
+        private const val UPLOAD_PASSES = 2
+        private const val DRIVE_LOCK_RESOURCE = "drive-write"
+        private const val LOCK_REFRESH_MILLIS = 20_000L
+
+        private val MIME_TYPES = mapOf(
+            "txt" to "text/plain",
+            "md" to "text/markdown",
+            "csv" to "text/csv",
+            "html" to "text/html",
+            "css" to "text/css",
+            "js" to "text/javascript",
+            "json" to "application/json",
+            "xml" to "application/xml",
+            "pdf" to "application/pdf",
+            "zip" to "application/zip",
+            "gz" to "application/gzip",
+            "tar" to "application/x-tar",
+            "7z" to "application/x-7z-compressed",
+            "rar" to "application/vnd.rar",
+            "doc" to "application/msword",
+            "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" to "application/vnd.ms-excel",
+            "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" to "application/vnd.ms-powerpoint",
+            "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "odt" to "application/vnd.oasis.opendocument.text",
+            "ods" to "application/vnd.oasis.opendocument.spreadsheet",
+            "epub" to "application/epub+zip",
+            "jpg" to "image/jpeg",
+            "jpeg" to "image/jpeg",
+            "png" to "image/png",
+            "gif" to "image/gif",
+            "webp" to "image/webp",
+            "bmp" to "image/bmp",
+            "svg" to "image/svg+xml",
+            "heic" to "image/heic",
+            "tif" to "image/tiff",
+            "tiff" to "image/tiff",
+            "mp3" to "audio/mpeg",
+            "m4a" to "audio/mp4",
+            "flac" to "audio/flac",
+            "ogg" to "audio/ogg",
+            "wav" to "audio/wav",
+            "opus" to "audio/opus",
+            "mp4" to "video/mp4",
+            "m4v" to "video/x-m4v",
+            "mkv" to "video/x-matroska",
+            "webm" to "video/webm",
+            "mov" to "video/quicktime",
+            "avi" to "video/x-msvideo",
+            "apk" to "application/vnd.android.package-archive",
+        )
 
         suspend fun connect(
             client: HttpClient,
@@ -582,15 +911,14 @@ class FilenBackend private constructor(
             password: String,
             twoFactorCode: String = "XXXXXX",
             rootPath: String = "",
-            gatewayUrl: String = "https://gateway.filen.io",
-            ingestUrl: String = "https://ingest.filen.io",
-            egestUrl: String = "https://egest.filen.io",
+            endpoints: FilenEndpoints = FilenEndpoints(),
+            retry: FilenRetryPolicy = FilenRetryPolicy(),
         ): FilenBackend {
             if (email.isBlank() || password.isEmpty()) {
                 throw BackendException("Filen email and password are required")
             }
-            val api = FilenApi(client, gatewayUrl)
-            val info = api.request(
+            val api = FilenApi(client, endpoints, retry)
+            val info = api.gateway(
                 "/auth/info",
                 buildJsonObject { put("email", email) },
                 authorized = false,
@@ -606,7 +934,7 @@ class FilenBackend private constructor(
             } catch (e: Exception) {
                 throw BackendException("Could not derive Filen authentication keys", e)
             }
-            val login = api.request(
+            val login = api.gateway(
                 "/login",
                 buildJsonObject {
                     put("email", email)
@@ -623,7 +951,7 @@ class FilenBackend private constructor(
             var hmacKey: ByteArray? = null
             if (authVersion == 2) {
                 val encryptedCurrent = crypto.encryptMetadata(currentKey, currentKey, 2)
-                val response = api.request(
+                val response = api.gateway(
                     "/user/masterKeys",
                     buildJsonObject { put("masterKeys", encryptedCurrent) },
                 ).jsonObject
@@ -632,12 +960,12 @@ class FilenBackend private constructor(
                     .filter { it.isNotEmpty() }
                     .distinct()
             } else {
-                val encryptedDek = api.request("/user/dek", method = HttpMethod.Get)
+                val encryptedDek = api.gateway("/user/dek", method = HttpMethod.Get)
                     .jsonObject.requiredString("dek")
                 val dek = decryptWithKey(encryptedDek, currentKey, crypto)
                 currentKey = dek
                 decryptionKeys = listOf(dek)
-                val keyPair = api.request("/user/keyPair/info", method = HttpMethod.Get).jsonObject
+                val keyPair = api.gateway("/user/keyPair/info", method = HttpMethod.Get).jsonObject
                 val privateKey = decryptWithKey(keyPair.requiredString("privateKey"), dek, crypto)
                 hmacKey = try {
                     crypto.deriveHmacKey(privateKey)
@@ -645,7 +973,7 @@ class FilenBackend private constructor(
                     throw BackendException("Could not derive the Filen name-hash key", e)
                 }
             }
-            val baseFolder = api.request("/user/baseFolder", method = HttpMethod.Get)
+            val baseFolder = api.gateway("/user/baseFolder", method = HttpMethod.Get)
                 .jsonObject.requiredString("uuid")
             val session = FilenSession(
                 api,
@@ -657,7 +985,7 @@ class FilenBackend private constructor(
                 hmacKey = hmacKey,
                 baseFolderUuid = baseFolder,
             )
-            val backend = FilenBackend(client, crypto, session, ingestUrl, egestUrl)
+            val backend = FilenBackend(crypto, session, retry)
             val normalizedRoot = Paths.normalize(rootPath)
             if (normalizedRoot.isNotEmpty()) {
                 val root = backend.findItem(normalizedRoot)
@@ -675,7 +1003,6 @@ class FilenBackend private constructor(
         } catch (e: Exception) {
             throw BackendException("Could not decrypt Filen account keys", e)
         }
-
     }
 }
 
@@ -683,7 +1010,16 @@ private suspend fun parseEnvelope(response: HttpResponse, path: String): JsonEle
     val status = response.status.value
     val text = response.body<String>()
     if (status !in 200..299) {
-        throw BackendException("Filen API $path failed: HTTP $status")
+        val detail = try {
+            val failure = Json.parseToJsonElement(text).jsonObject
+            listOfNotNull(failure.stringOrNull("message"), failure.stringOrNull("code"))
+                .joinToString(" ")
+        } catch (e: Exception) {
+            throw BackendException("Filen API $path failed: HTTP $status", e)
+        }
+        throw BackendException(
+            "Filen API $path failed: HTTP $status${if (detail.isEmpty()) "" else ": $detail"}",
+        )
     }
     val root = try {
         Json.parseToJsonElement(text).jsonObject
@@ -691,11 +1027,10 @@ private suspend fun parseEnvelope(response: HttpResponse, path: String): JsonEle
         throw BackendException("Filen API $path returned invalid JSON", e)
     }
     if (root["status"]?.jsonPrimitive?.content != "true") {
-        val message = root["message"]?.jsonPrimitive?.content?.ifBlank { null }
-            ?: "unknown error"
-        val code = root["code"]?.jsonPrimitive?.content?.ifBlank { null }
+        val message = root.stringOrNull("message")
+        val code = root.stringOrNull("code")
         throw BackendException(
-            "Filen API $path failed: $message${if (code != null) " ($code)" else ""}",
+            "Filen API $path failed: ${message ?: "unknown error"}${if (code != null) " ($code)" else ""}",
         )
     }
     return root["data"] ?: JsonNull
@@ -704,6 +1039,13 @@ private suspend fun parseEnvelope(response: HttpResponse, path: String): JsonEle
 private fun JsonObject.requiredString(name: String): String =
     this[name]?.jsonPrimitive?.content?.ifEmpty { null }
         ?: throw BackendException("Filen response is missing $name")
+
+private fun JsonObject.stringOrNull(name: String): String? =
+    this[name]?.jsonPrimitive?.contentOrNull?.ifEmpty { null }
+
+private fun JsonObject.boolean(name: String): Boolean? =
+    this[name]?.jsonPrimitive?.booleanOrNull
+        ?: this[name]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
 
 private fun JsonObject.long(name: String): Long? =
     this[name]?.jsonPrimitive?.longOrNull ?: this[name]?.jsonPrimitive?.content?.toLongOrNull()

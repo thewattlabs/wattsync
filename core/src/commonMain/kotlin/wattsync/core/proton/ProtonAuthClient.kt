@@ -36,6 +36,7 @@ class ProtonAuthClient(
     private val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
+        encodeDefaults = true
     }
 
     suspend fun login(

@@ -39,10 +39,11 @@ described:
 - The optional debug log is off by default and never writes credentials, but it does record file paths,
   server host names and error messages. It stays in the app's private storage unless you use its Share action, and
   it rotates at 4 MB with three kept files
-- Proton Drive, Mega.io and BitLocker-protected volumes are not supported. The first two have experimental code in
-  the tree that no pair can select, because neither reinterpreted format has test vectors yet and neither backend can
-  read a pre-existing account; BitLocker has no MS-FVE key chain at all. Reporting that they do not work is not a
-  vulnerability in itself
+- Proton Drive and BitLocker-protected volumes are not supported: the former has experimental code in the tree that no
+  pair can select, BitLocker has no MS-FVE key chain at all. MEGA is selectable through the official SDK but has never
+  been run against a real account here, so its logins, transfers and two-factor path are unverified, and folders other
+  users share into the account are not reachable (#46). Reporting that a backend does not work is not a vulnerability
+  in itself
 
 ## Hardening you can rely on
 

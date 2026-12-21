@@ -40,7 +40,7 @@ class BackupEngineIncrementalTest {
     private lateinit var cursors: InMemoryChangeCursorStore
     private lateinit var engine: BackupEngine
 
-    private fun pair(deletionPolicy: DeletionPolicy = DeletionPolicy.DELETE) = SyncPair(
+    private fun pair(deletionPolicy: DeletionPolicy = DeletionPolicy.PROPAGATE) = SyncPair(
         id = "pair-1",
         name = "test",
         source = EndpointRef(BackendType.LOCAL, "local", "", SideEncryption.PLAIN),
@@ -218,7 +218,7 @@ class BackupEngineIncrementalTest {
 
         engine.run(pair(), plain, target)
 
-        assertEquals(1, plain.listCalls)
+        assertEquals(1, plain.inner.listCalls)
         assertNull(cursors.cursor("pair-1", PairSide.SOURCE))
     }
 }

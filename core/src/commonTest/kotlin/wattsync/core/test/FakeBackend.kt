@@ -9,7 +9,15 @@ import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
 
-class FakeBackend : Backend {
+/**
+ * An in-memory backend.
+ *
+ * [exposesFeed] is what a test uses to choose a backend without a change feed — a plain directory, or a
+ * protocol that cannot say what changed. The feed keeps recording either way, because the mutations are the
+ * same; what changes is whether the engines are told it exists, and a suite that measures scanning asks for
+ * a backend that does not advertise one.
+ */
+class FakeBackend(private val exposesFeed: Boolean = true) : Backend {
     val files = mutableMapOf<String, ByteArray>()
     val directories = mutableSetOf<String>()
     val mtimes = mutableMapOf<String, Long>()
@@ -27,7 +35,7 @@ class FakeBackend : Backend {
      */
     val feed = ScriptedChangeFeed()
 
-    override val changeFeed: ChangeFeed get() = feed
+    override val changeFeed: ChangeFeed? get() = if (exposesFeed) feed else null
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)

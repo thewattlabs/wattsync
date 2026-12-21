@@ -54,7 +54,7 @@ class DeletionSafetyTest {
     fun setup() {
         logStore = InMemoryTransferLogStore()
         stateStore = InMemorySyncStateStore()
-        source = FakeBackend()
+        source = FakeBackend(exposesFeed = false)
         target = FakeBackend()
         engine = TwoWaySyncEngine(MessageDigestHasher(), logStore, stateStore)
     }
@@ -122,7 +122,7 @@ class DeletionSafetyTest {
         backupEngine.run(backupPair, source, target)
         assertEquals(2, target.files.size)
 
-        val emptySource = FakeBackend()
+        val emptySource = FakeBackend(exposesFeed = false)
         assertFailsWith<DeletionSafetyException> { backupEngine.run(backupPair, emptySource, target) }
 
         assertEquals(2, target.files.size)

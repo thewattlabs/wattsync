@@ -45,7 +45,7 @@ class BackupEngineTest {
     @BeforeTest
     fun setup() {
         logStore = InMemoryTransferLogStore()
-        source = FakeBackend()
+        source = FakeBackend(exposesFeed = false)
         target = FakeBackend()
         engine = BackupEngine(MessageDigestHasher(), logStore)
     }

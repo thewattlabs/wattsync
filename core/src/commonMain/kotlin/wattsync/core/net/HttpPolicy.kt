@@ -77,6 +77,15 @@ sealed interface Failure {
 
     /** Nothing was answered: a connection, TLS or timeout failure. */
     data class Transport(val cause: Throwable? = null) : Failure
+
+    /**
+     * Answered, and repeating the request will not change the answer.
+     *
+     * This exists so a protocol *without* status codes can still say "do not try again": an SFTP
+     * authentication failure classified as a [Status] would put an HTTP number in a place that has none, and
+     * classified as a [Transport] it would be retried four times and then reported as a timeout it never was.
+     */
+    data class Fatal(val cause: Throwable? = null) : Failure
 }
 
 /**
@@ -89,9 +98,41 @@ sealed interface Failure {
 fun Failure.isRetryable(): Boolean = when (this) {
     is Failure.Transport -> true
     is Failure.Status -> code in RETRYABLE_STATUS
+    is Failure.Fatal -> false
 }
 
 private val RETRYABLE_STATUS = setOf(408, 425, 429, 500, 502, 503, 504)
+
+/**
+ * What a caller's own exceptions mean, so the policy never has to know what a status code is.
+ *
+ * The retry loop decides from a [Failure]; how a thrown exception becomes one belongs to the protocol it
+ * came from. An HTTP backend uses [http] — a [RetryableHttpFailure] carries the status and any
+ * `Retry-After`. A protocol with no statuses at all supplies its own: SFTP's retry hangs off
+ * `JSchException` and `SftpException`, and nothing in this file has to change for that to be true.
+ */
+fun interface FailureClassifier {
+
+    fun classify(failure: Throwable): Failure
+
+    companion object {
+
+        /**
+         * The classifier for a transport that answers with status codes.
+         *
+         * Anything that is not a [RetryableHttpFailure] is a transport failure, which is retryable: a
+         * connection that dropped says nothing about whether the request was understood.
+         */
+        val http: FailureClassifier = FailureClassifier { failure ->
+            (failure as? RetryableHttpFailure)
+                ?.let { Failure.Status(it.code, it.retryAfter) }
+                ?: Failure.Transport(failure)
+        }
+
+        /** The classifier for a protocol whose failures are only ever transport failures. */
+        val transportOnly: FailureClassifier = FailureClassifier { Failure.Transport(it) }
+    }
+}
 
 /** One attempt about to be made after a wait, for a caller that logs what the policy decided. */
 data class Attempt(
@@ -131,6 +172,7 @@ suspend fun <T> retrying(
     limiter: ConcurrencyLimiter? = null,
     sleep: suspend (Long) -> Unit = { delay(it) },
     random: Random = Random.Default,
+    classify: FailureClassifier = FailureClassifier.http,
     host: String? = null,
     onAttempt: (Attempt) -> Unit = {},
     block: suspend () -> T,
@@ -146,18 +188,12 @@ suspend fun <T> retrying(
         try {
             return if (limiter == null) block() else limiter.withPermit { block() }
         } catch (failure: Exception) {
-            val classified = classify(failure)
+            val classified = classify.classify(failure)
             if (attempt == policy.attempts || !classified.isRetryable()) throw failure
             failed = classified
         }
     }
     throw IllegalStateException("the retry loop ended without an answer, which the policy forbids")
-}
-
-/** How a thrown failure is classified. Callers with a richer error type map it before calling [retrying]. */
-private fun classify(failure: Exception): Failure = when (failure) {
-    is RetryableHttpFailure -> Failure.Status(failure.code, failure.retryAfter)
-    else -> Failure.Transport(failure)
 }
 
 /** A service answer a caller wants retried, carried as an exception so [retrying] can see it. */

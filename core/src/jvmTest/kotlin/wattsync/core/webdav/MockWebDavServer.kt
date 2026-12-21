@@ -17,6 +17,21 @@ class MockWebDavServer {
 
     var lastAuthorization: String? = null
 
+    /**
+     * Answers to send for a path instead of handling the request, one per request, in order.
+     *
+     * This is how a test produces the thing a proxy in front of Nextcloud does: refuse the first attempt with
+     * a status and a `Retry-After`, then serve the request normally. The queue is consumed, so the second
+     * request for that path is handled as usual.
+     */
+    val scriptedAnswers = mutableMapOf<String, MutableList<ScriptedAnswer>>()
+
+    /** One scripted answer: a status, and an optional `Retry-After` to send with it. */
+    data class ScriptedAnswer(val status: Int, val retryAfter: String? = null)
+
+    /** How many requests reached a path, scripted or not. */
+    val requests = mutableListOf<String>()
+
     val port: Int get() = server.address.port
 
     init {
@@ -32,7 +47,12 @@ class MockWebDavServer {
     private fun handle(exchange: HttpExchange) {
         lastAuthorization = exchange.requestHeaders.getFirst("Authorization")
         val path = exchange.requestURI.path
+        requests += path
         try {
+            scriptedAnswers[path]?.removeFirstOrNull()?.let { answer ->
+                respond(exchange, answer.status, answer.retryAfter)
+                return
+            }
             if (path in deniedPaths) {
                 respond(exchange, 403)
                 return
@@ -159,7 +179,8 @@ class MockWebDavServer {
         respond(exchange, 201)
     }
 
-    private fun respond(exchange: HttpExchange, status: Int) {
+    private fun respond(exchange: HttpExchange, status: Int, retryAfter: String? = null) {
+        retryAfter?.let { exchange.responseHeaders.add("Retry-After", it) }
         exchange.sendResponseHeaders(status, -1)
     }
 

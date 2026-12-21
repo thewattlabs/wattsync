@@ -70,3 +70,17 @@ class ProtonSession(
     val refreshToken: String,
     val scope: String,
 )
+
+/**
+ * The two calls that produce a session: a login and a renewal.
+ *
+ * The host that keeps a session for the SDK needs both, and needs them to be substitutable, because the
+ * rules around them — when to renew, what to do when renewing fails, when to fall back to a fresh login —
+ * are what has to be tested. [ProtonAuthClient] is the production implementation; it lives behind this
+ * interface so those rules can be measured without a server or a native library.
+ */
+interface ProtonAuthenticator {
+    suspend fun login(username: String, password: String, twoFactorCode: String? = null): ProtonSession
+
+    suspend fun refresh(session: ProtonSession): ProtonSession
+}

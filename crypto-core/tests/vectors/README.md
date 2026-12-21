@@ -135,7 +135,8 @@ them wrong by default, and the vectors are what make them fail loudly:
 The inputs are dummy: `wattsync@example.com`, fresh test keys, and throwaway
 passphrases. No account material is involved, and no key here can reach an
 account. The generator was a throwaway program run once; the vectors are the record.
-Nothing reads them yet: the port that consumes them is #114, and it reads these
-files through `include_str!` on the Rust side and through `wattsync.projectRoot`
-on the Kotlin side, so the two cannot drift apart once both exist.
+`crypto-core/src/proton.rs` reads them through `include_str!` — the unlock chain,
+`decrypt_name` and `lookup_hash` are each measured against them — and the Kotlin
+side will read the same files through `wattsync.projectRoot` when the native
+surface for them lands, so the two cannot drift apart.
 

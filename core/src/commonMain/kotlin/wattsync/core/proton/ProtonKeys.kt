@@ -9,9 +9,10 @@ class ProtonKeyException(message: String, cause: Throwable? = null) : BackendExc
  * Proton's key hierarchy, as far as unlocking it.
  *
  * The account key arrives locked with a passphrase derived from the login password and the per-key
- * salt `/core/v4/keys/salts` returns; an address key is locked with a passphrase carried in its own
- * `Token` field, itself encrypted to the account key. Only the first step exists: the second needs
- * OpenPGP message decryption, which is the next slice of #44.
+ * salt `/core/v4/keys/salts` returns. An address key arrives locked with a passphrase carried in its
+ * own `Token` field — an OpenPGP message encrypted to the account key — together with a detached
+ * `Signature` over that passphrase. Both steps are here; the share and volume keys above an address
+ * key are not yet.
  *
  * The implementation returns the key's fingerprint rather than the key: everything that uses the
  * unlocked key does so on the native side, so an unencrypted private key has no reason to reach the
@@ -19,4 +20,19 @@ class ProtonKeyException(message: String, cause: Throwable? = null) : BackendExc
  */
 interface ProtonKeys {
     fun unlockAccountKey(lockedArmor: ByteArray, password: ByteArray, keySalt: ByteArray): String
+
+    /**
+     * Unlock an address key through the passphrase its `Token` carries.
+     *
+     * The signature is verified before the address key is unlocked: a server that could hand over an
+     * unsigned passphrase together with a key of its own choosing would hold the address.
+     */
+    fun unlockAddressKey(
+        addressKey: ByteArray,
+        encryptedToken: ByteArray,
+        tokenSignature: ByteArray,
+        accountKey: ByteArray,
+        password: ByteArray,
+        keySalt: ByteArray,
+    ): String
 }

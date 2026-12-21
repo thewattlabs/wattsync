@@ -49,3 +49,16 @@ address (`wattsync@example.com`) — no account key material is involved. No rea
 none could be: the point is that these five values are what Proton's own code produces from those
 inputs, so `crypto-core/src/proton.rs` and `ProtonKeysJniTest` can be measured against it rather than
 against themselves.
+
+# Proton address-key vector
+
+`proton/address-key.json` continues the vector above one level down, using the same sequence Proton's
+reference server performs for an address key (`go-proton-api`, `server/backend/backend.go` and
+`server/backend/crypto.go`): generate a key, lock it with a random token, encrypt that token to the
+account key and sign it. It carries `encryptedToken` and `tokenSignature` (the key's `Token` and
+`Signature` fields) and the address key's expected fingerprint after unlocking.
+
+`wrongSignature` is a second signature by the same account key over *different* data. It is what makes
+the refusal testable: the token still decrypts and the address key would still accept its passphrase,
+so only the signature check can refuse it.
+

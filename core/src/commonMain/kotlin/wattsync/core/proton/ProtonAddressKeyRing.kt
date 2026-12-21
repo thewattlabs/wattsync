@@ -12,7 +12,24 @@ class ProtonAddressKey(
     val privateKey: ByteArray,
     val token: ByteArray,
     val signature: ByteArray,
-)
+    val primary: Boolean = false,
+    val flags: Int = 0,
+) {
+    /**
+     * Proton's key-state bitmap, as `/core/v4/addresses` returns it: bit 0 means the key is not
+     * compromised, so signatures from it can be trusted; bit 1 means it is still in use, so material can
+     * be encrypted to it. Both names come from `go-proton-api`'s `KeyStateTrusted` / `KeyStateActive`,
+     * which is where the mapping was read.
+     */
+    val allowedForVerification: Boolean get() = flags and TRUSTED_FLAG != 0
+
+    val allowedForEncryption: Boolean get() = flags and ACTIVE_FLAG != 0
+
+    private companion object {
+        const val TRUSTED_FLAG = 1
+        const val ACTIVE_FLAG = 2
+    }
+}
 
 /**
  * The decrypted keys of one address, in memory only.

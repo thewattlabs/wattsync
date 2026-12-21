@@ -101,7 +101,8 @@ class ProtonCoreClientTest {
               {"ID":"address-2","Email":"second@example.com","Order":2,"Status":1,"Type":1,
                "Keys":[{"ID":"akey-2","PrivateKey":"-----BEGIN PGP PRIVATE KEY BLOCK-----a2",
                         "Token":"-----BEGIN PGP MESSAGE-----t2",
-                        "Signature":"-----BEGIN PGP SIGNATURE-----s2","Primary":1,"Active":0}]},
+                        "Signature":"-----BEGIN PGP SIGNATURE-----s2","Primary":1,"Active":0,
+                        "Flags":2}]},
               {"ID":"address-1","Email":"first@example.com","Order":1,"Status":1,"Type":1,
                "Keys":[{"ID":"akey-1","PrivateKey":"-----BEGIN PGP PRIVATE KEY BLOCK-----a1",
                         "Token":"-----BEGIN PGP MESSAGE-----t1",
@@ -118,6 +119,10 @@ class ProtonCoreClientTest {
         assertEquals(2, second.order)
         assertEquals("akey-2", second.keys.single().keyId)
         assertFalse(second.keys.single().active)
+        assertTrue(second.keys.single().primary)
+        assertTrue(second.keys.single().allowedForEncryption)
+        assertFalse(second.keys.single().allowedForVerification)
+        assertEquals(ProtonAddressStatus.ENABLED, second.status)
         assertEquals(
             "-----BEGIN PGP MESSAGE-----t2",
             second.keys.single().token.decodeToString(),

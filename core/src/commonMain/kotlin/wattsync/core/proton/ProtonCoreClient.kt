@@ -43,7 +43,29 @@ class ProtonAddress(
     val email: String,
     val order: Int,
     val keys: List<ProtonAddressKey>,
+    val status: ProtonAddressStatus = ProtonAddressStatus.ENABLED,
 )
+
+/**
+ * Where an address stands, in Proton's own numbering (`0`, `1`, `2`).
+ *
+ * An unrecognised value maps to [DISABLED] rather than the other way round: the Drive SDK uses a key of an
+ * address it believes is enabled, and a status this client does not understand is not a promise that it is.
+ */
+enum class ProtonAddressStatus {
+    DISABLED,
+    ENABLED,
+    DELETING,
+    ;
+
+    companion object {
+        fun of(raw: Int): ProtonAddressStatus = when (raw) {
+            1 -> ENABLED
+            2 -> DELETING
+            else -> DISABLED
+        }
+    }
+}
 
 /**
  * The authenticated half of Proton's Core API that the key hierarchy reads: account keys, their salts,
@@ -93,6 +115,7 @@ class ProtonCoreClient(
                 addressId = address.id,
                 email = address.email,
                 order = address.order,
+                status = ProtonAddressStatus.of(address.status),
                 keys = address.keys.map { key ->
                     ProtonAddressKey(
                         keyId = key.id,
@@ -100,6 +123,8 @@ class ProtonCoreClient(
                         privateKey = key.privateKey.encodeToByteArray(),
                         token = key.token.encodeToByteArray(),
                         signature = key.signature.encodeToByteArray(),
+                        primary = key.primary != 0,
+                        flags = key.flags,
                     )
                 },
             )
@@ -177,6 +202,7 @@ class ProtonCoreClient(
         @SerialName("ID") val id: String,
         @SerialName("Email") val email: String = "",
         @SerialName("Order") val order: Int = 0,
+        @SerialName("Status") val status: Int = 0,
         @SerialName("Keys") val keys: List<AddressKeyJson> = emptyList(),
     )
 
@@ -186,7 +212,9 @@ class ProtonCoreClient(
         @SerialName("PrivateKey") val privateKey: String = "",
         @SerialName("Token") val token: String = "",
         @SerialName("Signature") val signature: String = "",
+        @SerialName("Primary") val primary: Int = 0,
         @SerialName("Active") val active: Int = 0,
+        @SerialName("Flags") val flags: Int = 0,
     )
 
     companion object {

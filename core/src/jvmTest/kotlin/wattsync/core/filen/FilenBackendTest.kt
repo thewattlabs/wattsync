@@ -161,9 +161,8 @@ class FilenBackendTest {
                 crypto,
                 server.email,
                 "wrong password",
-                gatewayUrl = server.url,
-                ingestUrl = server.url,
-                egestUrl = server.url,
+                endpoints = endpointsFor(server),
+                retry = FilenRetryPolicy.once,
             )
         }
         assertTrue(error.message.orEmpty().contains("invalid login"))
@@ -178,6 +177,136 @@ class FilenBackendTest {
         } finally {
             legacyServer.close()
         }
+    }
+
+    @Test
+    fun writeOverAnExistingFileReplacesItWithoutADuplicate() = runTest {
+        backend.write("same.txt", "old".encodeToByteArray())
+        backend.write("same.txt", "new".encodeToByteArray())
+
+        assertContentEquals("new".encodeToByteArray(), backend.read("same.txt"))
+        assertEquals(1, backend.list("").count { it.path == "same.txt" })
+        assertEquals(3L, backend.metadata("same.txt").sizeBytes)
+    }
+
+    @Test
+    fun aWriteHoldsTheDriveLockAndReleasesIt() = runTest {
+        backend.write("locked.txt", "content".encodeToByteArray())
+
+        assertEquals("acquire", server.lockOperations.first())
+        assertEquals("release", server.lockOperations.last())
+        assertTrue(server.lockOperations.count { it == "acquire" } == 1)
+    }
+
+    @Test
+    fun aContendedDriveLockRefusesTheWriteWithAnActionableMessage() = runTest {
+        server.refuseLock = true
+
+        val error = assertFailsWith<BackendException> {
+            backend.write("blocked.txt", "content".encodeToByteArray())
+        }
+        assertTrue(error.message.orEmpty().contains("write lock"))
+        assertFalse(server.requestLog.contains("POST /v3/upload/done"))
+    }
+
+    @Test
+    fun aSharedFolderIsNotWrittenInto() = runTest {
+        backend.createDirectory("shared")
+        server.markShared("shared")
+
+        val error = assertFailsWith<BackendException> {
+            backend.write("shared/file.txt", byteArrayOf(1))
+        }
+        assertTrue(error.message.orEmpty().contains("shared or public-linked"))
+        assertFalse(backend.list("").any { it.path == "shared/file.txt" })
+    }
+
+    @Test
+    fun aPublicLinkedFolderIsNotWrittenInto() = runTest {
+        backend.createDirectory("published")
+        server.markLinked("published")
+
+        val error = assertFailsWith<BackendException> {
+            backend.write("published/file.txt", byteArrayOf(1))
+        }
+        assertTrue(error.message.orEmpty().contains("shared or public-linked"))
+    }
+
+    @Test
+    fun aFileInsideASharedFolderIsNotDeleted() = runTest {
+        backend.write("shared/keep.txt", byteArrayOf(1))
+        server.markShared("shared")
+        val nextRun = connect(server)
+
+        assertFailsWith<BackendException> {
+            nextRun.delete("shared/keep.txt", recursive = false)
+        }
+        assertTrue(nextRun.list("").any { it.path == "shared/keep.txt" })
+    }
+
+    @Test
+    fun aTransientServerFailureIsRetried() = runTest {
+        val retrying = connect(
+            server,
+            retry = FilenRetryPolicy(attempts = 3, initialDelayMillis = 0, maxDelayMillis = 0),
+        )
+        retrying.write("resilient.txt", "content".encodeToByteArray())
+        server.failRequests("/v3/dir/content", 2)
+
+        assertTrue(retrying.list("").any { it.path == "resilient.txt" })
+        assertTrue(server.requestLog.count { it == "POST /v3/dir/content" } >= 3)
+    }
+
+    @Test
+    fun aFailedChunkIsSentAgainBeforeTheUploadIsConfirmed() = runTest {
+        val content = ByteArray(1024 * 1024 + 10) { 7 }
+        server.failChunkUploads(1)
+
+        backend.write("two-chunks.bin", content)
+
+        assertContentEquals(content, backend.read("two-chunks.bin"))
+        assertEquals(listOf(0, 1), server.uploadedChunkIndices.sorted())
+    }
+
+    @Test
+    fun anUploadThatKeepsFailingIsNotConfirmed() = runTest {
+        server.failChunkUploads(3)
+
+        assertFailsWith<BackendException> {
+            backend.write("broken.bin", ByteArray(1024 * 1024 + 10))
+        }
+        assertFalse(server.requestLog.contains("POST /v3/upload/done"))
+        assertFalse(server.requestLog.contains("POST /v3/upload/empty"))
+    }
+
+    @Test
+    fun anUnreachableGatewayIsSkippedForTheNextHost() = runTest {
+        val failover = connect(server, firstGateway = "http://127.0.0.1:1")
+
+        failover.write("via-mirror.txt", "content".encodeToByteArray())
+
+        assertContentEquals("content".encodeToByteArray(), failover.read("via-mirror.txt"))
+    }
+
+    @Test
+    fun aFolderAnotherClientCreatedFirstIsAdoptedInsteadOfDuplicated() = runTest {
+        backend.write("other.txt", byteArrayOf(1))
+        server.winTheRaceToCreate("elsewhere")
+
+        backend.createDirectory("elsewhere")
+
+        assertEquals(1, backend.list("").count { it.path == "elsewhere" })
+    }
+
+    @Test
+    fun aFileWhoseNameTheListingMissedIsRefused() = runTest {
+        backend.write("taken.txt", "old".encodeToByteArray())
+        server.hideItemsFromListings = true
+
+        val error = assertFailsWith<BackendException> {
+            backend.write("taken.txt", "new".encodeToByteArray())
+        }
+        assertTrue(error.message.orEmpty().contains("run the pair again"), error.message)
     }
 
     @Test
@@ -197,15 +326,30 @@ class FilenBackendTest {
         assertTrue(error.message.orEmpty().contains("version 1"))
     }
 
-    private suspend fun connect(server: MockFilenServer, rootPath: String = ""): FilenBackend =
-        FilenBackend.connect(
-            client,
-            crypto,
-            server.email,
-            server.password,
-            rootPath = rootPath,
-            gatewayUrl = server.url,
-            ingestUrl = server.url,
-            egestUrl = server.url,
+    private fun endpointsFor(
+        server: MockFilenServer,
+        firstGateway: String? = null,
+    ): FilenEndpoints {
+        val gateway = listOfNotNull(firstGateway) + server.url
+        return FilenEndpoints(
+            gateway = gateway,
+            ingest = listOf(server.url),
+            egest = listOf(server.url),
         )
+    }
+
+    private suspend fun connect(
+        server: MockFilenServer,
+        rootPath: String = "",
+        retry: FilenRetryPolicy = FilenRetryPolicy.once,
+        firstGateway: String? = null,
+    ): FilenBackend = FilenBackend.connect(
+        client,
+        crypto,
+        server.email,
+        server.password,
+        rootPath = rootPath,
+        endpoints = endpointsFor(server, firstGateway),
+        retry = retry,
+    )
 }

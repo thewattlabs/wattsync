@@ -453,6 +453,21 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomString(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomAlphanumeric(
+    mut env: JNIEnv,
+    _class: JClass,
+    length: jint,
+) -> jbyteArray {
+    if !valid_random_length(length) {
+        return std::ptr::null_mut();
+    }
+    to_jbyte_array(
+        &mut env,
+        filen::random_alphanumeric(length as usize).as_bytes(),
+    )
+}
+
+#[no_mangle]
 pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomHex(
     mut env: JNIEnv,
     _class: JClass,
@@ -585,6 +600,102 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAccountKey(
     };
     match proton::unlock_account_key(&armored, &password, &key_salt) {
         Ok(fingerprint) => to_jbyte_array(&mut env, fingerprint.as_bytes()),
+        Err(e) => fail(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKey(
+    mut env: JNIEnv,
+    _class: JClass,
+    address_key: JByteArray,
+    encrypted_token: JByteArray,
+    token_signature: JByteArray,
+    account_key: JByteArray,
+    password: JByteArray,
+    key_salt: JByteArray,
+) -> jbyteArray {
+    let address_key = match get_bytes(&mut env, &address_key) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let encrypted_token = match get_bytes(&mut env, &encrypted_token) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let token_signature = match get_bytes(&mut env, &token_signature) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let account_key = match get_bytes(&mut env, &account_key) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let password = match get_bytes(&mut env, &password) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let key_salt = match get_bytes(&mut env, &key_salt) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    match proton::unlock_address_key(
+        &address_key,
+        &encrypted_token,
+        &token_signature,
+        &account_key,
+        &password,
+        &key_salt,
+    ) {
+        Ok(fingerprint) => to_jbyte_array(&mut env, fingerprint.as_bytes()),
+        Err(e) => fail(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKeyArmored(
+    mut env: JNIEnv,
+    _class: JClass,
+    address_key: JByteArray,
+    encrypted_token: JByteArray,
+    token_signature: JByteArray,
+    account_key: JByteArray,
+    password: JByteArray,
+    key_salt: JByteArray,
+) -> jbyteArray {
+    let address_key = match get_bytes(&mut env, &address_key) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let encrypted_token = match get_bytes(&mut env, &encrypted_token) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let token_signature = match get_bytes(&mut env, &token_signature) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let account_key = match get_bytes(&mut env, &account_key) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let password = match get_bytes(&mut env, &password) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let key_salt = match get_bytes(&mut env, &key_salt) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    match proton::unlock_address_key_armored(
+        &address_key,
+        &encrypted_token,
+        &token_signature,
+        &account_key,
+        &password,
+        &key_salt,
+    ) {
+        Ok(armored) => to_jbyte_array(&mut env, &armored),
         Err(e) => fail(&mut env, e),
     }
 }

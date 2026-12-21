@@ -160,15 +160,53 @@ Source license: MIT License, Copyright (c) 2015-2017 Cryptomator.
 See crypto-core/tests/vectors/README.md.
 
 ================================================================================
-filen test vectors (crypto-core/tests/vectors/filen-official.json)
+filen v3 protocol — filen's formats, implemented by wattsync and measured against
+FilenCloudDienste/filen-sdk-go (MIT)
 ================================================================================
 
-Expected outputs of the filen v3 derivations, computed with the official Filen Go SDK
-(https://github.com/FilenCloudDienste/filen-sdk-go, MIT License,
-Copyright (C) 2025 Filen Cloud Dienste UG (haftungsbeschraenkt)). The vectors are public
-algorithm outputs computed from dummy salts and passphrases; no account credentials, keys or
-personal data are involved. Credited here deliberately; algorithm outputs are not themselves
-copyrightable material.
+wattsync's filen support (`crypto-core/src/filen.rs`, `crypto-core/src/der.rs`, and
+`core/src/commonMain/kotlin/wattsync/core/filen/`)
+implements the filen v3 API published at https://docs.filen.io together with the v2/v3
+cryptographic formats that API carries. The formats are filen's, not wattsync's. What is
+reproduced is:
+
+- the `002` (PBKDF2-derived key, 12-character ASCII nonce) and `003` (raw key, hex nonce)
+  metadata envelopes, with their AES-256-GCM bodies in standard base64;
+- auth v2 (PBKDF2-HMAC-SHA512, 200 000 iterations, 64 bytes, split into the master key and the
+  SHA-512-derived login password) and auth v3 (Argon2id t=3, m=65536, p=4, 64 bytes, split into
+  the key-encryption key and the login password);
+- the per-file metadata JSON (`name`, `size`, `mime`, `key`, `lastModified`, `creation`, and
+  both the legacy `hash` and the current `blake3` digest);
+- the name-hash schemes: SHA-1 over the hex SHA-512 of the lowercased name (v2), and
+  HMAC-SHA256 keyed by HKDF-SHA256(RSA private exponent, info "hmac-sha256-key") (v3);
+- 1 MiB file chunks, each a 12-byte nonce followed by AES-256-GCM ciphertext, and the
+  64-character alphabet filen draws random strings (`rm`, `uploadKey`, v2 file keys) from.
+
+Reference implementations, and what each was used for:
+
+- FilenCloudDienste/filen-sdk-go — MIT License, Copyright (C) 2025 Filen Cloud Dienste UG
+  (haftungsbeschränkt) (https://github.com/FilenCloudDienste/filen-sdk-go). The parameters
+  above were checked against it, its HKDF-over-RSA derivation was compared with crypto-core's
+  over freshly generated keys, and it verifies the vectors in
+  `crypto-core/tests/vectors/filen-official.json`: it reproduces the derivations, name hashes
+  and digests exactly, and decrypts the fixed-nonce metadata and data values, which its public
+  API cannot emit because it always draws a random nonce.
+- FilenCloudDienste/filen-ts, FilenCloudDienste/filen-rs, FilenCloudDienste/filen-web —
+  AGPL-3.0. Consulted for protocol behaviour only: which endpoint answers which question, which
+  fields a request carries, which value formats a response uses (the `/v3/user/lock`
+  `drive-write` lease, `/v3/file/exists` and `/v3/dir/exists` for name collisions,
+  `/v3/item/shared` and `/v3/item/linked` for share state). No file from them was copied or
+  translated. The only verbatim material is the protocol constants named above and the
+  one-line alphabet for random strings, which appears identically in filen-ts
+  (`src/crypto/utils.ts`, `base64Charset`) and filen-rs (`crypto/shared.rs`,
+  `BASE64_ALPHABET`). wattsync itself is AGPL-3.0, so the terms of those references are
+  satisfied by this distribution as it stands, and nothing in them is relaxed by this file.
+
+The vectors are public algorithm outputs computed from dummy salts and passphrases; no account
+credentials, keys or personal data are involved.
+
+filen is a trademark of Filen Cloud Dienste UG (haftungsbeschränkt); wattsync is not
+affiliated with, sponsored by or endorsed by Filen.
 
 ================================================================================
 Apache-2.0 licensed runtime dependencies (shipped)
@@ -190,8 +228,6 @@ Test-scope only — NOT distributed in the app
 - org.cryptomator:cryptofs (jvmTest only) — AGPL-3.0. Used solely to prove vault interop in
   JVM tests; never packaged. Must stay test-scope.
 - org.apache.sshd:sshd-sftp (jvmTest only) — Apache-2.0. Loopback SFTP test server.
-- ProtonMail/go-srp — MIT (c) 2019 Proton Technologies AG. Referenced in a code comment only;
-  no code taken.
 - ProtonMail/gopenpgp v3 — MIT (c) 2025 Proton AG. Run to generate
   `crypto-core/tests/vectors/proton/user-key.json` (key locking, unlocking and the reported
   fingerprint); no code taken and nothing packaged.

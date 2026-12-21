@@ -17,6 +17,7 @@ import nz.mega.sdk.MegaTransferListenerInterface
 import nz.mega.sdk.MegaUploadOptions
 import nz.mega.sdk.MegaNode as SdkMegaNode
 import wattsync.core.mega.MegaGateway
+import wattsync.core.mega.MegaMounts
 import wattsync.core.mega.MegaNode
 import wattsync.core.mega.MegaPathWalk
 import wattsync.core.mega.megaNode
@@ -263,13 +264,40 @@ class SwigMegaGateway(
         if (!connected) connect()
     }
 
-    private fun resolve(normalized: String): SdkMegaNode? = MegaPathWalk.resolve(
-        normalized,
-        root = { api.rootNode ?: throw BackendException("MEGA session is not connected") },
+    /**
+     * Resolves the account's own tree the way [MegaPathWalk] always has, and resolves the reserved
+     * `in-shares/<owner>/<folder>` prefix through the shared folder's root.
+     *
+     * `MegaApi::getInShares` hands over those roots with their keys already unwrapped, and
+     * `MegaApi::getUserFromInShare` names the account sharing each one — which is what makes the
+     * prefix addressable without the SDK's own `email:path` form, a syntax that only exists for
+     * `getNodeByPath` and that this adapter does not use.
+     */
+    private fun resolve(normalized: String): SdkMegaNode? {
+        val mounted = MegaMounts.parse(normalized)
+        if (mounted != null) {
+            val root = sharedRoots()
+                .firstOrNull { it.owner == mounted.owner && it.node.name == mounted.name }
+                ?: return null
+            return walk(mounted.rest, root.node)
+        }
+        return walk(normalized, api.rootNode ?: throw BackendException("MEGA session is not connected"))
+    }
+
+    private fun walk(path: String, root: SdkMegaNode): SdkMegaNode? = MegaPathWalk.resolve(
+        path,
+        root = { root },
         children = { node -> api.getChildren(node) },
         name = { node -> node.name },
         isDirectory = { node -> node.isFolder },
     )
+
+    private class SharedRoot(val owner: String, val node: SdkMegaNode)
+
+    private fun sharedRoots(): List<SharedRoot> = api.getInShares().orEmpty().mapNotNull { node ->
+        val owner = api.getUserFromInShare(node)?.email?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        SharedRoot(owner, node)
+    }
 
     private fun SdkMegaNode.describe(path: String): MegaNode =
         megaNode(path, isFolder, size, modificationTime)

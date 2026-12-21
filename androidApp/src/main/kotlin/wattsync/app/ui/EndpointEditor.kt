@@ -108,6 +108,12 @@ fun EndpointEditor(
                     value = endpoint.rootPath,
                     onValueChange = { onChange(endpoint.copy(rootPath = it)) },
                     label = { Text("Folder inside the drive (optional)") },
+                    supportingText = {
+                        Text(
+                            "A folder another account shares with you is " +
+                                "in-shares/<owner>/<folder>, and is read-only.",
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

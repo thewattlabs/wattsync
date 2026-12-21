@@ -61,12 +61,58 @@ pub fn unlock_address_key(
     password: &[u8],
     key_salt: &[u8],
 ) -> Result<String, CryptoError> {
+    let key = unlocked_address_key(
+        address_key_armor,
+        encrypted_token,
+        token_signature,
+        account_key_armor,
+        password,
+        key_salt,
+    )?;
+    Ok(fingerprint(&key))
+}
+
+/// The same chain as [`unlock_address_key`], answering with the unlocked key itself.
+///
+/// Proton's Drive SDK does not accept a fingerprint: its `UserAddressResolver` hands the decrypted
+/// private key to the SDK as a `ByteArray`, so this is the one place secret key material has to cross
+/// the boundary. The caller is expected to keep it in memory only and to zero it when done, which is
+/// what `ProtonDecryptedAddressKeys.close` does.
+pub fn unlock_address_key_armored(
+    address_key_armor: &[u8],
+    encrypted_token: &[u8],
+    token_signature: &[u8],
+    account_key_armor: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let key = unlocked_address_key(
+        address_key_armor,
+        encrypted_token,
+        token_signature,
+        account_key_armor,
+        password,
+        key_salt,
+    )?;
+    key.to_armored_bytes(None.into()).map_err(|e| {
+        CryptoError::InvalidInput(format!("the unlocked key could not be armored: {e}"))
+    })
+}
+
+fn unlocked_address_key(
+    address_key_armor: &[u8],
+    encrypted_token: &[u8],
+    token_signature: &[u8],
+    account_key_armor: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<SignedSecretKey, CryptoError> {
     let key_password = srp::key_password(password, key_salt)?;
     let account_key = unlocked_key(account_key_armor, &key_password)?;
 
     let passphrase = Zeroizing::new(decrypt_token(encrypted_token, &account_key)?);
     verify_token_signature(token_signature, &passphrase, &account_key)?;
-    unlock_private_key(address_key_armor, &passphrase)
+    unlocked_key(address_key_armor, &passphrase)
 }
 
 fn decrypt_token(
@@ -274,6 +320,31 @@ mod tests {
 
         assert_eq!(field(&vector, "addressFingerprint"), address);
         assert_eq!("true", vector["addressCheckOk"].to_string());
+    }
+
+    #[test]
+    fn the_armored_answer_is_the_same_key_under_no_passphrase() {
+        let vector = address_vector();
+        let armored = unlock_address_key_armored(
+            field(&vector, "addressKey").as_bytes(),
+            field(&vector, "encryptedToken").as_bytes(),
+            field(&vector, "tokenSignature").as_bytes(),
+            field(&vector, "accountKey").as_bytes(),
+            field(&vector, "password").as_bytes(),
+            &key_salt(&vector),
+        )
+        .expect("the reference address key must unlock");
+
+        assert!(
+            armored.starts_with(b"-----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            "the SDK expects armored private keys"
+        );
+        assert_eq!(
+            field(&vector, "addressFingerprint"),
+            unlock_private_key(&armored, b"")
+                .expect("an unencrypted key unlocks with no passphrase"),
+            "the armor must carry the same key the fingerprint names"
+        );
     }
 
     #[test]

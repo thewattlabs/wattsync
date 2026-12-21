@@ -35,4 +35,20 @@ interface ProtonKeys {
         password: ByteArray,
         keySalt: ByteArray,
     ): String
+
+    /**
+     * The same unlock, answering with the armored private key the Drive SDK asks for.
+     *
+     * This is the one call in this interface that returns key material. Keep the answer in memory,
+     * pass it to the SDK, and zero it when the SDK is done — `ProtonDecryptedAddressKeys.close` does
+     * that for the address keys.
+     */
+    fun unlockAddressKeyArmored(
+        addressKey: ByteArray,
+        encryptedToken: ByteArray,
+        tokenSignature: ByteArray,
+        accountKey: ByteArray,
+        password: ByteArray,
+        keySalt: ByteArray,
+    ): ByteArray
 }

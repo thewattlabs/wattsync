@@ -1,6 +1,8 @@
 package wattsync.core.sync
 
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.Change
+import wattsync.core.spi.ChangePage
 
 class DeletionSafetyException(message: String) : BackendException(message)
 
@@ -8,6 +10,49 @@ object DeletionSafety {
 
     const val DEFAULT_MIN_ABSOLUTE_DELETIONS = 5
     const val DEFAULT_MAX_DELETION_FRACTION = 0.25
+
+    /**
+     * Refuses to act on deletions from a change-feed page that is not the whole story.
+     *
+     * A page is a window: the service may have more to say, or may have said nothing about part of the tree.
+     * Deleting from that window would read "this page does not mention the file" as "the file is gone", which
+     * is the same mistake [requireCompleteScan] guards against for a listing — with the same consequence, since
+     * the engine deletes on the other side of the pair.
+     *
+     * [root] is the pair side's root, and it matters because a feed belongs to the backend rather than to the
+     * pair: a change outside it is not this pair's business, and a path that is not inside the root cannot be
+     * used to decide that anything inside it was deleted.
+     */
+    fun requireCompleteChangeCoverage(side: String, page: ChangePage, root: String = "") {
+        if (!page.complete) {
+            throw DeletionSafetyException(
+                "refusing to act on deletions from the $side change feed: the page covers only part of the " +
+                    "tree, so a path it does not mention is not a path that is gone. This run will fall back " +
+                    "to a full scan. No file was deleted.",
+            )
+        }
+        val escaped = page.changes.filterNot { isWithinRoot(it, root) }
+        if (escaped.isNotEmpty()) {
+            throw DeletionSafetyException(
+                "refusing to act on deletions from the $side change feed: it reported " +
+                    "${escaped.size} path(s) outside this pair's root, starting with ${escaped.first().path}. " +
+                    "No file was deleted.",
+            )
+        }
+    }
+
+    /** Whether [change] names a path under [root]; a move is judged by both of its ends. */
+    private fun isWithinRoot(change: Change, root: String): Boolean {
+        if (!isUnder(change.path, root)) return false
+        return change !is Change.Moved || isUnder(change.from, root)
+    }
+
+    private fun isUnder(path: String, root: String): Boolean {
+        val normalizedRoot = if (root.isEmpty()) "" else root.trimEnd('/')
+        val normalizedPath = path.trimStart('/')
+        if (normalizedRoot.isEmpty()) return normalizedPath.isNotEmpty()
+        return normalizedPath.startsWith("$normalizedRoot/")
+    }
 
     fun requireCompleteScan(side: String, failure: String?) {
         if (failure != null) {

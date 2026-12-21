@@ -14,6 +14,8 @@ import wattsync.core.model.PassphraseHandling
 import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
+import wattsync.core.spi.Change
+import wattsync.core.spi.ChangePage
 import wattsync.core.state.InMemorySyncStateStore
 import wattsync.core.test.FakeBackend
 import kotlin.test.BeforeTest
@@ -52,7 +54,7 @@ class DeletionSafetyTest {
     fun setup() {
         logStore = InMemoryTransferLogStore()
         stateStore = InMemorySyncStateStore()
-        source = FakeBackend()
+        source = FakeBackend(exposesFeed = false)
         target = FakeBackend()
         engine = TwoWaySyncEngine(MessageDigestHasher(), logStore, stateStore)
     }
@@ -120,7 +122,7 @@ class DeletionSafetyTest {
         backupEngine.run(backupPair, source, target)
         assertEquals(2, target.files.size)
 
-        val emptySource = FakeBackend()
+        val emptySource = FakeBackend(exposesFeed = false)
         assertFailsWith<DeletionSafetyException> { backupEngine.run(backupPair, emptySource, target) }
 
         assertEquals(2, target.files.size)
@@ -237,4 +239,67 @@ class DeletionSafetyTest {
             "the aborted scan must be logged",
         )
     }
+
+    @Test
+    fun aPageThatDoesNotCoverTheWholeTreeMayNotCarryDeletions() {
+        val partial = ChangePage(
+            cursor = "9",
+            changes = listOf(Change.Deleted("photos/a.txt")),
+            complete = false,
+        )
+
+        val failure = assertFailsWith<DeletionSafetyException> {
+            DeletionSafety.requireCompleteChangeCoverage("source", partial, root = "photos")
+        }
+
+        assertTrue(failure.message!!.contains("part of the tree"), failure.message)
+        assertTrue(failure.message!!.contains("No file was deleted"), failure.message)
+    }
+
+    @Test
+    fun aPageThatCoversTheWholeTreeMayCarryDeletions() {
+        val complete = ChangePage(
+            cursor = "9",
+            changes = listOf(
+                Change.Created("photos/a.txt"),
+                Change.Deleted("photos/b.txt"),
+                Change.Moved(path = "photos/c.txt", from = "photos/d.txt"),
+            ),
+            complete = true,
+        )
+
+        DeletionSafety.requireCompleteChangeCoverage("source", complete, root = "photos")
+    }
+
+    @Test
+    fun aChangeOutsideThePairsRootIsRefused() {
+        val escaped = ChangePage(
+            cursor = "9",
+            changes = listOf(Change.Deleted("another-mount/elsewhere.txt")),
+            complete = true,
+        )
+
+        val failure = assertFailsWith<DeletionSafetyException> {
+            DeletionSafety.requireCompleteChangeCoverage("source", escaped, root = "photos")
+        }
+
+        assertTrue(failure.message!!.contains("outside this pair's root"), failure.message)
+    }
+
+    @Test
+    fun aMoveIsJudgedByBothOfItsEnds() {
+        DeletionSafety.requireCompleteChangeCoverage(
+            "source",
+            ChangePage("9", listOf(Change.Moved(path = "photos/new.txt", from = "photos/old.txt")), true),
+            root = "photos",
+        )
+        assertFailsWith<DeletionSafetyException> {
+            DeletionSafety.requireCompleteChangeCoverage(
+                "source",
+                ChangePage("9", listOf(Change.Moved(path = "photos/new.txt", from = "elsewhere/old.txt")), true),
+                root = "photos",
+            )
+        }
+    }
+
 }

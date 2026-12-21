@@ -14,6 +14,14 @@ import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
+import wattsync.core.spi.Change
+import wattsync.core.spi.ChangePage
+import wattsync.core.spi.FileEntry
+import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.metadataOrNull
+import wattsync.core.state.ChangeCursorStore
+import wattsync.core.state.InMemoryChangeCursorStore
+import wattsync.core.state.PairSide
 import kotlin.coroutines.cancellation.CancellationException
 
 data class BackupRunSummary(
@@ -30,11 +38,26 @@ data class BackupRunSummary(
             "versioned $versionedFiles, failed $failedFiles"
 }
 
+/**
+ * One-way copy of a source into a target.
+ *
+ * A run asks the source's change feed first. With a cursor stored from the previous run, the feed answers
+ * what changed instead of the run walking the whole tree — which is what Proton asks clients for, and what a
+ * large account needs anyway. Everything else is unchanged: the same per-file hash comparison decides whether
+ * a file is copied, the same guards decide whether a deletion may happen, and a run that cannot use the feed
+ * — no feed, no cursor, a refused cursor, a page that does not cover the whole tree — scans exactly as it did
+ * before and stores the cursor for next time.
+ *
+ * A run that could not apply a change forgets the cursor rather than advancing it. Advancing would put that
+ * change behind the next cursor, where the feed never offers it again and only a full scan would find it; the
+ * run that follows a failure scans instead, which is certain at the cost of one listing.
+ */
 class BackupEngine(
     private val hasher: Hasher,
     private val logStore: TransferLogStore,
     private val clock: Clock = Clock.System,
     private val debugLog: DebugLog = NoOpDebugLog,
+    private val cursors: ChangeCursorStore = InMemoryChangeCursorStore(),
 ) {
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): BackupRunSummary {
         require(pair.mode == SyncMode.BACKUP) { "BackupEngine only supports BACKUP mode, got ${pair.mode}" }
@@ -51,6 +74,27 @@ class BackupEngine(
             .groupBy { it.relativePath }
             .mapValues { (_, entries) -> entries.sortedByDescending { it.timestamp }.first() }
 
+        val page = changesSinceLastRun(pair, source)
+        if (page != null) {
+            debugLog.info(
+                TAG,
+                "pair ${pair.id}: applying ${page.changes.size} changes instead of scanning the source",
+            )
+            return runFromChanges(pair, source, target, page, lastUploads, baselineExists, runId, startedAt)
+        }
+
+        return runFromScan(pair, source, target, lastUploads, baselineExists, runId, startedAt)
+    }
+
+    private suspend fun runFromScan(
+        pair: SyncPair,
+        source: Backend,
+        target: Backend,
+        lastUploads: Map<String, TransferLogEntry>,
+        baselineExists: Boolean,
+        runId: String,
+        startedAt: Instant,
+    ): BackupRunSummary {
         val sourceFiles = listOrFail(source, "source", pair, startedAt)
             .filter { !it.isDirectory && !SyncPaths.isSystemPath(it.path) }
             .sortedBy { it.path }
@@ -74,96 +118,230 @@ class BackupEngine(
         var summary = BackupRunSummary(scannedFiles = sourceFiles.size)
 
         for (file in sourceFiles) {
-            val path = file.path
-            val actionStart = clock.now()
-            val bytes = try {
-                source.read(path)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                debugLog.warn(TAG, "could not read source file $path", e)
-                log(pair, TransferDirection.UPLOAD, path, 0, null, TransferResult.FAILED, e.describe(), actionStart)
-                summary = summary.copy(failedFiles = summary.failedFiles + 1)
-                continue
-            }
-            val hash = hasher.sha256Hex(bytes)
-            val last = lastUploads[path]
-            val targetEntry = targetFiles[path]
-            if (last != null &&
-                last.plaintextSha256 == hash &&
-                targetEntry != null &&
-                targetEntry.sizeBytes == bytes.size.toLong()
-            ) {
-                log(pair, TransferDirection.SKIP, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
-                summary = summary.copy(skippedFiles = summary.skippedFiles + 1)
-                continue
-            }
-            val tempPath = SyncPaths.tempPath(path)
-            try {
-                if (pair.deletionPolicy == DeletionPolicy.VERSIONED && targetEntry != null) {
-                    val existing = target.read(path)
-                    target.write(Paths.join(VERSIONS_DIR, runId, path), existing)
-                    summary = summary.copy(versionedFiles = summary.versionedFiles + 1)
-                }
-                target.write(tempPath, bytes)
-                target.move(tempPath, path)
-                log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
-                summary = summary.copy(
-                    uploadedFiles = summary.uploadedFiles + 1,
-                    uploadedBytes = summary.uploadedBytes + bytes.size,
-                )
-            } catch (e: CancellationException) {
-                cleanupTemp(target, tempPath)
-                throw e
-            } catch (e: Exception) {
-                cleanupTemp(target, tempPath)
-                debugLog.warn(TAG, "could not write target file $path", e)
-                log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.FAILED, e.describe(), actionStart)
-                summary = summary.copy(failedFiles = summary.failedFiles + 1)
-            }
+            summary = syncFile(
+                pair = pair,
+                source = source,
+                target = target,
+                path = file.path,
+                lastUpload = lastUploads[file.path],
+                targetEntry = targetFiles[file.path],
+                runId = runId,
+                summary = summary,
+            )
         }
 
         if (baselineExists && pair.deletionPolicy != DeletionPolicy.KEEP_ON_TARGET) {
             for ((path, entry) in targetFiles) {
                 if (path in sourcePaths) continue
-                val actionStart = clock.now()
-                try {
-                    if (pair.deletionPolicy == DeletionPolicy.VERSIONED) {
-                        target.move(path, Paths.join(VERSIONS_DIR, runId, path))
-                        summary = summary.copy(versionedFiles = summary.versionedFiles + 1)
-                    } else {
-                        target.delete(path, recursive = false)
-                    }
-                    log(
-                        pair,
-                        TransferDirection.DELETE,
-                        path,
-                        entry.sizeBytes ?: 0,
-                        null,
-                        TransferResult.SUCCESS,
-                        null,
-                        actionStart,
-                    )
-                    summary = summary.copy(deletedFiles = summary.deletedFiles + 1)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    log(
-                        pair,
-                        TransferDirection.DELETE,
-                        path,
-                        entry.sizeBytes ?: 0,
-                        null,
-                        TransferResult.FAILED,
-                        e.describe(),
-                        actionStart,
-                    )
-                    summary = summary.copy(failedFiles = summary.failedFiles + 1)
+                summary = deleteOnTarget(pair, target, path, entry.sizeBytes ?: 0, runId, summary)
+            }
+        }
+
+        rememberCursor(pair, source)
+        return summary
+    }
+
+    /**
+     * The changes since the last run, or `null` when this run has to scan.
+     *
+     * A stored cursor is what makes a run incremental; without one there is nothing to ask the feed for. A
+     * cursor the service refuses is forgotten rather than retried, because a cursor is only meaningful to the
+     * service that issued it. And a page that does not cover the whole subtree is refused outright — even when
+     * it happens to carry no deletions — because the next page's absence of a path would otherwise be read as
+     * that path having been deleted.
+     */
+    private suspend fun changesSinceLastRun(pair: SyncPair, source: Backend): ChangePage? {
+        val feed = source.changeFeed ?: return null
+        val cursor = cursors.cursor(pair.id, PairSide.SOURCE) ?: return null
+        val page = try {
+            feed.changes(cursor)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugLog.warn(TAG, "pair ${pair.id}: the source change feed refused the stored cursor", e)
+            cursors.forget(pair.id, PairSide.SOURCE)
+            return null
+        }
+        return try {
+            DeletionSafety.requireCompleteChangeCoverage("source", page)
+            page
+        } catch (e: DeletionSafetyException) {
+            debugLog.warn(TAG, "pair ${pair.id}: falling back to a scan", e)
+            null
+        }
+    }
+
+    private suspend fun runFromChanges(
+        pair: SyncPair,
+        source: Backend,
+        target: Backend,
+        page: ChangePage,
+        lastUploads: Map<String, TransferLogEntry>,
+        baselineExists: Boolean,
+        runId: String,
+        startedAt: Instant,
+    ): BackupRunSummary {
+        val changed = mutableListOf<String>()
+        val gone = mutableListOf<String>()
+        for (change in page.changes) {
+            when (change) {
+                is Change.Created -> changed += change.path
+                is Change.Updated -> changed += change.path
+                is Change.Deleted -> gone += change.path
+                is Change.Moved -> {
+                    gone += change.from
+                    changed += change.path
                 }
             }
         }
 
+        var summary = BackupRunSummary(scannedFiles = page.changes.size)
+
+        for (path in changed.distinct()) {
+            if (SyncPaths.isSystemPath(path)) continue
+            val metadata = try {
+                source.metadata(path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotFoundException) {
+                debugLog.debug(TAG, "pair ${pair.id}: $path is gone already, nothing to copy")
+                continue
+            } catch (e: Exception) {
+                log(pair, TransferDirection.UPLOAD, path, 0, null, TransferResult.FAILED, e.describe(), startedAt)
+                summary = summary.copy(failedFiles = summary.failedFiles + 1)
+                continue
+            }
+            if (metadata.isDirectory) continue
+            val targetEntry = target.metadataOrNull(path)?.let { entry ->
+                FileEntry(path, entry.isDirectory, entry.sizeBytes, entry.modifiedAtEpochMillis, entry.etag)
+            }
+            summary = syncFile(pair, source, target, path, lastUploads[path], targetEntry, runId, summary)
+        }
+
+        val deletions = gone.distinct().filterNot { SyncPaths.isSystemPath(it) }
+        if (deletions.isNotEmpty() && baselineExists && pair.deletionPolicy != DeletionPolicy.KEEP_ON_TARGET) {
+            DeletionSafety.requirePlausiblePlan(
+                side = "target",
+                deleted = deletions.size,
+                surviving = (lastUploads.keys - deletions.toSet()).size,
+                allowMassDeletion = pair.allowMassDeletion,
+            )
+            for (path in deletions) {
+                summary = deleteOnTarget(pair, target, path, 0, runId, summary)
+            }
+        }
+
+        if (summary.failedFiles == 0) {
+            cursors.put(pair.id, PairSide.SOURCE, page.cursor)
+        } else {
+            cursors.forget(pair.id, PairSide.SOURCE)
+        }
         return summary
+    }
+
+    /**
+     * Copies one file, or decides it is already there.
+     *
+     * [targetEntry] is what the target listing said, when this run has one. An incremental run does not list
+     * the target, so it passes `null`: the file changed, and copying it again is the point.
+     */
+    private suspend fun syncFile(
+        pair: SyncPair,
+        source: Backend,
+        target: Backend,
+        path: String,
+        lastUpload: TransferLogEntry?,
+        targetEntry: FileEntry?,
+        runId: String,
+        summary: BackupRunSummary,
+    ): BackupRunSummary {
+        val actionStart = clock.now()
+        val bytes = try {
+            source.read(path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugLog.warn(TAG, "could not read source file $path", e)
+            log(pair, TransferDirection.UPLOAD, path, 0, null, TransferResult.FAILED, e.describe(), actionStart)
+            return summary.copy(failedFiles = summary.failedFiles + 1)
+        }
+        val hash = hasher.sha256Hex(bytes)
+        if (lastUpload != null &&
+            lastUpload.plaintextSha256 == hash &&
+            targetEntry != null &&
+            targetEntry.sizeBytes == bytes.size.toLong()
+        ) {
+            log(pair, TransferDirection.SKIP, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+            return summary.copy(skippedFiles = summary.skippedFiles + 1)
+        }
+        val tempPath = SyncPaths.tempPath(path)
+        return try {
+            var next = summary
+            if (pair.deletionPolicy == DeletionPolicy.VERSIONED && targetEntry != null) {
+                val existing = target.read(path)
+                target.write(Paths.join(VERSIONS_DIR, runId, path), existing)
+                next = next.copy(versionedFiles = next.versionedFiles + 1)
+            }
+            target.write(tempPath, bytes)
+            target.move(tempPath, path)
+            log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+            next.copy(
+                uploadedFiles = next.uploadedFiles + 1,
+                uploadedBytes = next.uploadedBytes + bytes.size,
+            )
+        } catch (e: CancellationException) {
+            cleanupTemp(target, tempPath)
+            throw e
+        } catch (e: Exception) {
+            cleanupTemp(target, tempPath)
+            debugLog.warn(TAG, "could not write target file $path", e)
+            log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.FAILED, e.describe(), actionStart)
+            summary.copy(failedFiles = summary.failedFiles + 1)
+        }
+    }
+
+    private suspend fun deleteOnTarget(
+        pair: SyncPair,
+        target: Backend,
+        path: String,
+        sizeBytes: Long,
+        runId: String,
+        summary: BackupRunSummary,
+    ): BackupRunSummary {
+        val actionStart = clock.now()
+        return try {
+            var next = summary
+            if (pair.deletionPolicy == DeletionPolicy.VERSIONED) {
+                target.move(path, Paths.join(VERSIONS_DIR, runId, path))
+                next = next.copy(versionedFiles = next.versionedFiles + 1)
+            } else {
+                target.delete(path, recursive = false)
+            }
+            log(pair, TransferDirection.DELETE, path, sizeBytes, null, TransferResult.SUCCESS, null, actionStart)
+            next.copy(deletedFiles = next.deletedFiles + 1)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log(pair, TransferDirection.DELETE, path, sizeBytes, null, TransferResult.FAILED, e.describe(), actionStart)
+            summary.copy(failedFiles = summary.failedFiles + 1)
+        }
+    }
+
+    /**
+     * Records where the source's feed stands, so the next run can ask for what happened since.
+     *
+     * Done after a scan rather than before, and never at the cost of the run: a feed that cannot name its
+     * cursor leaves the pair scanning, which is what it did before this existed.
+     */
+    private suspend fun rememberCursor(pair: SyncPair, source: Backend) {
+        val feed = source.changeFeed ?: return
+        try {
+            cursors.put(pair.id, PairSide.SOURCE, feed.latestCursor())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugLog.warn(TAG, "pair ${pair.id}: could not read the source's feed cursor", e)
+        }
     }
 
     private suspend fun listOrFail(

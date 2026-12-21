@@ -1,6 +1,7 @@
 package wattsync.core.test
 
 import wattsync.core.mega.MegaGateway
+import wattsync.core.mega.MegaMounts
 import wattsync.core.mega.MegaNode
 import wattsync.core.paths.Paths
 import wattsync.core.spi.BackendException
@@ -12,17 +13,39 @@ import wattsync.core.spi.NotFoundException
  * It is what lets `MegaBackend` be measured by `BackendConformance` without the SDK, the native
  * library or an account: the same rules have to hold whether the nodes come from here or from a real
  * server. [failChildrenFor] is the "exists but cannot be read" state the suite asks for.
+ *
+ * [share] mounts a folder another account shares in, under the reserved `in-shares/<owner>/<name>`
+ * address the real adapter uses, so the namespace is covered without an account. Clearing [shares]
+ * models a revoked share: its paths stay in the maps but stop resolving, which is the state a run
+ * after a revoked invitation has to survive.
  */
 class FakeMegaGateway : MegaGateway {
 
+    data class FakeShare(val owner: String, val name: String) {
+        val address: String get() = MegaMounts.address(owner, name)
+    }
+
     val files = mutableMapOf<String, ByteArray>()
     val directories = mutableSetOf<String>()
+    val shares = mutableListOf<FakeShare>()
+
     var failChildrenFor: String? = null
     var connectFailure: String? = null
     var connected = false
         private set
     var closed = false
         private set
+
+    /** Mounts what [owner] shares as [name], with [content] seeded as `relative path` to text. */
+    fun share(owner: String, name: String, content: Map<String, String> = emptyMap()): String {
+        val mounted = FakeShare(owner, name)
+        shares.add(mounted)
+        directories.add(mounted.address)
+        content.forEach { (relative, text) ->
+            files["${mounted.address}/$relative"] = text.encodeToByteArray()
+        }
+        return mounted.address
+    }
 
     override suspend fun connect() {
         connectFailure?.let { throw BackendException(it) }
@@ -32,6 +55,7 @@ class FakeMegaGateway : MegaGateway {
     override suspend fun node(path: String): MegaNode? {
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) return MegaNode("", true, 0, null)
+        if (!mountExists(normalized)) return null
         directories.firstOrNull { it == normalized }?.let { return MegaNode(it, true, 0, null) }
         files[normalized]?.let { return MegaNode(normalized, false, it.size.toLong(), MODIFIED_AT) }
         return null
@@ -105,6 +129,12 @@ class FakeMegaGateway : MegaGateway {
 
     override suspend fun close() {
         closed = true
+    }
+
+    /** A path under the prefix resolves only while the share it names is still mounted. */
+    private fun mountExists(path: String): Boolean {
+        val mounted = MegaMounts.parse(path) ?: return true
+        return shares.any { it.owner == mounted.owner && it.name == mounted.name }
     }
 
     private companion object {

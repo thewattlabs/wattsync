@@ -205,6 +205,11 @@ pub fn filen_random_string(length: usize) -> Vec<u8> {
 }
 
 #[wasm_bindgen]
+pub fn filen_random_alphanumeric(length: usize) -> Vec<u8> {
+    filen::random_alphanumeric(length).into_bytes()
+}
+
+#[wasm_bindgen]
 pub fn filen_random_hex(length: usize) -> Vec<u8> {
     filen::random_hex(length).into_bytes()
 }
@@ -251,4 +256,45 @@ pub fn proton_unlock_account_key(
     proton::unlock_account_key(armored, password, key_salt)
         .map(|fingerprint| fingerprint.into_bytes())
         .map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_unlock_address_key(
+    address_key: &[u8],
+    encrypted_token: &[u8],
+    token_signature: &[u8],
+    account_key: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    proton::unlock_address_key(
+        address_key,
+        encrypted_token,
+        token_signature,
+        account_key,
+        password,
+        key_salt,
+    )
+    .map(|fingerprint| fingerprint.into_bytes())
+    .map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_unlock_address_key_armored(
+    address_key: &[u8],
+    encrypted_token: &[u8],
+    token_signature: &[u8],
+    account_key: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    proton::unlock_address_key_armored(
+        address_key,
+        encrypted_token,
+        token_signature,
+        account_key,
+        password,
+        key_salt,
+    )
+    .map_err(to_js_error)
 }

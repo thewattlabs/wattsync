@@ -6,9 +6,13 @@
 //!
 //! - The account key is locked with [`crate::srp::key_password`], derived from the login password and
 //!   the per-key salt `/core/v4/keys/salts` returns.
-//! - An address key is locked with a passphrase stored in the `Token` field of the key, itself an
-//!   OpenPGP message encrypted to the account key and signed by it. That unwrapping needs message
-//!   decryption and signature verification and is not implemented yet.
+//! - An address key is locked with a passphrase stored in the `Token` field of the key: an OpenPGP
+//!   message encrypted to the account key, with a detached signature over the same passphrase. The
+//!   signature is verified before the address key is unlocked, because without it a server could
+//!   substitute a passphrase of its own choosing and hold the address.
+//!
+//! Still missing: the share/volume keys above an address key, per-file content-key packets, and name
+//! encryption with its hash.
 //!
 //! Unlocking is done by rPGP (`pgp`), not by a parser of our own: a secret-key packet is a format with
 //! twenty years of variants (checksum types, S2K flavours, AEAD for v6) and a hand-rolled reader would
@@ -16,8 +20,9 @@
 //! an unlock a *verified* unlock rather than a hopeful one: the private material has to match the
 //! public key, and the key's own bindings have to verify.
 
-use pgp::composed::{Deserializable, SignedSecretKey};
+use pgp::composed::{Deserializable, DetachedSignature, Message, SignedSecretKey};
 use pgp::types::{KeyDetails, Password};
+use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
 use crate::srp;
@@ -37,10 +42,139 @@ pub fn unlock_account_key(
 }
 
 /// Unlock an OpenPGP secret key with a passphrase, returning the primary key's fingerprint in hex.
+pub fn unlock_private_key(locked_armor: &[u8], passphrase: &[u8]) -> Result<String, CryptoError> {
+    let key = unlocked_key(locked_armor, passphrase)?;
+    Ok(fingerprint(&key))
+}
+
+/// Unlock an address key by way of the passphrase the server encrypted to the account key.
+///
+/// `encrypted_token` is the key's `Token` field and `token_signature` its `Signature` field. The
+/// signature is verified over the decrypted passphrase *before* the address key is unlocked: a server
+/// that could hand over an unsigned passphrase together with a key of its own would hold the address,
+/// and that signature is the only thing which stops it.
+pub fn unlock_address_key(
+    address_key_armor: &[u8],
+    encrypted_token: &[u8],
+    token_signature: &[u8],
+    account_key_armor: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<String, CryptoError> {
+    let key = unlocked_address_key(
+        address_key_armor,
+        encrypted_token,
+        token_signature,
+        account_key_armor,
+        password,
+        key_salt,
+    )?;
+    Ok(fingerprint(&key))
+}
+
+/// The same chain as [`unlock_address_key`], answering with the unlocked key itself.
+///
+/// Proton's Drive SDK does not accept a fingerprint: its `UserAddressResolver` hands the decrypted
+/// private key to the SDK as a `ByteArray`, so this is the one place secret key material has to cross
+/// the boundary. The caller is expected to keep it in memory only and to zero it when done, which is
+/// what `ProtonDecryptedAddressKeys.close` does.
+pub fn unlock_address_key_armored(
+    address_key_armor: &[u8],
+    encrypted_token: &[u8],
+    token_signature: &[u8],
+    account_key_armor: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let key = unlocked_address_key(
+        address_key_armor,
+        encrypted_token,
+        token_signature,
+        account_key_armor,
+        password,
+        key_salt,
+    )?;
+    key.to_armored_bytes(None.into()).map_err(|e| {
+        CryptoError::InvalidInput(format!("the unlocked key could not be armored: {e}"))
+    })
+}
+
+fn unlocked_address_key(
+    address_key_armor: &[u8],
+    encrypted_token: &[u8],
+    token_signature: &[u8],
+    account_key_armor: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<SignedSecretKey, CryptoError> {
+    let key_password = srp::key_password(password, key_salt)?;
+    let account_key = unlocked_key(account_key_armor, &key_password)?;
+
+    let passphrase = Zeroizing::new(decrypt_token(encrypted_token, &account_key)?);
+    verify_token_signature(token_signature, &passphrase, &account_key)?;
+    unlocked_key(address_key_armor, &passphrase)
+}
+
+fn decrypt_token(
+    encrypted_token: &[u8],
+    account_key: &SignedSecretKey,
+) -> Result<Vec<u8>, CryptoError> {
+    let armored = std::str::from_utf8(encrypted_token)
+        .map_err(|_| CryptoError::InvalidInput("the address key token is not UTF-8".to_string()))?;
+    let (message, _headers) = Message::from_string(armored).map_err(|e| {
+        CryptoError::InvalidInput(format!(
+            "the address key token is not an OpenPGP message: {e}"
+        ))
+    })?;
+    let mut decrypted = message
+        .decrypt(&Password::empty(), account_key)
+        .map_err(|e| {
+            CryptoError::Decryption(format!(
+                "the address key token was not encrypted to this account key: {e}"
+            ))
+        })?;
+    decrypted
+        .as_data_vec()
+        .map_err(|e| CryptoError::InvalidInput(format!("the address key token holds no data: {e}")))
+}
+
+fn verify_token_signature(
+    token_signature: &[u8],
+    passphrase: &[u8],
+    account_key: &SignedSecretKey,
+) -> Result<(), CryptoError> {
+    let armored = std::str::from_utf8(token_signature).map_err(|_| {
+        CryptoError::InvalidInput("the address key token signature is not UTF-8".to_string())
+    })?;
+    let (signature, _headers) = DetachedSignature::from_string(armored).map_err(|e| {
+        CryptoError::InvalidInput(format!(
+            "the address key token signature does not parse: {e}"
+        ))
+    })?;
+
+    let public_key = account_key.to_public_key();
+    if signature.verify(&public_key, passphrase).is_ok() {
+        return Ok(());
+    }
+    for subkey in &public_key.public_subkeys {
+        if signature.verify(subkey, passphrase).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(CryptoError::InvalidInput(
+        "the address key token is not signed by the account key".to_string(),
+    ))
+}
+
+fn fingerprint(key: &SignedSecretKey) -> String {
+    hex::encode(key.primary_key.fingerprint().as_bytes())
+}
+
+/// Unlock a secret key and verify that it is internally consistent.
 ///
 /// The bindings are verified after the passphrase is removed, so a key whose subkeys do not really
 /// belong to it is refused rather than trusted.
-pub fn unlock_private_key(locked_armor: &[u8], passphrase: &[u8]) -> Result<String, CryptoError> {
+fn unlocked_key(locked_armor: &[u8], passphrase: &[u8]) -> Result<SignedSecretKey, CryptoError> {
     let armored = std::str::from_utf8(locked_armor)
         .map_err(|_| CryptoError::InvalidInput("the armored key is not UTF-8".to_string()))?;
     let (mut key, _headers) = SignedSecretKey::from_string(armored)
@@ -61,7 +195,7 @@ pub fn unlock_private_key(locked_armor: &[u8], passphrase: &[u8]) -> Result<Stri
         CryptoError::InvalidInput(format!("the key's own bindings do not verify: {e}"))
     })?;
 
-    Ok(hex::encode(key.primary_key.fingerprint().as_bytes()))
+    Ok(key)
 }
 
 fn wrong_passphrase(error: pgp::errors::Error) -> CryptoError {
@@ -165,6 +299,122 @@ mod tests {
         .expect_err("a short key salt is not the shape Proton sends");
 
         assert!(matches!(error, CryptoError::InvalidInput(_)), "{error}");
+    }
+
+    fn address_vector() -> Value {
+        serde_json::from_str(include_str!("../tests/vectors/proton/address-key.json")).unwrap()
+    }
+
+    #[test]
+    fn the_address_key_unlocks_through_the_token_the_account_key_holds() {
+        let vector = address_vector();
+        let address = unlock_address_key(
+            field(&vector, "addressKey").as_bytes(),
+            field(&vector, "encryptedToken").as_bytes(),
+            field(&vector, "tokenSignature").as_bytes(),
+            field(&vector, "accountKey").as_bytes(),
+            field(&vector, "password").as_bytes(),
+            &key_salt(&vector),
+        )
+        .expect("the reference address key must unlock");
+
+        assert_eq!(field(&vector, "addressFingerprint"), address);
+        assert_eq!("true", vector["addressCheckOk"].to_string());
+    }
+
+    #[test]
+    fn the_armored_answer_is_the_same_key_under_no_passphrase() {
+        let vector = address_vector();
+        let armored = unlock_address_key_armored(
+            field(&vector, "addressKey").as_bytes(),
+            field(&vector, "encryptedToken").as_bytes(),
+            field(&vector, "tokenSignature").as_bytes(),
+            field(&vector, "accountKey").as_bytes(),
+            field(&vector, "password").as_bytes(),
+            &key_salt(&vector),
+        )
+        .expect("the reference address key must unlock");
+
+        assert!(
+            armored.starts_with(b"-----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            "the SDK expects armored private keys"
+        );
+        assert_eq!(
+            field(&vector, "addressFingerprint"),
+            unlock_private_key(&armored, b"")
+                .expect("an unencrypted key unlocks with no passphrase"),
+            "the armor must carry the same key the fingerprint names"
+        );
+    }
+
+    #[test]
+    fn the_account_key_in_the_same_vector_still_unlocks_to_its_own_fingerprint() {
+        let vector = address_vector();
+        let account = unlock_account_key(
+            field(&vector, "accountKey").as_bytes(),
+            field(&vector, "password").as_bytes(),
+            &key_salt(&vector),
+        )
+        .expect("the reference account key must unlock");
+
+        assert_eq!(field(&vector, "accountFingerprint"), account);
+    }
+
+    /// The token decrypts and the address key would accept its passphrase, so the only thing that can
+    /// refuse this is the signature check. That is the property worth pinning: verification comes
+    /// before the unlock, not after.
+    #[test]
+    fn a_token_signed_over_something_else_is_refused() {
+        let vector = address_vector();
+        let error = unlock_address_key(
+            field(&vector, "addressKey").as_bytes(),
+            field(&vector, "encryptedToken").as_bytes(),
+            field(&vector, "wrongSignature").as_bytes(),
+            field(&vector, "accountKey").as_bytes(),
+            field(&vector, "password").as_bytes(),
+            &key_salt(&vector),
+        )
+        .expect_err("a signature over other data must not vouch for the token");
+
+        assert!(
+            error.to_string().contains("not signed by the account key"),
+            "the failure must say the signature did not verify: {error}"
+        );
+    }
+
+    #[test]
+    fn a_token_that_is_not_a_message_is_refused() {
+        let vector = address_vector();
+        let error = unlock_address_key(
+            field(&vector, "addressKey").as_bytes(),
+            b"-----BEGIN NOT A MESSAGE-----",
+            field(&vector, "tokenSignature").as_bytes(),
+            field(&vector, "accountKey").as_bytes(),
+            field(&vector, "password").as_bytes(),
+            &key_salt(&vector),
+        )
+        .expect_err("garbage is not a token");
+
+        assert!(matches!(error, CryptoError::InvalidInput(_)), "{error}");
+    }
+
+    #[test]
+    fn the_wrong_account_password_stops_the_chain_at_the_account_key() {
+        let vector = address_vector();
+        let error = unlock_address_key(
+            field(&vector, "addressKey").as_bytes(),
+            field(&vector, "encryptedToken").as_bytes(),
+            field(&vector, "tokenSignature").as_bytes(),
+            field(&vector, "accountKey").as_bytes(),
+            b"correct horse battery staple",
+            &key_salt(&vector),
+        )
+        .expect_err("a wrong password must not reach the address key");
+
+        assert!(
+            error.to_string().contains("passphrase"),
+            "the failure must name the passphrase: {error}"
+        );
     }
 
     #[test]

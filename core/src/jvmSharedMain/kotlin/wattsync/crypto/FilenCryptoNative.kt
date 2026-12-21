@@ -49,6 +49,8 @@ object FilenCryptoNative {
 
     @JvmStatic external fun randomString(length: Int): ByteArray?
 
+    @JvmStatic external fun randomAlphanumeric(length: Int): ByteArray?
+
     @JvmStatic external fun randomHex(length: Int): ByteArray?
 
     @JvmStatic external fun newUuid(): ByteArray?

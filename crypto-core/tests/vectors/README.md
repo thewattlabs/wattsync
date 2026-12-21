@@ -36,3 +36,16 @@ from the reference exchange.
 `crypto-core/src/srp.rs` reads this file through `include_str!` and the Kotlin `ProtonSrpJniTest`
 reads it through `wattsync.projectRoot`, so the Rust port and the native boundary are measured
 against the same oracle.
+
+# Proton key-hierarchy vector
+
+`proton/user-key.json` holds the three values that start Proton's key hierarchy, produced by running
+Proton's own code: `ProtonMail/go-srp`'s `MailboxPassword` for `bcryptStringHex` and
+`keyPasswordHex`, and `ProtonMail/gopenpgp` v3 `LockKey`/`Unlock` for `lockedPrivateKey`,
+`fingerprintHex` and `checkOk`.
+
+The password is a throwaway, the key salt is `00..0f`, and the key is a fresh test key with a dummy
+address (`wattsync@example.com`) — no account key material is involved. No real key is committed, and
+none could be: the point is that these five values are what Proton's own code produces from those
+inputs, so `crypto-core/src/proton.rs` and `ProtonKeysJniTest` can be measured against it rather than
+against themselves.

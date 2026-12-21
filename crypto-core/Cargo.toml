@@ -13,7 +13,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = []
 jni-bindings = ["dep:jni"]
-wasm-bindings = ["dep:wasm-bindgen"]
+wasm-bindings = ["dep:wasm-bindgen", "pgp/wasm"]
 
 [dependencies]
 aes = "0.9"
@@ -41,6 +41,7 @@ zeroize = { version = "1", features = ["derive"] }
 
 jni = { version = "0.21", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
+pgp = { version = "0.23", default-features = false }
 
 [profile.release]
 lto = true

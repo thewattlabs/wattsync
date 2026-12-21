@@ -192,6 +192,9 @@ Test-scope only — NOT distributed in the app
 - org.apache.sshd:sshd-sftp (jvmTest only) — Apache-2.0. Loopback SFTP test server.
 - ProtonMail/go-srp — MIT (c) 2019 Proton Technologies AG. Referenced in a code comment only;
   no code taken.
+- ProtonMail/gopenpgp v3 — MIT (c) 2025 Proton AG. Run to generate
+  `crypto-core/tests/vectors/proton/user-key.json` (key locking, unlocking and the reported
+  fingerprint); no code taken and nothing packaged.
 
 ================================================================================
 Rust dependencies (crypto-core)
@@ -199,3 +202,9 @@ Rust dependencies (crypto-core)
 
 Permissively licensed (MIT / Apache-2.0 / BSD / ISC / Unicode-3.0 / Zlib / CC0-1.0), enforced on
 every build by `cargo deny check licenses` against crypto-core/deny.toml.
+
+One of them is worth naming because of what it does rather than what it costs:
+
+- `pgp` (rPGP) 0.23 — MIT OR Apache-2.0, Copyright the rPGP contributors. Parses and unlocks the
+  OpenPGP secret keys of Proton's key hierarchy in `crypto-core/src/proton.rs`. Used as published,
+  unmodified, and linked into the native library only.

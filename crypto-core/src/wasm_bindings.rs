@@ -2,6 +2,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::error::CryptoError;
 use crate::filen;
+use crate::proton;
 use crate::srp;
 use crate::vault;
 use crate::vault::names;
@@ -239,4 +240,15 @@ pub fn proton_srp_server_proof_matches(expected: &[u8], received: &[u8]) -> bool
 #[wasm_bindgen]
 pub fn proton_srp_modulus(armored: &[u8]) -> Result<Vec<u8>, JsError> {
     srp::modulus_from_clear_signed(armored).map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_unlock_account_key(
+    armored: &[u8],
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    proton::unlock_account_key(armored, password, key_salt)
+        .map(|fingerprint| fingerprint.into_bytes())
+        .map_err(to_js_error)
 }

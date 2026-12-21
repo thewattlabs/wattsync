@@ -31,6 +31,12 @@ use crate::error::CryptoError;
 /// Proton's modulus is 2048 bits wide, and the reference refuses any other size.
 pub const MODULUS_LEN: usize = 256;
 
+/// The key salt `/core/v4/keys/salts` returns is bcrypt's own salt size.
+pub const KEY_SALT_LEN: usize = 16;
+
+/// Proton keeps this many trailing bytes of the bcrypt string as the account key passphrase.
+pub const KEY_PASSWORD_LEN: usize = 31;
+
 const SIGNED_MESSAGE_BEGIN: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
 const SIGNATURE_BEGIN: &str = "-----BEGIN PGP SIGNATURE-----";
 const SIGNATURE_END: &str = "-----END PGP SIGNATURE-----";
@@ -81,6 +87,45 @@ pub fn hashed_password(password: &[u8], salt: &[u8], modulus: &[u8]) -> Vec<u8> 
     let mut input = Zeroizing::new(rendered.into_bytes());
     input.extend_from_slice(modulus);
     expand_hash(&input)
+}
+
+/// Proton's mailbox password: `bcrypt(password, key salt)` as the bcrypt string itself.
+///
+/// This is the same bcrypt step `hashed_password` uses, minus the expansion with the modulus, because
+/// the key hierarchy has no group: the salt comes from `/core/v4/keys/salts` (16 bytes, so bcrypt's own
+/// salt size rather than the 10-byte SRP salt with its `proton` suffix) and the output is the string
+/// `$2y$10$...` rather than a digest, which is what the reference hands on.
+pub fn mailbox_password(
+    password: &[u8],
+    key_salt: &[u8],
+) -> Result<Zeroizing<String>, CryptoError> {
+    if key_salt.len() != KEY_SALT_LEN {
+        return Err(CryptoError::InvalidInput(format!(
+            "the key salt is {} bytes, not {KEY_SALT_LEN}",
+            key_salt.len()
+        )));
+    }
+    let mut salt_bytes = [0u8; KEY_SALT_LEN];
+    salt_bytes.copy_from_slice(key_salt);
+    let hashed = bcrypt::hash_with_salt(password, 10, salt_bytes)
+        .map_err(|e| CryptoError::Kdf(format!("bcrypt: {e}")))?;
+    Ok(Zeroizing::new(hashed.format_for_version(Version::TwoY)))
+}
+
+/// The passphrase an account key is locked with: the last 31 bytes of [`mailbox_password`].
+///
+/// Proton's clients take the trailing 31 characters of the bcrypt string, which is where the hash
+/// itself sits; the `$2y$10$` prefix and the encoded salt are dropped.
+pub fn key_password(password: &[u8], key_salt: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let mailbox = mailbox_password(password, key_salt)?;
+    let bytes = mailbox.as_bytes();
+    let tail = bytes.len().checked_sub(KEY_PASSWORD_LEN).ok_or_else(|| {
+        CryptoError::Kdf(format!(
+            "the bcrypt string is {} bytes, shorter than the {KEY_PASSWORD_LEN} this derivation keeps",
+            bytes.len()
+        ))
+    })?;
+    Ok(Zeroizing::new(bytes[tail..].to_vec()))
 }
 
 /// `k = H(2 || N) mod N`, the SRP multiplier over the little-endian encoding of the group.

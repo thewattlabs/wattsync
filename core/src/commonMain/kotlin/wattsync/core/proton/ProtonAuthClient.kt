@@ -1,6 +1,7 @@
 package wattsync.core.proton
 
 import io.ktor.client.HttpClient
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -31,7 +32,8 @@ import kotlinx.serialization.json.Json
 class ProtonAuthClient(
     private val http: HttpClient,
     private val srp: ProtonSrp,
-    private val baseUrl: String = DEFAULT_BASE_URL,
+    private val identity: ProtonIdentity,
+    internal val baseUrl: String = ProtonEndpoints.MAIL,
 ) : ProtonAuthenticator {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -102,6 +104,7 @@ class ProtonAuthClient(
     private suspend fun post(path: String, body: String): String {
         val response = http.post("$baseUrl$path") {
             contentType(ContentType.Application.Json)
+            header(PROTON_APP_VERSION_HEADER, identity.appVersion())
             setBody(body)
         }
         val text = response.bodyAsText()
@@ -216,8 +219,6 @@ class ProtonAuthClient(
     )
 
     companion object {
-        const val DEFAULT_BASE_URL = "https://mail.proton.me/api"
-
         private const val STATE_LEN = 32
         private const val MAX_ERROR_BODY = 200
     }

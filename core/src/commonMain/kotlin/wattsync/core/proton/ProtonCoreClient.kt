@@ -119,14 +119,14 @@ fun interface ProtonPublicKeysSource {
  * `UserAddressResolver` takes over, and answers exactly what that resolver is declared to want: an
  * address, and its decrypted private keys.
  *
- * Every request carries the session: the uid as `x-pm-uid` and the access token as a bearer.
- * [appVersion] is optional because a test has no honest value to send; a shipping build must set it,
- * since Proton expects `x-pm-appversion` and a host may not present itself as a first-party client.
+ * Every request carries the session — the uid as `x-pm-uid`, the access token as a bearer — and the
+ * [identity] as `x-pm-appversion`, which is required rather than optional: a request without it is one
+ * Proton cannot trace to a build, and the header is not something a call site should be able to forget.
  */
 class ProtonCoreClient(
     private val http: HttpClient,
-    private val baseUrl: String = DEFAULT_BASE_URL,
-    private val appVersion: String? = null,
+    private val identity: ProtonIdentity,
+    internal val baseUrl: String = ProtonEndpoints.MAIL,
 ) : ProtonPublicKeysSource {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -194,7 +194,7 @@ class ProtonCoreClient(
         val response = http.get("$baseUrl$path") {
             header("x-pm-uid", session.uid)
             header("Authorization", "Bearer ${session.accessToken}")
-            appVersion?.let { header("x-pm-appversion", it) }
+            header(PROTON_APP_VERSION_HEADER, identity.appVersion())
         }
         val text = response.bodyAsText()
         if (response.status.value !in 200..299) {
@@ -289,8 +289,6 @@ class ProtonCoreClient(
     )
 
     companion object {
-        const val DEFAULT_BASE_URL = "https://mail.proton.me/api"
-
         private const val KEYS = "/core/v4/keys"
         private const val KEY_SALTS = "/core/v4/keys/salts"
         private const val ADDRESSES = "/core/v4/addresses"

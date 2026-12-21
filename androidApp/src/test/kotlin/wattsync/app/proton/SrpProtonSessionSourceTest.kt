@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import wattsync.core.proton.ProtonAuthException
 import wattsync.core.proton.ProtonAuthFailure
 import wattsync.core.proton.ProtonAuthenticator
+import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonSession as ProtonAuthSession
 import wattsync.core.secrets.InMemorySecretStore
 
@@ -57,12 +58,14 @@ class SrpProtonSessionSourceTest {
 
     private fun refused(what: String) = ProtonAuthException(what, ProtonAuthFailure.REJECTED)
 
+    private val IDENTITY = ProtonIdentity(semver = "1.2.3", buildSuffix = "abc123f")
+
     private val login = ProtonLogin(username = "user@example.com", password = "abc123", twoFactorCode = "123456")
 
     private fun source(
         auth: ProtonAuthenticator,
         store: ProtonSessionStore = SecretStoreProtonSessionStore(InMemorySecretStore()),
-    ) = SrpProtonSessionSource(auth, store, login)
+    ) = SrpProtonSessionSource(auth, store, login, IDENTITY)
 
     @Test
     fun theFirstRequestSignsInAndTheRestReuseIt() {

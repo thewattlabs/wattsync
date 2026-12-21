@@ -8,7 +8,6 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -32,10 +31,14 @@ class ProtonCoreClientTest {
         http.close()
     }
 
-    private fun client(appVersion: String? = null) =
-        ProtonCoreClient(http, server.authBaseUrl, appVersion)
+    private fun client(identity: ProtonIdentity = IDENTITY) =
+        ProtonCoreClient(http, identity, server.authBaseUrl)
 
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
+
+    private companion object {
+        val IDENTITY = ProtonIdentity(semver = "1.2.3", buildSuffix = "abc123f")
+    }
 
     @Test
     fun userKeysReadsEveryKeyAndSendsTheSessionHeaders() {
@@ -63,16 +66,31 @@ class ProtonCoreClientTest {
         val headers = server.headers.getValue("/core/v4/keys")
         assertEquals("uid-1", headers["x-pm-uid"])
         assertEquals("Bearer access-token-1", headers["authorization"])
-        assertNull(headers["x-pm-appversion"])
+        assertEquals("external-drive-wattsync@1.2.3-stable+abc123f", headers["x-pm-appversion"])
     }
 
     @Test
-    fun appVersionIsSentWhenTheCallerHasAnHonestOne() {
+    fun theIdentityIsSentOnEveryRead() {
         server.userKeysResponse = json("""{"Keys":[]}""")
+        server.keySaltsResponse = json("""{"KeySalts":[]}""")
+        server.addressesResponse = json("""{"Addresses":[]}""")
+        server.publicKeysResponse = json("""{"RecipientType":1,"Keys":[]}""")
 
-        runBlocking { client(appVersion = "wattsync@1.2.3").userKeys(session) }
+        runBlocking {
+            val client = client()
+            client.userKeys(session)
+            client.keySalts(session)
+            client.addresses(session)
+            client.publicKeys(session, "other@example.com")
+        }
 
-        assertEquals("wattsync@1.2.3", server.headers.getValue("/core/v4/keys")["x-pm-appversion"])
+        for (path in listOf("/core/v4/keys", "/core/v4/keys/salts", "/core/v4/addresses")) {
+            assertEquals(
+                "external-drive-wattsync@1.2.3-stable+abc123f",
+                server.headers.getValue(path)["x-pm-appversion"],
+                "no identity on $path",
+            )
+        }
     }
 
     @Test

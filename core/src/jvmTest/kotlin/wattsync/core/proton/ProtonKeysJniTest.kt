@@ -112,4 +112,67 @@ class ProtonKeysJniTest {
             "the failure must say the signature did not verify: ${failure.message}",
         )
     }
+
+    @Test
+    fun theKeyRingUnlocksTheAddressAndZeroesItOnClose() {
+        val ring = ProtonAddressKeyRing(keys)
+        val addressKeys = listOf(
+            ProtonAddressKey(
+                keyId = "key-1",
+                active = true,
+                privateKey = addressField("addressKey").encodeToByteArray(),
+                token = addressField("encryptedToken").encodeToByteArray(),
+                signature = addressField("tokenSignature").encodeToByteArray(),
+            ),
+        )
+
+        val unlocked = ring.unlock(
+            addressKeys = addressKeys,
+            accountKey = addressField("accountKey").encodeToByteArray(),
+            password = addressField("password").encodeToByteArray(),
+            keySalt = addressKeySalt(),
+        )
+
+        val armored = unlocked.privateKey("key-1")
+        assertTrue(
+            armored.decodeToString().startsWith("-----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            "the SDK is handed an armored private key",
+        )
+        assertTrue(armored.any { it != 0.toByte() }, "the key is there before close")
+
+        unlocked.close()
+
+        assertTrue(
+            armored.all { it == 0.toByte() },
+            "close zeroes the key material it handed out",
+        )
+    }
+
+    @Test
+    fun anAddressWithoutAnActiveKeyIsRefusedRatherThanAnsweredEmpty() {
+        val ring = ProtonAddressKeyRing(keys)
+        val inactive = listOf(
+            ProtonAddressKey(
+                keyId = "key-1",
+                active = false,
+                privateKey = addressField("addressKey").encodeToByteArray(),
+                token = addressField("encryptedToken").encodeToByteArray(),
+                signature = addressField("tokenSignature").encodeToByteArray(),
+            ),
+        )
+
+        val failure = assertFailsWith<ProtonKeyException> {
+            ring.unlock(
+                addressKeys = inactive,
+                accountKey = addressField("accountKey").encodeToByteArray(),
+                password = addressField("password").encodeToByteArray(),
+                keySalt = addressKeySalt(),
+            )
+        }
+
+        assertTrue(
+            failure.message.orEmpty().contains("no active key"),
+            "the failure must say why there is nothing to unlock: ${failure.message}",
+        )
+    }
 }

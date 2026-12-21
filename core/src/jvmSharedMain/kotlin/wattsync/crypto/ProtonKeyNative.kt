@@ -33,4 +33,19 @@ object ProtonKeyNative {
         password: ByteArray,
         keySalt: ByteArray,
     ): ByteArray?
+
+    /**
+     * The same unlock, answering with the armored private key.
+     *
+     * Proton's Drive SDK asks the host for a decrypted address private key, so this is the one call
+     * that returns key material; whoever holds the answer must zero it when done.
+     */
+    @JvmStatic external fun unlockAddressKeyArmored(
+        addressKey: ByteArray,
+        encryptedToken: ByteArray,
+        tokenSignature: ByteArray,
+        accountKey: ByteArray,
+        password: ByteArray,
+        keySalt: ByteArray,
+    ): ByteArray?
 }

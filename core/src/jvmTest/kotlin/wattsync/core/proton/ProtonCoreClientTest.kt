@@ -8,7 +8,6 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -67,7 +66,7 @@ class ProtonCoreClientTest {
         val headers = server.headers.getValue("/core/v4/keys")
         assertEquals("uid-1", headers["x-pm-uid"])
         assertEquals("Bearer access-token-1", headers["authorization"])
-        assertNull(headers["x-pm-appversion"])
+        assertEquals("external-drive-wattsync@1.2.3-stable+abc123f", headers["x-pm-appversion"])
     }
 
     @Test

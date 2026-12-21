@@ -55,6 +55,7 @@ class ProtonAuthClientTest {
             serverEphemeral = field("serverEphemeral"),
         )
         server.authResponse = MockProtonAuthServer.auth(serverProof = encode(srp.expectedServerProof))
+        server.refreshResponse = MockProtonAuthServer.auth(serverProof = "")
 
         val session = runBlocking {
             ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "abc123")

@@ -1,5 +1,8 @@
 package wattsync.core.filen
 
+import kotlin.time.Duration.Companion.milliseconds
+import wattsync.core.net.RetryPolicy
+
 /**
  * The filen hosts a backend talks to, in the order they are tried.
  *
@@ -68,19 +71,26 @@ class FilenRetryPolicy(
     val lockPolls: Int = 20,
 ) {
     init {
-        require(attempts >= 1) { "a filen request needs at least one attempt" }
-        require(initialDelayMillis >= 0) { "filen retry delays must not be negative" }
-        require(maxDelayMillis >= initialDelayMillis) {
-            "the longest filen retry delay must not be shorter than the first"
-        }
         require(lockPolls >= 1) { "a filen drive lock needs at least one poll" }
     }
 
-    fun delayMillis(attempt: Int): Long {
-        if (initialDelayMillis == 0L) return 0
-        val shift = (attempt - 1).coerceIn(0, 20)
-        return minOf(maxDelayMillis, initialDelayMillis shl shift)
-    }
+    /**
+     * The shared policy this backend's waits come from.
+     *
+     * No jitter and no `Retry-After`, which is what this backend has always done: its own loops drive the
+     * timing, and giving it jitter here would change when filen retries for no reason. The step-by-step
+     * growth is no longer written twice — [RetryPolicy] owns it and enforces the same bounds, and the filen
+     * tests are what prove the generalisation did not move it.
+     */
+    val retry: RetryPolicy = RetryPolicy(
+        attempts = attempts,
+        initialDelay = initialDelayMillis.milliseconds,
+        maxDelay = maxDelayMillis.milliseconds,
+        jitter = 0.0,
+        respectRetryAfter = false,
+    )
+
+    fun delayMillis(attempt: Int): Long = retry.delayMillis(attempt)
 
     companion object {
         /** One try per host and no waiting, for tests and for a caller that brings its own retries. */

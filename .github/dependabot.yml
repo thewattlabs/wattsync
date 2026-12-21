@@ -34,6 +34,12 @@ updates:
         versions: [">=2.0.0"]
       - dependency-name: "androidx.lifecycle*"
         versions: [">=3.0.0"]
+      # cryptofs is the reference implementation the vault interop test reads through, and it is
+      # test-only. 2.9.0 is the last release compiled for Java 21 (class file 65); 2.10.0 onwards
+      # is class file 69, so the test JVM throws UnsupportedClassVersionError under the Java 21
+      # toolchain. Revisit 2.10+ only together with a decision to move the test runtime to Java 25.
+      - dependency-name: "org.cryptomator:cryptofs"
+        versions: [">=2.10.0"]
 
   - package-ecosystem: "cargo"
     directory: "/crypto-core"

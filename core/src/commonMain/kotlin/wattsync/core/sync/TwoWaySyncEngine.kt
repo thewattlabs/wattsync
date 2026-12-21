@@ -15,7 +15,6 @@ import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
-import wattsync.core.spi.Change
 import wattsync.core.spi.ChangePage
 import wattsync.core.spi.metadataOrNull
 import kotlin.coroutines.cancellation.CancellationException
@@ -219,7 +218,9 @@ class TwoWaySyncEngine(
             for (change in page.changes) {
                 if (SyncPaths.isSystemPath(change.path)) continue
                 mentioned += change.path
-                if (change is Change.Moved && !SyncPaths.isSystemPath(change.from)) mentioned += change.from
+                if (change is wattsync.core.spi.Change.Moved && !SyncPaths.isSystemPath(change.from)) {
+                    mentioned += change.from
+                }
             }
         }
         val paths = mentioned.filter { !SyncPaths.isSystemPath(it) }.sorted()

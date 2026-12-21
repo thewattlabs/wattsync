@@ -52,6 +52,11 @@ class BackendCoverageTest {
             BackendCoverageRegistry.unexplained(),
             "a backend that is not covered by BackendConformance has to say why",
         )
+        assertEquals(
+            emptyList(),
+            BackendCoverageRegistry.undecidedChangeFeed(),
+            "a backend either has a change feed or has to say why the engines will scan it instead",
+        )
     }
 
     @Test

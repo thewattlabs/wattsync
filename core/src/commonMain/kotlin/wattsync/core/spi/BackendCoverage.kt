@@ -22,10 +22,27 @@ enum class BackendMeasurement {
     OTHER_PLATFORM,
 }
 
+/**
+ * What a backend's [ChangeFeed] situation is.
+ *
+ * The engines fall back to a full scan when there is no feed, so "no feed" is a decision with a cost, and
+ * this is where the cost is written down. A backend that has one names it; a backend that has none says
+ * why, and the reason may not be blank — the point of the registry is that somebody had to look.
+ */
+sealed interface ChangeFeedCoverage {
+
+    /** The backend answers [ChangeFeed]; [feed] names the implementation the engines will drive. */
+    data class Has(val feed: String) : ChangeFeedCoverage
+
+    /** The backend has no feed, and this is why the engines will scan it instead. */
+    data class None(val reason: String) : ChangeFeedCoverage
+}
+
 data class BackendCoverage(
     val backend: String,
     val measuredBy: String,
     val measurement: BackendMeasurement,
+    val changeFeed: ChangeFeedCoverage,
     val reason: String? = null,
 )
 
@@ -44,46 +61,80 @@ object BackendCoverageRegistry {
             backend = "wattsync.core.test.FakeBackend",
             measuredBy = "wattsync.core.test.FakeBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.Has("wattsync.core.test.ScriptedChangeFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.local.NioLocalBackend",
             measuredBy = "wattsync.core.local.NioLocalBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "a directory on disk keeps no journal of what changed while nobody was watching: the " +
+                    "scan is the only honest view, and a watcher would miss everything that happened while " +
+                    "the app was not running",
+            ),
         ),
         BackendCoverage(
             backend = "wattsync.core.webdav.WebDavBackend",
             measuredBy = "wattsync.core.webdav.WebDavBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "WebDAV has no change API in the profile every server shares; a vendor extension would " +
+                    "make the feed a per-server feature, and a scan is what the protocol actually offers",
+            ),
         ),
         BackendCoverage(
             backend = "wattsync.core.sftp.SftpBackend",
             measuredBy = "wattsync.core.sftp.SftpBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "SFTP is a file transfer protocol with no change journal: the server can list a tree and " +
+                    "nothing more",
+            ),
         ),
         BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",
             measuredBy = "wattsync.core.filen.FilenBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "filen's public API as used here exposes no change feed: there is no cursor to keep and " +
+                    "nothing to ask about what happened while the app was closed",
+            ),
         ),
         BackendCoverage(
             backend = "wattsync.core.mega.MegaBackend",
             measuredBy = "wattsync.core.mega.MegaBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "the MEGA SDK does expose a sequence number for the account, so this backend can have a " +
+                    "feed; nothing reads it yet, and #122 is where that lands",
+            ),
         ),
         BackendCoverage(
             backend = "wattsync.core.proton.ProtonDriveBackend",
             measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "Drive has an events feed and is the reason this contract exists; it is #116's work, and " +
+                    "until it lands the Proton backend is scanned like everything else",
+            ),
         ),
         BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",
             measuredBy = "wattsync.core.vault.VaultBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "a vault is a directory of the ciphertext this app wrote: its changes are this app's own " +
+                    "writes, already known, and the decrypted view only exists through a scan",
+            ),
         ),
         BackendCoverage(
             backend = "wattsync.core.local.SafLocalBackend",
             measuredBy = "",
             measurement = BackendMeasurement.OTHER_PLATFORM,
+            changeFeed = ChangeFeedCoverage.None(
+                "SAF resolves document trees lazily and publishes no journal; Android's own watcher is a " +
+                    "UI convenience that stops when the app does",
+            ),
             reason = "SAF only exists on Android, so no JVM test can load it, and the Android unit tests " +
                 "do not cover it yet: an open gap, recorded rather than passed",
         ),
@@ -107,4 +158,12 @@ object BackendCoverageRegistry {
     /** Entries whose measurement has to be explained, and do not explain it. */
     fun unexplained(registry: List<BackendCoverage> = entries): List<BackendCoverage> =
         registry.filter { it.measurement != BackendMeasurement.CONFORMANCE && it.reason.isNullOrBlank() }
+
+    /** Entries that have no change feed and do not say why the engines will scan them instead. */
+    fun undecidedChangeFeed(registry: List<BackendCoverage> = entries): List<BackendCoverage> =
+        registry.filter {
+            val feed = it.changeFeed
+            feed is ChangeFeedCoverage.Has && feed.feed.isBlank() ||
+                feed is ChangeFeedCoverage.None && feed.reason.isBlank()
+        }
 }

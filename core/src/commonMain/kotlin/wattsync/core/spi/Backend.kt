@@ -39,8 +39,22 @@ class ValidationException(message: String) : BackendException(message)
  *   backend that adds a duplicate makes every later scan see two files with one path.
  * - `delete` of an absent path is a no-op (the engines use it to clean up after a failed write);
  *   deleting a non-empty directory with `recursive = false` throws [BackendException].
+ *
+ * [changeFeed] is the one part a backend may decline: a service that can say what changed since a cursor is
+ * cheaper to synchronise from than a tree walk, and one that cannot is scanned. Declining is not the same as
+ * silently having none — `BackendCoverageRegistry` requires every backend here to name either its feed or
+ * the reason it has none, so the engines' fallback path is a decision rather than an oversight.
  */
 interface Backend {
+
+    /**
+     * The feed of changes under this backend's root, or `null` when the service cannot say.
+     *
+     * A default rather than an abstract member: `VaultBackend` and a plain directory have nothing better
+     * than a scan, and making this mandatory would force them to invent a feed that is a listing wearing a
+     * cursor.
+     */
+    val changeFeed: ChangeFeed? get() = null
     /** Every descendant of [path]; throws [NotFoundException] if it does not exist. */
     suspend fun list(path: String): List<FileEntry>
 

@@ -2,6 +2,8 @@ package wattsync.core.test
 
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
+import wattsync.core.spi.Change
+import wattsync.core.spi.ChangeFeed
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
@@ -15,6 +17,17 @@ class FakeBackend : Backend {
     var failWritesFor: String? = null
     var failListFor: String? = null
     var listCalls: Int = 0
+
+    /**
+     * The feed of everything this backend did, as a service with an event log would report it.
+     *
+     * Wired into the mutations below rather than left for a test to script by hand: "a write shows up as
+     * `Created` and a delete as `Deleted`" is a property of the contract, and the conformance suite has to
+     * be able to ask it of this backend the same way it will ask it of Proton.
+     */
+    val feed = ScriptedChangeFeed()
+
+    override val changeFeed: ChangeFeed get() = feed
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
@@ -61,14 +74,19 @@ class FakeBackend : Backend {
 
     override suspend fun write(path: String, content: ByteArray) {
         if (path == failWritesFor) throw BackendException("injected write failure")
+        val existed = files.containsKey(path)
         files[path] = content.copyOf()
+        feed.record(if (existed) Change.Updated(path) else Change.Created(path))
         val parent = Paths.parent(path)
         if (parent.isNotEmpty()) directories.add(parent)
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
         val normalized = Paths.normalize(path)
-        if (files.remove(normalized) != null) return
+        if (files.remove(normalized) != null) {
+            feed.record(Change.Deleted(normalized))
+            return
+        }
         if (!directories.contains(normalized)) return
         val prefix = "$normalized/"
         val populated = files.keys.any { it.startsWith(prefix) } ||
@@ -79,6 +97,7 @@ class FakeBackend : Backend {
         files.keys.removeAll { it.startsWith(prefix) }
         directories.removeAll { it.startsWith(prefix) }
         directories.remove(normalized)
+        feed.record(Change.Deleted(normalized))
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
@@ -86,9 +105,12 @@ class FakeBackend : Backend {
         files[targetPath] = bytes
         val parent = Paths.parent(targetPath)
         if (parent.isNotEmpty()) directories.add(parent)
+        feed.record(Change.Moved(path = targetPath, from = sourcePath))
     }
 
     override suspend fun createDirectory(path: String) {
-        directories.add(Paths.normalize(path))
+        val normalized = Paths.normalize(path)
+        directories.add(normalized)
+        feed.record(Change.Created(normalized))
     }
 }

@@ -173,7 +173,7 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
   3. **One provider for the durable stores**: `AppServices`, so the ViewModel, the runner and the worker stop holding separate caches of the same state, log and Keystore (#52, in review).
   4. **A navigation scaffold** replacing the per-feature toggle buttons (in progress).
   5. **This documentation baseline.**
-- **Backend status**: see [Backend status](#backend-status) below. Proton Drive, Mega.io and BitLocker are **not selectable**; the code for the first two lives on open branches, is exercised there by its mock-server tests, and none of it is on `main`.
+- **Backend status**: see [Backend status](#backend-status) below. Proton Drive and BitLocker are **not selectable**: Proton's backend lives on an open branch, exercised there by its mock-server tests, and BitLocker was never implemented against a real volume. MEGA **is** selectable, on the official SDK — it stays experimental because it has not been run against a real account, and folders other users share into the account are not reachable yet (#46).
 
 - **Next**: finish the audit follow-up slices above (navigation scaffold, then the feature work of #28–#35 on top of them), then phase 6 (desktop shell) and phase 7 (web/Wasm shell)
 
@@ -184,7 +184,7 @@ Platform secret store behind expect/actual: Android Keystore, Windows DPAPI/Cred
 | Local (SAF, `java.nio.file`), WebDAV, filen.io, SFTP | shipped |
 | Cryptomator vault, `SIV_GCM` (either side) | shipped |
 | Proton Drive | experimental, not selectable: SRP-6a login is ported, validated and measured against go-srp in `crypto-core`, but nothing in the app reaches it yet, and the key hierarchy, name encryption/hash and hashing are not implemented (#28, #44, #45) |
-| Mega.io | experimental, not selectable: the v3 derivations have no vectors, shared nodes need RSA key exchange, and `list` still returns one level instead of the tree the engines expect (#29, #46, #47) |
+| Mega.io | experimental and selectable, through the official MEGA SDK (pinned `6b382d5`): `SwigMegaGateway` drives `MegaApiJava`, a pair logs in with a session key `dumpSession` produced and keeps the password only as a fallback, and `MegaBackend` passes `MegaBackendConformanceTest` against `FakeMegaGateway`. It has not been run against a real account, so logins, transfers and 2FA are unverified end to end, and folders other users share into the account stay unreachable (#46) |
 | BitLocker-protected volumes | not supported: the MS-FVE metadata chain and the Elephant diffuser were never implemented against a real volume, so no pair can select one (#30, #48, #49) |
 
 A backend moves out of "experimental" when it passes `BackendConformance`, has vectors for every format it reinterprets, and has been run against a real account (or, for BitLocker, a real encrypted image).

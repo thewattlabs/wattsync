@@ -139,6 +139,17 @@ class DebugLogTest {
     }
 
     @Test
+    fun theAppVersionHeaderSurvivesRedactionAndTheSessionHeadersDoNot() {
+        val identity = "x-pm-appversion: external-drive-wattsync@0.1.0-stable+abc123f"
+
+        assertEquals(identity, identity.redactSecrets())
+        assertEquals(
+            "x-pm-uid: uid-1 Authorization: Bearer [REDACTED]",
+            "x-pm-uid: uid-1 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.abc".redactSecrets(),
+        )
+    }
+
+    @Test
     fun redactionLeavesOrdinaryMessagesAlone() {
         val message = "scanned 12 source and 9 target files in /photos/2024"
         assertEquals(message, message.redactSecrets())

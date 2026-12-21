@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import wattsync.core.proton.ProtonAuthException
 import wattsync.core.proton.ProtonAuthenticator
+import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonSession as ProtonAuthSession
 
 /** The credentials a pair is configured with. Kept apart from the session it produces. */
@@ -34,13 +35,14 @@ class SrpProtonSessionSource(
     private val auth: ProtonAuthenticator,
     private val store: ProtonSessionStore,
     private val login: ProtonLogin,
+    private val identity: ProtonIdentity,
 ) : ProtonSessionSource, ProtonCoreSessionSource {
 
     private val mutex = Mutex()
     private var cached: ProtonAuthSession? = null
 
     /** Throws [ProtonAuthException] when no session can be had at all: without one, the SDK cannot work. */
-    override suspend fun current(): ProtonSession = ProtonSession.of(session())
+    override suspend fun current(): ProtonSession = ProtonSession.of(session(), identity)
 
     override suspend fun refresh(): ProtonSession? = mutex.withLock {
         val existing = cached ?: store.load()
@@ -51,7 +53,7 @@ class SrpProtonSessionSource(
             return@withLock null
         }
         remember(renewed)
-        ProtonSession.of(renewed)
+        ProtonSession.of(renewed, identity)
     }
 
     override suspend fun coreSession(): ProtonAuthSession = session()

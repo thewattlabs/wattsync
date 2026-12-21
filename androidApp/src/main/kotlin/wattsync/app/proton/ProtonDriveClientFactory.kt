@@ -9,6 +9,7 @@ import me.proton.drive.sdk.PublicAddressResolver
 import me.proton.drive.sdk.SdkLogger
 import me.proton.drive.sdk.UserAddressResolver
 import me.proton.drive.sdk.entity.ClientCreateRequest
+import wattsync.core.proton.ProtonEndpoints
 
 /**
  * Assembles the four things `ClientHost` requires and hands them to the SDK.
@@ -31,7 +32,7 @@ class ProtonDriveClientFactory(
     private val userAddresses: UserAddressResolver,
     private val publicAddresses: PublicAddressResolver,
     private val sdkLogger: SdkLogger,
-    private val baseUrl: String = DEFAULT_BASE_URL,
+    internal val baseUrl: String = ProtonEndpoints.DRIVE,
 ) {
     suspend fun create(scope: CoroutineScope): ProtonDriveClient {
         val session = sessions.current()
@@ -52,6 +53,5 @@ class ProtonDriveClientFactory(
     }
 
     companion object {
-        const val DEFAULT_BASE_URL = "https://drive-api.proton.me/"
     }
 }

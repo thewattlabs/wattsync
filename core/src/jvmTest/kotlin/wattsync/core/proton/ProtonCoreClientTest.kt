@@ -32,10 +32,14 @@ class ProtonCoreClientTest {
         http.close()
     }
 
-    private fun client(appVersion: String? = null) =
-        ProtonCoreClient(http, server.authBaseUrl, appVersion)
+    private fun client(identity: ProtonIdentity = IDENTITY) =
+        ProtonCoreClient(http, identity, server.authBaseUrl)
 
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
+
+    private companion object {
+        val IDENTITY = ProtonIdentity(semver = "1.2.3", buildSuffix = "abc123f")
+    }
 
     @Test
     fun userKeysReadsEveryKeyAndSendsTheSessionHeaders() {
@@ -67,12 +71,27 @@ class ProtonCoreClientTest {
     }
 
     @Test
-    fun appVersionIsSentWhenTheCallerHasAnHonestOne() {
+    fun theIdentityIsSentOnEveryRead() {
         server.userKeysResponse = json("""{"Keys":[]}""")
+        server.keySaltsResponse = json("""{"KeySalts":[]}""")
+        server.addressesResponse = json("""{"Addresses":[]}""")
+        server.publicKeysResponse = json("""{"RecipientType":1,"Keys":[]}""")
 
-        runBlocking { client(appVersion = "wattsync@1.2.3").userKeys(session) }
+        runBlocking {
+            val client = client()
+            client.userKeys(session)
+            client.keySalts(session)
+            client.addresses(session)
+            client.publicKeys(session, "other@example.com")
+        }
 
-        assertEquals("wattsync@1.2.3", server.headers.getValue("/core/v4/keys")["x-pm-appversion"])
+        for (path in listOf("/core/v4/keys", "/core/v4/keys/salts", "/core/v4/addresses")) {
+            assertEquals(
+                "external-drive-wattsync@1.2.3-stable+abc123f",
+                server.headers.getValue(path)["x-pm-appversion"],
+                "no identity on $path",
+            )
+        }
     }
 
     @Test

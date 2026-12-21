@@ -62,6 +62,19 @@ val buildMegaSdk = tasks.register<Exec>("buildMegaSdk") {
     commandLine("bash", rootProject.file("scripts/build-mega-sdk.sh").absolutePath)
 }
 
+/**
+ * The commit this build came from, for `x-pm-appversion`.
+ *
+ * Proton can block a version that ships a serious bug, so the value has to identify the build it actually
+ * is: a hand-written constant, or one that runs ahead of the tree, is a lie support cannot use. Read at
+ * configuration time from git, which is present in every build that produces an APK.
+ */
+val gitCommitShort: String = providers.exec {
+    commandLine("git", "rev-parse", "--short", "HEAD")
+    workingDir(rootDir)
+    ignoreExitValue = true
+}.standardOutput.asText.get().trim().ifEmpty { "unknown" }
+
 android {
     namespace = "wattsync.app"
     compileSdk {
@@ -76,11 +89,17 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // The commit `ProtonIdentity` sends as the build suffix; see the `gitCommitShort` above.
+        buildConfigField("String", "GIT_COMMIT_SHORT", "\"$gitCommitShort\"")
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     lint {

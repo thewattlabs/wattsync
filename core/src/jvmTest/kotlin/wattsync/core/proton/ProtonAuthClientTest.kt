@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 class ProtonAuthClientTest {
     private val server = MockProtonAuthServer()
+    private val IDENTITY = identity()
     private val http = HttpClient(CIO)
 
     @AfterTest
@@ -43,6 +44,29 @@ class ProtonAuthClientTest {
     private fun decoded(body: JsonObject, name: String): ByteArray =
         Base64.getDecoder().decode(body.getValue(name).jsonPrimitive.content)
 
+    private fun identity() = ProtonIdentity(semver = "1.2.3", buildSuffix = "abc123f")
+
+    @Test
+    fun everyAuthRequestCarriesTheIdentityInProtonsGrammar() {
+        val srp = FakeProtonSrp()
+        server.infoResponse = MockProtonAuthServer.authInfo(
+            armour = field("signedModulus"),
+            salt = field("salt"),
+            serverEphemeral = field("serverEphemeral"),
+        )
+        server.authResponse = MockProtonAuthServer.auth(serverProof = encode(srp.expectedServerProof))
+
+        val session = runBlocking {
+            ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "abc123")
+        }
+        runBlocking { ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).refresh(session) }
+
+        val expected = "external-drive-wattsync@1.2.3-stable+abc123f"
+        for (path in listOf("/auth/v4/info", "/auth/v4", "/auth/v4/refresh")) {
+            assertEquals(expected, server.headers.getValue(path)["x-pm-appversion"], "no identity on $path")
+        }
+    }
+
     @Test
     fun loginSendsTheFieldsProtonExpectsAndReturnsTheSession() {
         val srp = FakeProtonSrp()
@@ -54,7 +78,7 @@ class ProtonAuthClientTest {
         server.authResponse = MockProtonAuthServer.auth(serverProof = encode(srp.expectedServerProof))
 
         val session = runBlocking {
-            ProtonAuthClient(http, srp, server.authBaseUrl).login("user@example.com", "abc123")
+            ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "abc123")
         }
 
         assertEquals("user-id-1", session.userId)
@@ -90,7 +114,7 @@ class ProtonAuthClientTest {
         server.authResponse = MockProtonAuthServer.auth(serverProof = encode(srp.expectedServerProof))
 
         runBlocking {
-            ProtonAuthClient(http, srp, server.authBaseUrl).login("user@example.com", "abc123", "123456")
+            ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "abc123", "123456")
         }
 
         assertEquals(
@@ -112,7 +136,7 @@ class ProtonAuthClientTest {
 
         val failure = assertFailsWith<ProtonAuthException> {
             runBlocking {
-                ProtonAuthClient(http, srp, server.authBaseUrl).login("user@example.com", "abc123")
+                ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "abc123")
             }
         }
 
@@ -130,7 +154,7 @@ class ProtonAuthClientTest {
         val session = ProtonSession("user-id-1", "uid-1", "access-token-1", "refresh-token-1", "full")
 
         val refreshed = runBlocking {
-            ProtonAuthClient(http, srp, server.authBaseUrl).refresh(session)
+            ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).refresh(session)
         }
 
         assertEquals("access-token-2", refreshed.accessToken)
@@ -164,7 +188,7 @@ class ProtonAuthClientTest {
 
         val failure = assertFailsWith<ProtonAuthException> {
             runBlocking {
-                ProtonAuthClient(http, srp, server.authBaseUrl).login("user@example.com", "wrong")
+                ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "wrong")
             }
         }
 
@@ -191,7 +215,7 @@ class ProtonAuthClientTest {
 
         val failure = assertFailsWith<ProtonAuthException> {
             runBlocking {
-                ProtonAuthClient(http, srp, server.authBaseUrl).login("user@example.com", "abc123")
+                ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "abc123")
             }
         }
 
@@ -216,7 +240,7 @@ class ProtonAuthClientTest {
 
         val failure = assertFailsWith<ProtonAuthException> {
             runBlocking {
-                ProtonAuthClient(http, srp, server.authBaseUrl).login("user@example.com", "abc123")
+                ProtonAuthClient(http, srp, IDENTITY, server.authBaseUrl).login("user@example.com", "abc123")
             }
         }
 
@@ -239,7 +263,7 @@ class ProtonAuthClientTest {
 
         val failure = assertFailsWith<ProtonAuthException> {
             runBlocking {
-                ProtonAuthClient(http, JniProtonSrp(), server.authBaseUrl)
+                ProtonAuthClient(http, JniProtonSrp(), IDENTITY, server.authBaseUrl)
                     .login("user@example.com", "abc123")
             }
         }

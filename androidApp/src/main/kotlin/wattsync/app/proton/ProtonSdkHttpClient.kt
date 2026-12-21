@@ -19,6 +19,8 @@ import me.proton.drive.sdk.SdkHttpClient
 import me.proton.drive.sdk.SdkHttpClientException
 import me.proton.drive.sdk.SdkHttpRequest
 import me.proton.drive.sdk.SdkHttpResponse
+import wattsync.core.proton.PROTON_APP_VERSION_HEADER
+import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonSession as ProtonAuthSession
 
 /**
@@ -34,15 +36,17 @@ class ProtonSession(
 ) {
     companion object {
         /**
-         * The session in the shape the SDK is given it: the uid as `x-pm-uid` and the access token as a
-         * bearer, both of which Proton requires on every request. Nothing else is invented here — a header
-         * this host made up would be a claim about a client it is not.
+         * The session in the shape the SDK is given it: the uid as `x-pm-uid`, the access token as a bearer,
+         * and this build's identity as `x-pm-appversion` — all of which Proton requires on every request.
+         * Nothing else is invented here; the identity is passed in rather than defaulted, because Proton's
+         * rule is that the header identifies the application honestly and a default would be a guess.
          */
-        fun of(session: ProtonAuthSession): ProtonSession = ProtonSession(
+        fun of(session: ProtonAuthSession, identity: ProtonIdentity): ProtonSession = ProtonSession(
             userId = session.userId,
             headers = mapOf(
                 "x-pm-uid" to session.uid,
                 "Authorization" to "Bearer ${session.accessToken}",
+                PROTON_APP_VERSION_HEADER to identity.appVersion(),
             ),
         )
     }
@@ -144,7 +148,7 @@ private class KtorProtonTransport(private val client: HttpClient) : ProtonTransp
         try {
             val response = client.request(request.url) {
                 method = HttpMethod.parse(request.method)
-                headers.forEach { (name, value) -> header(name, value) }
+                mergedHeaders(request.headers, headers).forEach { (name, value) -> header(name, value) }
                 request.body?.let { body -> setBody(body.asContent(request.contentLength)) }
             }
             SdkHttpResponse(
@@ -162,6 +166,19 @@ private class KtorProtonTransport(private val client: HttpClient) : ProtonTransp
             throw SdkHttpClientException.Connection(failure)
         }
 }
+
+/**
+ * The SDK's own headers for this request, with the host's session and identity on top.
+ *
+ * One map, so a header that both sides set is sent once rather than twice: the SDK carries the session it
+ * was given at creation, and that copy is exactly the one that goes stale, because the SDK never refreshes
+ * anything itself. Applying ours last is what makes a renewal visible, and it is why the identity this
+ * build presents always wins over any the SDK would have sent.
+ */
+private fun mergedHeaders(
+    requestHeaders: Map<String, String>,
+    hostHeaders: Map<String, String>,
+): Map<String, String> = requestHeaders + hostHeaders
 
 /**
  * Streams an upload without buffering it, and without closing it: the SDK owns the stream and closes

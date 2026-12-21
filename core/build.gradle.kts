@@ -45,6 +45,9 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation("io.ktor:ktor-client-cio:3.6.3")
+            // Answers Proton's requests in-process, so the header every one of them must carry can be
+            // read off the request rather than off a server that records it as a side effect.
+            implementation("io.ktor:ktor-client-mock:3.6.3")
             implementation("org.cryptomator:cryptofs:2.9.0")
             implementation("org.apache.sshd:sshd-sftp:2.21.0")
         }

@@ -21,7 +21,7 @@ pub fn derive_scrypt(
     salt: &[u8],
     config: &ScryptConfig,
 ) -> Result<Kek, CryptoError> {
-    let params = ScryptParams::new(config.log_n, config.r, config.p, 32)
+    let params = ScryptParams::new(config.log_n, config.r, config.p)
         .map_err(|e| CryptoError::Kdf(format!("invalid scrypt params: {e:?}")))?;
     let mut key = [0u8; 32];
     scrypt(passphrase, salt, &params, &mut key)

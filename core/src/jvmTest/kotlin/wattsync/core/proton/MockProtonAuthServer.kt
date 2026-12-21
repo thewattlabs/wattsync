@@ -10,7 +10,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /**
- * The three `/auth` endpoints a login and a renewal use, answering whatever a test tells them to.
+ * The `/auth` endpoints a login and a renewal use, plus the three authenticated Core API reads the key
+ * hierarchy needs, answering whatever a test tells them to.
  *
  * Deliberately not a full SRP server: the client's arithmetic is measured against Proton's own
  * exchange in `ProtonSrpJniTest`, and a second implementation of the group here would only measure
@@ -26,6 +27,17 @@ class MockProtonAuthServer {
     var authResponse: JsonObject? = null
     var refreshResponse: JsonObject? = null
     var authStatus: Int = 200
+
+    /** Answers for the authenticated Core API reads, served only when a test sets them. */
+    var userKeysResponse: JsonObject? = null
+    var keySaltsResponse: JsonObject? = null
+    var addressesResponse: JsonObject? = null
+    var coreStatus: Int = 200
+
+    /** Served as-is on the Core API paths when set, so a test can answer with something that is not JSON. */
+    var coreRawBody: String? = null
+
+    val headers = mutableMapOf<String, Map<String, String>>()
 
     val authBaseUrl: String get() = "http://127.0.0.1:${server.address.port}/api"
 
@@ -44,15 +56,24 @@ class MockProtonAuthServer {
     private fun handle(exchange: HttpExchange) {
         val path = exchange.requestURI.path.removePrefix("/api")
         val body = exchange.requestBody.readBytes().decodeToString()
-        requests[path] = Json.parseToJsonElement(body).jsonObject
+        if (body.isNotBlank()) {
+            requests[path] = Json.parseToJsonElement(body).jsonObject
+        }
+        headers[path] = exchange.requestHeaders.entries.associate { (name, values) ->
+            name.lowercase() to values.joinToString(",")
+        }
 
         val (status, response) = when (path) {
             "/auth/v4/info" -> 200 to infoResponse
             "/auth/v4" -> authStatus to authResponse
             "/auth/v4/refresh" -> 200 to refreshResponse
+            "/core/v4/keys" -> coreStatus to userKeysResponse
+            "/core/v4/keys/salts" -> coreStatus to keySaltsResponse
+            "/core/v4/addresses" -> coreStatus to addressesResponse
             else -> 404 to null
         }
-        val bytes = (response?.toString() ?: "{}").encodeToByteArray()
+        val raw = if (path.startsWith("/core/")) coreRawBody else null
+        val bytes = (raw ?: response?.toString() ?: "{}").encodeToByteArray()
         exchange.responseHeaders.add("Content-Type", "application/json")
         exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }

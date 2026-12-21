@@ -1,0 +1,159 @@
+package wattsync.core.proton
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+
+class ProtonCoreClientTest {
+    private val server = MockProtonAuthServer()
+    private val http = HttpClient(CIO)
+
+    private val session = ProtonSession(
+        userId = "user-id-1",
+        uid = "uid-1",
+        accessToken = "access-token-1",
+        refreshToken = "refresh-token-1",
+        scope = "full",
+    )
+
+    @AfterTest
+    fun tearDown() {
+        server.close()
+        http.close()
+    }
+
+    private fun client(appVersion: String? = null) =
+        ProtonCoreClient(http, server.authBaseUrl, appVersion)
+
+    private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
+
+    @Test
+    fun userKeysReadsEveryKeyAndSendsTheSessionHeaders() {
+        server.userKeysResponse = json(
+            """
+            {"Code":1000,"Keys":[
+              {"ID":"key-1","PrivateKey":"-----BEGIN PGP PRIVATE KEY BLOCK-----key1",
+               "Primary":1,"Active":1,"Flags":3},
+              {"ID":"key-2","PrivateKey":"-----BEGIN PGP PRIVATE KEY BLOCK-----key2",
+               "Primary":0,"Active":1}
+            ]}
+            """.trimIndent(),
+        )
+
+        val keys = runBlocking { client().userKeys(session) }
+
+        assertEquals(2, keys.size)
+        assertEquals("key-1", keys[0].keyId)
+        assertEquals("-----BEGIN PGP PRIVATE KEY BLOCK-----key1", keys[0].armoredPrivateKey.decodeToString())
+        assertTrue(keys[0].primary)
+        assertTrue(keys[0].active)
+        assertEquals("key-2", keys[1].keyId)
+        assertFalse(keys[1].primary)
+
+        val headers = server.headers.getValue("/core/v4/keys")
+        assertEquals("uid-1", headers["x-pm-uid"])
+        assertEquals("Bearer access-token-1", headers["authorization"])
+        assertNull(headers["x-pm-appversion"])
+    }
+
+    @Test
+    fun appVersionIsSentWhenTheCallerHasAnHonestOne() {
+        server.userKeysResponse = json("""{"Keys":[]}""")
+
+        runBlocking { client(appVersion = "wattsync@1.2.3").userKeys(session) }
+
+        assertEquals("wattsync@1.2.3", server.headers.getValue("/core/v4/keys")["x-pm-appversion"])
+    }
+
+    @Test
+    fun keySaltsAreDecodedAndAKeyWithoutASaltIsDropped() {
+        server.keySaltsResponse = json(
+            """
+            {"Code":1000,"KeySalts":[
+              {"ID":"key-1","KeySalt":"AAECAwQFBgcICQoLDA0ODw=="},
+              {"ID":"key-2"}
+            ]}
+            """.trimIndent(),
+        )
+
+        val salts = runBlocking { client().keySalts(session) }
+
+        assertEquals(1, salts.size)
+        assertEquals("key-1", salts[0].keyId)
+        assertContentEquals(ByteArray(16) { it.toByte() }, salts[0].salt)
+    }
+
+    @Test
+    fun addressesCarryTheirLockedKeysAndTheirOrder() {
+        server.addressesResponse = json(
+            """
+            {"Code":1000,"Addresses":[
+              {"ID":"address-2","Email":"second@example.com","Order":2,"Status":1,"Type":1,
+               "Keys":[{"ID":"akey-2","PrivateKey":"-----BEGIN PGP PRIVATE KEY BLOCK-----a2",
+                        "Token":"-----BEGIN PGP MESSAGE-----t2",
+                        "Signature":"-----BEGIN PGP SIGNATURE-----s2","Primary":1,"Active":0}]},
+              {"ID":"address-1","Email":"first@example.com","Order":1,"Status":1,"Type":1,
+               "Keys":[{"ID":"akey-1","PrivateKey":"-----BEGIN PGP PRIVATE KEY BLOCK-----a1",
+                        "Token":"-----BEGIN PGP MESSAGE-----t1",
+                        "Signature":"-----BEGIN PGP SIGNATURE-----s1","Primary":1,"Active":1}]}
+            ]}
+            """.trimIndent(),
+        )
+
+        val addresses = runBlocking { client().addresses(session) }
+
+        assertEquals(listOf("address-2", "address-1"), addresses.map { it.addressId })
+        val second = addresses[0]
+        assertEquals("second@example.com", second.email)
+        assertEquals(2, second.order)
+        assertEquals("akey-2", second.keys.single().keyId)
+        assertFalse(second.keys.single().active)
+        assertEquals(
+            "-----BEGIN PGP MESSAGE-----t2",
+            second.keys.single().token.decodeToString(),
+        )
+        assertTrue(addresses[1].keys.single().active)
+    }
+
+    @Test
+    fun aRejectedSessionIsReportedAsSuch() {
+        server.coreStatus = 401
+        server.userKeysResponse = json("""{"Code":401,"Error":"Unauthorized"}""")
+
+        val failure = assertFailsWith<ProtonAuthException> {
+            runBlocking { client().userKeys(session) }
+        }
+
+        assertEquals(ProtonAuthFailure.REJECTED, failure.failure)
+        assertTrue(failure.message!!.contains("401"))
+    }
+
+    @Test
+    fun anAnswerThatIsNotJsonIsAMalformedResponse() {
+        server.coreRawBody = "<html>the wrong service answered</html>"
+
+        val failure = assertFailsWith<ProtonAuthException> {
+            runBlocking { client().addresses(session) }
+        }
+
+        assertEquals(ProtonAuthFailure.MALFORMED_RESPONSE, failure.failure)
+        assertTrue(failure.message!!.contains("/core/v4/addresses"))
+    }
+
+    @Test
+    fun anEmptyAnswerIsAnEmptyListRatherThanAFailure() {
+        server.userKeysResponse = json("""{"Code":1000}""")
+
+        assertEquals(0, runBlocking { client().userKeys(session) }.size)
+    }
+}

@@ -35,7 +35,20 @@ class MockFilenServer(
      * listing keeps working, so the rest of the contract can still be asserted around it.
      */
     var denyNonRootFolderListing: Boolean = false
+
+    /** Reports no children, so a test can reach the code that asks the server directly. */
+    var hideItemsFromListings: Boolean = false
     val requestLog = mutableListOf<String>()
+    val lockOperations = mutableListOf<String>()
+    val uploadedChunkIndices = mutableListOf<Int>()
+    var refuseLock: Boolean = false
+
+    private val sharedUuids = mutableSetOf<String>()
+    private val linkedUuids = mutableSetOf<String>()
+    private val requestFailures = mutableMapOf<String, Int>()
+    private var chunkFailures = 0
+    private var heldLock: String? = null
+    private var raceFolderName: String? = null
 
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val items = mutableMapOf<String, MockItem>()
@@ -89,6 +102,72 @@ class MockFilenServer(
         items.values.first { !it.directory }.version = version
     }
 
+    fun uuidOf(path: String): String {
+        var parent = ROOT_UUID
+        var uuid = ROOT_UUID
+        for (segment in path.trim('/').split('/')) {
+            val match = items.values.firstOrNull { it.parent == parent && nameOf(it) == segment }
+                ?: throw IllegalStateException("no item at $path")
+            uuid = match.uuid
+            parent = match.uuid
+        }
+        return uuid
+    }
+
+    fun markShared(path: String) {
+        sharedUuids.add(uuidOf(path))
+    }
+
+    fun markLinked(path: String) {
+        linkedUuids.add(uuidOf(path))
+    }
+
+    /** Answers [times] requests to [path] with a 503 before it behaves again. */
+    fun failRequests(path: String, times: Int) {
+        requestFailures[path] = times
+    }
+
+    /** Answers [times] chunk uploads with a 503 before it behaves again. */
+    fun failChunkUploads(times: Int) {
+        chunkFailures = times
+    }
+
+    /**
+     * Creates a folder named [name] the moment the backend asks whether it exists, as another
+     * filen client racing the same create would.
+     */
+    fun winTheRaceToCreate(name: String) {
+        raceFolderName = name
+    }
+
+    /** Creates a folder the backend has not seen, as another filen client would. */
+    fun createFolderBehindTheBackend(parentPath: String, name: String) {
+        val parent = if (parentPath.isEmpty() || parentPath == ROOT_UUID) ROOT_UUID else uuidOf(parentPath)
+        items["behind-${items.size}"] = MockItem(
+            "behind-${items.size}",
+            parent,
+            directory = true,
+            metadata = crypto.encryptMetadata("""{"name":"$name"}""", currentKey, authVersion),
+            nameHashed = hashed(name),
+            version = 2,
+        )
+    }
+
+    private fun hashed(name: String): String =
+        if (authVersion == 3) {
+            crypto.hashName(name, 3, crypto.deriveHmacKey(privateKey!!))
+        } else {
+            crypto.hashName(name, authVersion, null)
+        }
+
+    private fun namesByUuid(): Map<String, String> = items.values.associate { item ->
+        item.uuid to Json.parseToJsonElement(crypto.decryptMetadata(item.metadata, currentKey))
+            .jsonObject.getValue("name").jsonPrimitive.content
+    }
+
+    private fun nameOf(item: MockItem): String =
+        namesByUuid().getValue(item.uuid)
+
     private fun handle(exchange: HttpExchange) {
         val path = exchange.requestURI.path
         val method = exchange.requestMethod
@@ -96,6 +175,19 @@ class MockFilenServer(
         requestLog.add("$method $path")
         try {
             val body = exchange.requestBody.readBytes()
+            val remaining = requestFailures[path] ?: 0
+            if (remaining > 0) {
+                requestFailures[path] = remaining - 1
+                respond(
+                    emptyMap(),
+                    exchange,
+                    success = false,
+                    message = "injected failure",
+                    code = "injected",
+                    httpStatus = 503,
+                )
+                return
+            }
             if (path != "/v3/auth/info" && path != "/v3/login" &&
                 lastAuthorization != "Bearer $apiKey"
             ) {
@@ -138,6 +230,11 @@ class MockFilenServer(
                 path == "/v3/dir/move" -> move(body, exchange, directory = true)
                 path == "/v3/file/metadata" -> updateMetadata(body, exchange, directory = false)
                 path == "/v3/dir/metadata" -> updateMetadata(body, exchange, directory = true)
+                path == "/v3/file/exists" -> exists(body, exchange, directory = false)
+                path == "/v3/dir/exists" -> exists(body, exchange, directory = true)
+                path == "/v3/user/lock" -> lock(body, exchange)
+                path == "/v3/item/shared" -> shareState(body, exchange)
+                path == "/v3/item/linked" -> linkState(body, exchange)
                 !path.startsWith("/v3/") -> download(path, exchange)
                 else -> respond(emptyMap(), exchange, httpStatus = 404)
             }
@@ -188,7 +285,7 @@ class MockFilenServer(
             respond(emptyMap(), exchange, httpStatus = 403)
             return
         }
-        val children = items.values.filter { it.parent == uuid }
+        val children = items.values.filter { it.parent == uuid && !hideItemsFromListings }
         val uploads = children.filter { !it.directory }.map { fileJson(it) }
         val folders = children.filter { it.directory }.map { folderJson(it) }
         respond(
@@ -224,6 +321,18 @@ class MockFilenServer(
     }
 
     private fun upload(body: ByteArray, exchange: HttpExchange) {
+        if (chunkFailures > 0) {
+            chunkFailures -= 1
+            respond(
+                emptyMap(),
+                exchange,
+                success = false,
+                message = "injected chunk failure",
+                code = "injected",
+                httpStatus = 503,
+            )
+            return
+        }
         val query = query(exchange)
         if (query.getValue("hash") != crypto.sha512Hex(body)) {
             respond(emptyMap(), exchange, success = false, message = "hash mismatch", code = "hash_mismatch")
@@ -237,7 +346,9 @@ class MockFilenServer(
             respond(emptyMap(), exchange, success = false, message = "upload key mismatch", code = "upload_key")
             return
         }
-        upload.chunks[query.getValue("index").toInt()] = body
+        val index = query.getValue("index").toInt()
+        upload.chunks[index] = body
+        uploadedChunkIndices.add(index)
         respond(
             buildJsonObject {
                 put("bucket", "bucket")
@@ -263,7 +374,19 @@ class MockFilenServer(
             }
             upload.chunks
         }
-        putFile(uuid, request, chunks)
+        // filen stores a file per uuid: an upload naming an existing uuid edits that file, and a
+        // fresh uuid adds a file even when the folder already holds the same name. Nothing here
+        // may deduplicate by name, or the tests would pass over a server that does not.
+        items[uuid] = MockItem(
+            uuid,
+            request.string("parent"),
+            directory = false,
+            metadata = request.string("metadata"),
+            nameHashed = request.string("nameHashed"),
+            version = request.string("version").toInt(),
+            chunks = chunks,
+            timestamp = items[uuid]?.timestamp ?: System.currentTimeMillis(),
+        )
         respond(
             buildJsonObject {
                 put("chunks", chunks.size)
@@ -273,20 +396,68 @@ class MockFilenServer(
         )
     }
 
-    private fun putFile(uuid: String, request: JsonObject, chunks: MutableMap<Int, ByteArray>) {
+    private fun exists(body: ByteArray, exchange: HttpExchange, directory: Boolean) {
+        val request = parse(body)
         val parent = request.string("parent")
         val nameHashed = request.string("nameHashed")
-        items.values.firstOrNull {
-            !it.directory && it.parent == parent && it.nameHashed == nameHashed
-        }?.let { items.remove(it.uuid) }
-        items[uuid] = MockItem(
-            uuid,
-            parent,
-            directory = false,
-            metadata = request.string("metadata"),
-            nameHashed = nameHashed,
-            version = request.string("version").toInt(),
-            chunks = chunks,
+        raceFolderName?.let { racing ->
+            if (directory && hashed(racing) == nameHashed) {
+                raceFolderName = null
+                createFolderBehindTheBackend(parent, racing)
+            }
+        }
+        val match = items.values.firstOrNull {
+            it.parent == parent && it.directory == directory && it.nameHashed == nameHashed
+        }
+        respond(
+            buildJsonObject {
+                put("exists", match != null)
+                if (match != null) put("uuid", match.uuid)
+            },
+            exchange,
+        )
+    }
+
+    private fun lock(body: ByteArray, exchange: HttpExchange) {
+        val request = parse(body)
+        val type = request.string("type")
+        val uuid = request.string("uuid")
+        lockOperations.add(type)
+        val acquired = type == "acquire" && !refuseLock && (heldLock == null || heldLock == uuid)
+        if (acquired) heldLock = uuid
+        val refreshed = type == "refresh" && heldLock == uuid
+        val released = type == "release" && heldLock == uuid
+        if (released) heldLock = null
+        respond(
+            buildJsonObject {
+                put("acquired", acquired)
+                put("refreshed", refreshed)
+                put("released", released)
+                put("resource", request.string("resource"))
+            },
+            exchange,
+        )
+    }
+
+    private fun shareState(body: ByteArray, exchange: HttpExchange) {
+        val uuid = parse(body).string("uuid")
+        respond(
+            buildJsonObject {
+                put("sharing", sharedUuids.contains(uuid))
+                put("users", JsonArray(emptyList()))
+            },
+            exchange,
+        )
+    }
+
+    private fun linkState(body: ByteArray, exchange: HttpExchange) {
+        val uuid = parse(body).string("uuid")
+        respond(
+            buildJsonObject {
+                put("link", linkedUuids.contains(uuid))
+                put("links", JsonArray(emptyList()))
+            },
+            exchange,
         )
     }
 

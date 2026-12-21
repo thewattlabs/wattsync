@@ -453,6 +453,21 @@ pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomString(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomAlphanumeric(
+    mut env: JNIEnv,
+    _class: JClass,
+    length: jint,
+) -> jbyteArray {
+    if !valid_random_length(length) {
+        return std::ptr::null_mut();
+    }
+    to_jbyte_array(
+        &mut env,
+        filen::random_alphanumeric(length as usize).as_bytes(),
+    )
+}
+
+#[no_mangle]
 pub extern "system" fn Java_wattsync_crypto_FilenCryptoNative_randomHex(
     mut env: JNIEnv,
     _class: JClass,

@@ -41,6 +41,8 @@ interface FilenCrypto {
 
     fun randomString(length: Int): String
 
+    fun randomAlphanumeric(length: Int): String
+
     fun randomHex(length: Int): String
 
     fun newUuid(): String

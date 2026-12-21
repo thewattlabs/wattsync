@@ -12,11 +12,28 @@ all hex-encoded (empty string = empty byte array).
 
 # filen v3 vectors
 
-`filen-official.json` holds the expected outputs of the filen v3 derivations
-exercised by `crypto-core/src/filen.rs`: the auth v2/v3 derived password and
-encryption key, the name HMAC and the blake3 hash. They are public algorithm
-outputs computed from dummy salts and passphrases; no account credentials,
-keys or personal data are involved.
+`filen-official.json` holds the expected outputs of everything
+`crypto-core/src/filen.rs` derives or encrypts:
+
+- `auth2` / `auth3` — the login password and encryption key derived from the
+  dummy password, for auth v2 (PBKDF2-HMAC-SHA512) and auth v3 (Argon2id), from
+  the salt each records;
+- `names` — the v2 and v3 name hashes of `names.input`, with the HMAC key in
+  `names.v3KeyHex`;
+- `data` — the SHA-512 and BLAKE3 digests of `data.plaintextBase64`, and the
+  encrypted chunk for file version 2 (32-character key, ASCII nonce) and 3
+  (hex key, hex nonce), at the nonce each records;
+- `metadata` — the metadata envelope for versions 2 and 3 of `metadata.plaintext`
+  at the nonce each records, with the key that decrypts it.
+
+The auth, name and digest values reproduce exactly under the official Filen Go
+SDK (`FilenCloudDienste/filen-sdk-go`, MIT, Copyright (C) 2025 Filen Cloud
+Dienste UG (haftungsbeschränkt)). The fixed-nonce metadata and data values cannot
+be emitted by that SDK's public API, which always draws a fresh nonce, so they
+are verified the other way round: the official code decrypts each one to the
+plaintext recorded beside it. They are public algorithm outputs computed from
+dummy salts and passphrases; no account credentials, keys or personal data are
+involved. See `NOTICE` for the attribution.
 
 # Proton SRP-6a vector
 

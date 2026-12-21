@@ -83,6 +83,9 @@ class JniFilenCrypto : FilenCrypto {
     override fun randomString(length: Int): String =
         call { FilenCryptoNative.randomString(length) }.decodeToString()
 
+    override fun randomAlphanumeric(length: Int): String =
+        call { FilenCryptoNative.randomAlphanumeric(length) }.decodeToString()
+
     override fun randomHex(length: Int): String =
         call { FilenCryptoNative.randomHex(length) }.decodeToString()
 

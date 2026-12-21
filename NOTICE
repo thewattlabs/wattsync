@@ -108,6 +108,24 @@ random stream, not by copying its expected constants, so the Rust port is measur
 implementation rather than against itself.
 
 ================================================================================
+ProtonMail/go-proton-api — MIT, protocol reference for the auth client and one vector
+================================================================================
+
+The auth client in `core/src/commonMain/kotlin/wattsync/core/proton/ProtonAuthClient.kt` speaks the
+request and response shapes of Proton's own Go client (github.com/ProtonMail/go-proton-api, MIT,
+Copyright (c) 2020 James Houlahan and Copyright (c) 2022 Proton AG) as that client declares them in
+`manager_auth.go` and `manager_auth_types.go`, and `salt_types.go` for the key-salt step. The
+address-key vector (`crypto-core/tests/vectors/proton/address-key.json`) was built with the sequence
+its reference server performs for an address key (`server/backend/backend.go`,
+`server/backend/crypto.go`).
+
+No source file was copied and nothing is linked or packaged: what came from that repository is the
+wire format Proton's API defines, and this notice records where it was read.
+
+Proton, Proton Mail and Proton Drive are trademarks of Proton AG; wattsync is not affiliated with,
+sponsored by or endorsed by Proton.
+
+================================================================================
 Proton Drive SDK (me.proton.drive:sdk 0.36.0, shipped) — GPL-3.0 as published, MIT in its source
 ================================================================================
 
@@ -228,9 +246,10 @@ Test-scope only — NOT distributed in the app
 - org.cryptomator:cryptofs (jvmTest only) — AGPL-3.0. Used solely to prove vault interop in
   JVM tests; never packaged. Must stay test-scope.
 - org.apache.sshd:sshd-sftp (jvmTest only) — Apache-2.0. Loopback SFTP test server.
-- ProtonMail/gopenpgp v3 — MIT (c) 2025 Proton AG. Run to generate
-  `crypto-core/tests/vectors/proton/user-key.json` (key locking, unlocking and the reported
-  fingerprint); no code taken and nothing packaged.
+- ProtonMail/gopenpgp (v2 and v3) — MIT, Copyright (c) 2019 Proton Technologies AG. Run to
+  generate `crypto-core/tests/vectors/proton/user-key.json` (v3 `LockKey`/`Unlock`: key locking,
+  unlocking and the reported fingerprint) and `proton/address-key.json` (2.11.1, the same steps for
+  an address key); no code taken and nothing packaged.
 
 ================================================================================
 Rust dependencies (crypto-core)

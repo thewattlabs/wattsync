@@ -146,4 +146,73 @@ class ProtonPathResolverTest {
         assertFailsWith<BackendException> { runBlocking { resolver.children("") } }
         assertEquals(listOf("photos"), runBlocking { resolver.children("") }.map { it.path })
     }
+
+    @Test
+    fun aNodeTheGatewayCreatedResolvesWithoutAskingTheFolderAgain() {
+        val source = FakeSource(tree())
+        val resolver = resolver(source)
+        runBlocking { resolver.children("") }
+
+        resolver.recordCreated(node("notes.txt", "uid-fresh", directory = false, size = 3))
+
+        val found = runBlocking { resolver.resolve("notes.txt") }!!
+        assertEquals("uid-fresh", found.uid)
+        assertEquals(3, found.sizeBytes)
+        assertEquals(listOf("root"), source.calls)
+    }
+
+    @Test
+    fun aFolderTheGatewayRemovedTakesItsRecordedDescendantsWithIt() {
+        val resolver = resolver()
+        runBlocking { resolver.resolve("photos/2024/trip.jpg") }
+
+        resolver.recordRemoved("photos")
+
+        assertNull(runBlocking { resolver.resolve("photos") })
+        assertNull(runBlocking { resolver.resolve("photos/2024") })
+        assertNull(runBlocking { resolver.resolve("photos/2024/trip.jpg") })
+    }
+
+    @Test
+    fun aMovedFolderIsReadAgainWhereItNowIsRatherThanWhereItWas() {
+        val source = FakeSource(tree())
+        val resolver = resolver(source)
+        val photos = runBlocking { resolver.require("photos") }
+        assertEquals("uid-2024", runBlocking { resolver.resolve("photos/2024") }!!.uid)
+
+        resolver.recordMoved("photos", photos.copy(path = "album"))
+
+        assertEquals("uid-photos", runBlocking { resolver.resolve("album") }!!.uid)
+        assertNull(runBlocking { resolver.resolve("photos/2024") })
+        assertEquals(
+            "uid-trip",
+            runBlocking { resolver.resolve("album/2024/trip.jpg") }!!.uid,
+        )
+    }
+
+    @Test
+    fun aMovedFileLeavesTheFolderItCameFromAndIsFoundWhereItWent() {
+        val resolver = resolver()
+        runBlocking { resolver.children("photos/2024") }
+        val trip = runBlocking { resolver.require("photos/2024/trip.jpg") }
+
+        resolver.recordMoved("photos/2024/trip.jpg", trip.copy(path = "photos/trip.jpg"))
+
+        assertEquals(0, runBlocking { resolver.children("photos/2024") }.size)
+        assertEquals(
+            listOf("photos/2024", "photos/trip.jpg"),
+            runBlocking { resolver.children("photos") }.map { it.path },
+        )
+        assertEquals("uid-trip", runBlocking { resolver.resolve("photos/trip.jpg") }!!.uid)
+        assertNull(runBlocking { resolver.resolve("photos/2024/trip.jpg") })
+    }
+
+    private fun node(path: String, uid: String, directory: Boolean, size: Long = 0) =
+        ProtonDriveNode(
+            path = path,
+            isDirectory = directory,
+            sizeBytes = size,
+            modifiedAtEpochMillis = 1_700_000_000_000,
+            uid = uid,
+        )
 }

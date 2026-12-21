@@ -61,4 +61,27 @@ class ProtonNodeIndex {
         byUid.remove(gone.uid)
         return gone
     }
+
+    /**
+     * Drops [path] and everything recorded below it, returning everything it dropped.
+     *
+     * Proton removes a whole subtree, and a descendant that outlived it would answer a later lookup with a
+     * uid the tree no longer has — an absent path that reads as present, which is exactly the confusion this
+     * index exists to prevent. What was dropped is returned because a caller that has to forget more than
+     * paths — the resolver un-marking the folders it had enumerated — would otherwise have to guess which
+     * uids were involved after the evidence is gone.
+     */
+    fun removeSubtree(path: String): List<ProtonDriveNode> {
+        val normalized = Paths.normalize(path)
+        val dropped = mutableListOf<ProtonDriveNode>()
+        remove(normalized)?.let { dropped += it }
+        val prefix = if (normalized.isEmpty()) "" else "$normalized/"
+        byPath.keys.filter { it.startsWith(prefix) }.toList().forEach { descendant ->
+            byPath.remove(descendant)?.let { gone ->
+                byUid.remove(gone.uid)
+                dropped += gone
+            }
+        }
+        return dropped
+    }
 }

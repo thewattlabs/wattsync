@@ -28,10 +28,12 @@ fun interface ProtonNodeSource {
 /**
  * Turns the SDK's uid-addressed tree into the path language [ProtonDriveBackend] speaks.
  *
- * One enumeration per folder, remembered in [index]: a lookup that has been done is never repeated, which is
- * both what Proton asks for (no recursive traversal) and the only sane way to walk a large account. The
- * index is per run; nothing here survives a session, because a stale path would point at a uid the tree no
- * longer has.
+ * One enumeration per folder, remembered in [index]: a lookup that has been done is not repeated, which is
+ * both what Proton asks for (no recursive traversal) and the only sane way to walk a large account. What the
+ * gateway changes afterwards is recorded through [recordCreated], [recordRemoved] and [recordMoved], so the
+ * memory stays true to the tree without asking the service again — the one exception being a folder that
+ * moved, whose children have to be read at their new parent after all. The index is per run; nothing here
+ * survives a session, because a stale path would point at a uid the tree no longer has.
  *
  * The distinctions this class exists to keep:
  *
@@ -89,6 +91,39 @@ class ProtonPathResolver(
 
     suspend fun require(path: String): ProtonDriveNode =
         resolve(path) ?: throw NotFoundException("not found: $path")
+
+    /**
+     * Records a node the gateway has just created, so the next lookup answers with it instead of asking the
+     * service to enumerate the folder again.
+     */
+    fun recordCreated(node: ProtonDriveNode) {
+        index.put(node)
+    }
+
+    /**
+     * Records that [path] and everything below it left the tree.
+     *
+     * A trashed node keeps its uid, so its entries are dropped rather than kept as unreachable ones: a path
+     * that resolves to a node the account no longer lists is worse than a path that does not resolve.
+     */
+    fun recordRemoved(path: String) {
+        index.removeSubtree(path)
+    }
+
+    /**
+     * Records that [node] now lives at its own path, having come from [sourcePath].
+     *
+     * A moved directory drags everything below it with it, and every folder in that subtree was read at a
+     * path that no longer exists. Their entries go, and so does their record of having been enumerated: a
+     * remembered enumeration would answer the folder at its new path with the entries it had at the old one,
+     * and the children would never be read where they actually are.
+     */
+    fun recordMoved(sourcePath: String, node: ProtonDriveNode) {
+        val dropped = index.removeSubtree(sourcePath)
+        index.put(node)
+        dropped.filter { it.isDirectory }.forEach { loaded -= it.uid }
+        if (node.isDirectory) loaded -= node.uid
+    }
 
     /**
      * Enumerates [folder] once. The set is what makes an empty folder cheap to ask about again without asking

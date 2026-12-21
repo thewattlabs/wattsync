@@ -83,6 +83,28 @@ class ProtonNodeIndexTest {
     }
 
     @Test
+    fun removingASubtreeDropsEverythingBelowItAndNothingBesideIt() {
+        val index = ProtonNodeIndex()
+        index.put(node("", "root"))
+        index.put(node("photos", "uid-photos"))
+        index.put(node("photos/2024", "uid-2024"))
+        index.put(node("photos/2024/trip.jpg", "uid-trip", directory = false))
+        index.put(node("photos-other", "uid-other"))
+
+        val dropped = index.removeSubtree("photos")
+
+        assertEquals(
+            listOf("photos", "photos/2024", "photos/2024/trip.jpg"),
+            dropped.map { it.path }.sorted(),
+        )
+        assertNull(index.node("photos"))
+        assertNull(index.node("photos/2024/trip.jpg"))
+        assertNull(index.nodeByUid("uid-trip"))
+        assertEquals("uid-other", index.node("photos-other")?.uid)
+        assertEquals("root", index.node("")?.uid)
+    }
+
+    @Test
     fun clearingEmptiesTheIndex() {
         val index = ProtonNodeIndex()
         index.put(node("", "root"))

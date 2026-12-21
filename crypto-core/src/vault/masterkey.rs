@@ -1,5 +1,5 @@
+use crate::random::fill_os_random;
 use data_encoding::BASE64;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CryptoError;
@@ -49,7 +49,7 @@ pub fn create_masterkey_file(
 ) -> Result<String, CryptoError> {
     let (enc_key, mac_key) = crate::vault::split_raw_key(raw_key);
     let mut salt = [0u8; SALT_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    fill_os_random(&mut salt);
     let config = ScryptConfig {
         log_n: SCRYPT_LOG_N,
         r: SCRYPT_R,

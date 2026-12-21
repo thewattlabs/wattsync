@@ -1,3 +1,4 @@
+use crate::random::fill_os_random;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::Aes256Gcm;
 use argon2::{Algorithm, Argon2, Params as Argon2Params, Version};
@@ -5,7 +6,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
 use serde::Serialize;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
@@ -249,7 +249,7 @@ pub fn blake3_hex(data: &[u8]) -> String {
 
 pub fn random_bytes(length: usize) -> Vec<u8> {
     let mut out = vec![0u8; length];
-    rand::rngs::OsRng.fill_bytes(&mut out);
+    fill_os_random(&mut out);
     out
 }
 

@@ -1,4 +1,4 @@
-use rand::RngCore;
+use crate::random::fill_os_random;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -13,7 +13,7 @@ pub struct ContentKey(pub [u8; 32]);
 impl VaultKey {
     pub fn generate() -> Self {
         let mut key = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut key);
+        fill_os_random(&mut key);
         Self(key)
     }
 }
@@ -21,7 +21,7 @@ impl VaultKey {
 impl ContentKey {
     pub fn generate() -> Self {
         let mut key = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut key);
+        fill_os_random(&mut key);
         Self(key)
     }
 }

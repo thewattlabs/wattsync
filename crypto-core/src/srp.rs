@@ -16,12 +16,11 @@
 //! password from the client's proof. The OpenPGP clear signature Proton wraps the modulus in is *not*
 //! verified: that is the trust anchor, and it is separate work.
 
+use crate::random::fill_os_random;
 use base64::Engine;
 use bcrypt::Version;
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use sha2::{Digest, Sha512};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -137,7 +136,7 @@ fn multiplier(modulus: &[u8]) -> BigUint {
 
 fn random_below(upper_exclusive: &BigUint) -> BigUint {
     let mut bytes = Zeroizing::new(vec![0u8; MODULUS_LEN]);
-    OsRng.fill_bytes(&mut bytes);
+    fill_os_random(&mut bytes);
     BigUint::from_bytes_be(&bytes) % upper_exclusive
 }
 
@@ -352,7 +351,7 @@ pub fn client_proofs(
 /// leaves this process, and it keeps the exponent cheap.
 pub fn random_secret() -> [u8; 32] {
     let mut secret = [0u8; 32];
-    OsRng.fill_bytes(&mut secret);
+    fill_os_random(&mut secret);
     secret
 }
 

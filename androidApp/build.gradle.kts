@@ -72,7 +72,6 @@ val buildMegaSdk = tasks.register<Exec>("buildMegaSdk") {
 val gitCommitShort: String = providers.exec {
     commandLine("git", "rev-parse", "--short", "HEAD")
     workingDir(rootDir)
-    ignoreExitValue = true
 }.standardOutput.asText.get().trim().ifEmpty { "unknown" }
 
 android {

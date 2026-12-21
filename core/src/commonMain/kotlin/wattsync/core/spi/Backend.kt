@@ -34,6 +34,9 @@ class ValidationException(message: String) : BackendException(message)
  * - A path that is **absent** is reported as [NotFoundException], never as an empty listing, `null`
  *   or `false`: "absent" and "could not be read" are different answers and the engines act on them
  *   differently. A failed listing throws; it never returns a shorter list.
+ * - **`write` replaces**: writing a path that already holds a file leaves one file with the new content, never a
+ *   second entry beside it, and never a renamed or parked leftover. `BackendConformance` asserts it, because a
+ *   backend that adds a duplicate makes every later scan see two files with one path.
  * - `delete` of an absent path is a no-op (the engines use it to clean up after a failed write);
  *   deleting a non-empty directory with `recursive = false` throws [BackendException].
  */

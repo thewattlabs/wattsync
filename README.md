@@ -22,9 +22,10 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
 - **Deletions are limited.** A run stops instead of deleting an entire folder or more than 25% of one side
   (minimum 5 files), and a backup whose source scans empty never empties the target. The per-pair
   "allow mass deletion" option overrides this and is off by default.
-- **Overwrites are staged.** Files are written to a temporary name and moved into place; on SAF, SFTP and filen the
-  previous target is parked and only removed once the new version is in place. filen deletions use the account
-  trash, not permanent delete.
+- **Overwrites are staged.** Files are written to a temporary name and moved into place; on SAF and SFTP the
+  previous target is parked and only removed once the new version is in place. filen uploads a new version under
+  its own id and only then trashes the one it replaced, and its deletions use the account trash, not permanent
+  delete.
 - **One run per pair.** A file lock serialises manual and scheduled runs.
 - **Secrets** live in the Android Keystore (StrongBox preferred) and are never written to the transfer log; app
   backups and cleartext traffic are disabled, and WebDAV requires `https://` before Basic credentials are sent.

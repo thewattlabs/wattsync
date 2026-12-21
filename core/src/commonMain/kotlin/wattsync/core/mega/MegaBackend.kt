@@ -80,6 +80,7 @@ class MegaBackend(
     }
 
     override suspend fun write(path: String, content: ByteArray) {
+        refuseSharedWrite(path, "a write")
         val normalized = Paths.normalize(path)
         val parent = Paths.parent(normalized)
         if (parent.isNotEmpty()) {
@@ -89,6 +90,7 @@ class MegaBackend(
     }
 
     override suspend fun createDirectory(path: String) {
+        refuseSharedWrite(path, "creating a folder")
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) return
         var current = ""
@@ -108,6 +110,7 @@ class MegaBackend(
      * deleting an absent path is a no-op, as it is for every backend.
      */
     override suspend fun delete(path: String, recursive: Boolean) {
+        refuseSharedWrite(path, "a delete")
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) throw BackendException("cannot delete the MEGA root")
         val target = gatewayPath(normalized)
@@ -121,6 +124,8 @@ class MegaBackend(
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
+        refuseSharedWrite(sourcePath, "a move")
+        refuseSharedWrite(targetPath, "a move")
         val source = Paths.normalize(sourcePath)
         val target = Paths.normalize(targetPath)
         if (source.isEmpty() || target.isEmpty()) {
@@ -133,6 +138,22 @@ class MegaBackend(
             createDirectory(parent)
         }
         gateway.move(gatewayPath(source), gatewayPath(target))
+    }
+
+    /**
+     * Anything under the reserved `in-shares/` namespace is somebody else's folder, so a mutation is
+     * refused whatever level MEGA grants: writing there could rename or delete another account's
+     * files, and creating a missing mount would build a same-named folder in our own drive instead of
+     * failing. Reads stay open, which is what makes a shared folder usable as a source.
+     */
+    private fun refuseSharedWrite(path: String, action: String) {
+        val mounted = MegaMounts.parse(gatewayPath(Paths.normalize(path))) ?: return
+        throw BackendException(
+            "$action is refused inside ${mounted.address}: that folder belongs to ${mounted.owner} and is " +
+                "shared into this account. Shared folders are read-only here, so use it as the source of a " +
+                "backup pair or copy what you need into your own drive; a two-way pair would have to delete " +
+                "and rename the owner's files.",
+        )
     }
 
     private suspend fun requireNode(path: String): MegaNode =

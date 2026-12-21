@@ -26,9 +26,12 @@ class FilenBackendConformanceTest : BackendConformance() {
             server.email,
             server.password,
             rootPath = "",
-            gatewayUrl = server.url,
-            ingestUrl = server.url,
-            egestUrl = server.url,
+            endpoints = FilenEndpoints(
+                gateway = listOf(server.url),
+                ingest = listOf(server.url),
+                egest = listOf(server.url),
+            ),
+            retry = FilenRetryPolicy.once,
         )
     }
 

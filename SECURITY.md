@@ -34,6 +34,12 @@ described:
 - Legacy filen auth v1, metadata v1 and file encryption v1/v1.5 are refused
 - SFTP and filen overwrites are staged rather than atomic at the protocol level, so an interrupted run can leave a
   parked copy or uncompleted remote chunks behind (it cannot lose the previous version)
+- A filen folder that is shared or public-linked is refused as a sync target: keeping a share's per-recipient item
+  list in step needs a rewrite of that list, which wattsync does not do, so writing there would leave the folder
+  inconsistent for everyone it is shared with. The check runs once per folder per run
+- A filen run holds the account's `drive-write` lock, and refuses the run when another client keeps holding it;
+  requests are retried on transport failures and 429/5xx answers, and an upload re-sends only the chunks the server
+  did not acknowledge, within the run. There is no upload resume across runs
 - Symlinks are skipped, and whole files are held in memory during transfer
 - The app has no on-device or emulator runtime test yet, and no live filen account is used in CI
 - The optional debug log is off by default and never writes credentials, but it does record file paths,
@@ -41,9 +47,9 @@ described:
   it rotates at 4 MB with three kept files
 - Proton Drive and BitLocker-protected volumes are not supported: the former has experimental code in the tree that no
   pair can select, BitLocker has no MS-FVE key chain at all. MEGA is selectable through the official SDK but has never
-  been run against a real account here, so its logins, transfers and two-factor path are unverified, and folders other
-  users share into the account are not reachable (#46). Reporting that a backend does not work is not a vulnerability
-  in itself
+  been run against a real account here, so its logins, transfers and two-factor path are unverified. Folders other
+  users share into the account are readable through read-only `in-shares/<owner>/<folder>` mounts and never writable
+  (#46). Reporting that a backend does not work is not a vulnerability in itself
 
 ## Hardening you can rely on
 

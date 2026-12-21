@@ -47,6 +47,10 @@ data class BackupRunSummary(
  * a file is copied, the same guards decide whether a deletion may happen, and a run that cannot use the feed
  * — no feed, no cursor, a refused cursor, a page that does not cover the whole tree — scans exactly as it did
  * before and stores the cursor for next time.
+ *
+ * A run that could not apply a change forgets the cursor rather than advancing it. Advancing would put that
+ * change behind the next cursor, where the feed never offers it again and only a full scan would find it; the
+ * run that follows a failure scans instead, which is certain at the cost of one listing.
  */
 class BackupEngine(
     private val hasher: Hasher,
@@ -227,7 +231,11 @@ class BackupEngine(
             }
         }
 
-        cursors.put(pair.id, PairSide.SOURCE, page.cursor)
+        if (summary.failedFiles == 0) {
+            cursors.put(pair.id, PairSide.SOURCE, page.cursor)
+        } else {
+            cursors.forget(pair.id, PairSide.SOURCE)
+        }
         return summary
     }
 

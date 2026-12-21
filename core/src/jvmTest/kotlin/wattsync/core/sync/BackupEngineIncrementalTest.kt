@@ -181,6 +181,32 @@ class BackupEngineIncrementalTest {
     }
 
     /** A backend whose service cannot say what changed, which is every backend except the fake today. */
+    @Test
+    fun aRunThatCouldNotApplyAChangeScansAgainNextTime() = runTest {
+        source.write("a.txt", "one".encodeToByteArray())
+        engine.run(pair(), source, target)
+        val sourceListsAfterFirstRun = source.listCalls
+
+        target.failWritesFor = SyncPaths.tempPath("b.txt")
+        source.write("b.txt", "two".encodeToByteArray())
+        val failed = engine.run(pair(), source, target)
+
+        assertEquals(1, failed.failedFiles, "the injected write failure did not reach the summary")
+        assertEquals(sourceListsAfterFirstRun, source.listCalls, "the run should still have used the feed")
+        assertNull(
+            cursors.cursor("pair-1", PairSide.SOURCE),
+            "a run that failed to apply a change advanced the cursor, so the change is never offered again",
+        )
+
+        target.failWritesFor = null
+        val recovered = engine.run(pair(), source, target)
+
+        assertEquals(sourceListsAfterFirstRun + 1, source.listCalls, "the run after a failure has to scan")
+        assertEquals(0, recovered.failedFiles)
+        assertEquals("two".encodeToByteArray().decodeToString(), target.files["b.txt"]?.decodeToString())
+        assertEquals("2", cursors.cursor("pair-1", PairSide.SOURCE))
+    }
+
     private class NoFeedBackend(val inner: FakeBackend) : Backend by inner {
         override val changeFeed: ChangeFeed? get() = null
     }

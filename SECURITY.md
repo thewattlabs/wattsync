@@ -47,9 +47,9 @@ described:
   it rotates at 4 MB with three kept files
 - Proton Drive and BitLocker-protected volumes are not supported: the former has experimental code in the tree that no
   pair can select, BitLocker has no MS-FVE key chain at all. MEGA is selectable through the official SDK but has never
-  been run against a real account here, so its logins, transfers and two-factor path are unverified, and folders other
-  users share into the account are not reachable (#46). Reporting that a backend does not work is not a vulnerability
-  in itself
+  been run against a real account here, so its logins, transfers and two-factor path are unverified. Folders other
+  users share into the account are readable through read-only `in-shares/<owner>/<folder>` mounts and never writable
+  (#46). Reporting that a backend does not work is not a vulnerability in itself
 
 ## Hardening you can rely on
 

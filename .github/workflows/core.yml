@@ -85,14 +85,14 @@ jobs:
           echo "VCPKG_ROOT=$PWD/vcpkg" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg binaries for the MEGA SDK
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vcpkg-cache
           key: vcpkg-mega-r27b-${{ hashFiles('scripts/build-mega-sdk.sh', 'androidApp/build.gradle.kts') }}
           restore-keys: vcpkg-mega-r27b-
 
       - name: Cache the MEGA build tree
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: androidApp/build/mega
           key: mega-build-r27b-${{ hashFiles('scripts/build-mega-sdk.sh', 'androidApp/build.gradle.kts') }}

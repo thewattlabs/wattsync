@@ -33,6 +33,11 @@ abstract class BackendConformance {
      * The default refuses, so a subclass has to say which of the two it is: a silent `false` would
      * turn the distinction this suite exists to pin into an untested claim.
      */
+    private companion object {
+        const val FEED_FILE = "feed-created.txt"
+        const val FEED_MOVED = "feed-moved.txt"
+    }
+
     protected open suspend fun denyListing(path: String): Boolean =
         throw BackendException(
             "${this::class.simpleName ?: "the conformance subclass"} must supply a denied-listing case " +
@@ -200,6 +205,79 @@ abstract class BackendConformance {
         assertContentEquals("new".encodeToByteArray(), backend.read("parking-target.txt"))
         assertFalse(backend.exists("parking-source.txt"))
         assertNoLeftoverStagingFiles()
+    }
+
+    /**
+     * The change feed, when the backend has one.
+     *
+     * Every assertion below is skipped for a backend that answers `null` from [Backend.changeFeed], and that
+     * is deliberate: a directory has nothing better than a scan. What the suite refuses to allow is a *feed*
+     * that behaves differently from the contract — one whose cursor is not accepted back, whose replay is
+     * not idempotent, or that misses a write, an update, a move or a deletion.
+     */
+    @Test
+    fun theCursorTheFeedIssuesIsOneItAcceptsBack() = runTest {
+        val feed = backend.changeFeed ?: return@runTest
+
+        val page = feed.changes(feed.latestCursor())
+
+        assertEquals(page, feed.changes(feed.latestCursor()), "replaying a cursor has to answer the same page")
+        assertEquals(
+            page.cursor,
+            feed.changes(page.cursor).cursor,
+            "the cursor a page carries has to be one the feed accepts back",
+        )
+        assertTrue(page.cursor.isNotEmpty(), "a page carried an empty cursor")
+    }
+
+    @Test
+    fun aWriteAndAnUpdateAreReportedInTheFeed() = runTest {
+        val feed = backend.changeFeed ?: return@runTest
+        val beforeCreate = feed.latestCursor()
+
+        backend.write(FEED_FILE, "one".encodeToByteArray())
+
+        assertTrue(
+            feed.changes(beforeCreate).changes.any { it is Change.Created && it.path == FEED_FILE },
+            "a write is not a Created in the feed",
+        )
+
+        val beforeUpdate = feed.latestCursor()
+        backend.write(FEED_FILE, "two".encodeToByteArray())
+
+        assertTrue(
+            feed.changes(beforeUpdate).changes.any { it is Change.Updated && it.path == FEED_FILE },
+            "writing over an existing path is not an Updated in the feed",
+        )
+    }
+
+    @Test
+    fun aDeletionIsReportedAndThePathIsGoneAfterwards() = runTest {
+        val feed = backend.changeFeed ?: return@runTest
+        backend.write(FEED_FILE, "one".encodeToByteArray())
+        val beforeDelete = feed.latestCursor()
+
+        backend.delete(FEED_FILE, recursive = false)
+
+        assertTrue(
+            feed.changes(beforeDelete).changes.any { it is Change.Deleted && it.path == FEED_FILE },
+            "a delete is not a Deleted in the feed",
+        )
+        assertFailsWith<NotFoundException> { backend.metadata(FEED_FILE) }
+    }
+
+    @Test
+    fun aMoveKeepsBothEndsTheEnginesNeedToTellARenameFromADeletion() = runTest {
+        val feed = backend.changeFeed ?: return@runTest
+        backend.write(FEED_FILE, "one".encodeToByteArray())
+        val beforeMove = feed.latestCursor()
+
+        backend.move(FEED_FILE, FEED_MOVED)
+
+        val moved = feed.changes(beforeMove).changes.filterIsInstance<Change.Moved>()
+        assertEquals(1, moved.size, "a move has to be reported as a Move")
+        assertEquals(FEED_FILE, moved.single().from)
+        assertEquals(FEED_MOVED, moved.single().path)
     }
 
     private suspend fun assertNoLeftoverStagingFiles() {

@@ -24,7 +24,9 @@ keys or personal data are involved.
 (MIT License, Copyright (c) 2019 Proton Technologies AG) computed it with a pinned random stream:
 the published modulus, a salt, the server ephemeral, the client secret that stream produced, and the
 three values the client ends up with (`clientEphemeral`, `clientProof`, `expectedServerProof`) plus
-the bcrypt `hashedPasswordHex` that feeds them.
+the bcrypt `hashedPasswordHex` that feeds them. `signedModulus` is the same modulus in the PGP
+clear-signed frame `/auth/info` returns it in, so the armour unwrapping is measured against the
+value it is supposed to contain rather than against itself.
 
 `clientSecretHex` is `01..ff00` rather than a uniform value, so the little-endian handling of every
 field is exercised instead of hidden by a palindromic byte pattern. No account credentials are

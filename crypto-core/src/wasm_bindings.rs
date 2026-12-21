@@ -235,3 +235,8 @@ pub fn proton_srp_login(
 pub fn proton_srp_server_proof_matches(expected: &[u8], received: &[u8]) -> bool {
     srp::server_proof_matches(expected, received)
 }
+
+#[wasm_bindgen]
+pub fn proton_srp_modulus(armored: &[u8]) -> Result<Vec<u8>, JsError> {
+    srp::modulus_from_clear_signed(armored).map_err(to_js_error)
+}

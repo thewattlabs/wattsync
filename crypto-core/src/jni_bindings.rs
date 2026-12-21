@@ -545,3 +545,19 @@ pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_serverProofMatches(
         JNI_FALSE
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_modulusFromClearSigned(
+    mut env: JNIEnv,
+    _class: JClass,
+    armored: JByteArray,
+) -> jbyteArray {
+    let armored = match get_bytes(&mut env, &armored) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    match srp::modulus_from_clear_signed(&armored) {
+        Ok(modulus) => to_jbyte_array(&mut env, &modulus),
+        Err(e) => fail(&mut env, e),
+    }
+}

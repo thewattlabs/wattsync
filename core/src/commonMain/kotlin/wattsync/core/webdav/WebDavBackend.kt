@@ -6,8 +6,17 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpMethod
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import wattsync.core.net.Failure
+import wattsync.core.net.RetryPolicy
+import wattsync.core.net.RetryableHttpFailure
+import wattsync.core.net.isRetryable
+import wattsync.core.net.parseRetryAfter
+import wattsync.core.net.retrying
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
@@ -23,6 +32,9 @@ class WebDavBackend(
     private val username: String? = null,
     private val password: String? = null,
     private val allowInsecureConnection: Boolean = false,
+    private val retry: RetryPolicy = RetryPolicy(),
+    private val retrySleep: (suspend (Long) -> Unit)? = null,
+    private val wallClockMillis: (() -> Long)? = null,
 ) : Backend {
 
     private val rootUrl = baseUrl.trimEnd('/')
@@ -81,10 +93,7 @@ class WebDavBackend(
 
     override suspend fun read(path: String): ByteArray {
         val normalized = Paths.normalize(path)
-        val response = client.request(urlFor(normalized)) {
-            method = HttpMethod.Get
-            applyAuth()
-        }
+        val response = send(normalized, HttpMethod.Get, "GET $normalized")
         requireSuccess(response.status.value, "GET $normalized")
         return response.body()
     }
@@ -95,21 +104,14 @@ class WebDavBackend(
         if (parent.isNotEmpty()) {
             createDirectory(parent)
         }
-        val response = client.request(urlFor(normalized)) {
-            method = HttpMethod.Put
-            applyAuth()
-            setBody(content)
-        }
+        val response = send(normalized, HttpMethod.Put, "PUT $normalized") { setBody(content) }
         requireSuccess(response.status.value, "PUT $normalized")
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {
         val normalized = Paths.normalize(path)
         if (!recursive) refuseNonEmptyCollection(normalized)
-        val response = client.request(urlFor(normalized)) {
-            method = HttpMethod.Delete
-            applyAuth()
-        }
+        val response = send(normalized, HttpMethod.Delete, "DELETE $normalized")
         val status = response.status.value
         if (status == 404) return
         requireSuccess(status, "DELETE $normalized")
@@ -148,9 +150,7 @@ class WebDavBackend(
         if (parent.isNotEmpty()) {
             createDirectory(parent)
         }
-        val response = client.request(urlFor(src)) {
-            method = HttpMethod.parse("MOVE")
-            applyAuth()
+        val response = send(src, HttpMethod.parse("MOVE"), "MOVE $src -> $dst") {
             header("Destination", urlFor(dst))
             header("Overwrite", "T")
         }
@@ -164,10 +164,11 @@ class WebDavBackend(
         for (segment in normalized.split('/')) {
             if (current.isNotEmpty()) current.append('/')
             current.append(segment)
-            val response = client.request(urlFor(current.toString())) {
-                method = HttpMethod.parse("MKCOL")
-                applyAuth()
-            }
+            val response = send(
+                current.toString(),
+                HttpMethod.parse("MKCOL"),
+                "MKCOL $current",
+            )
             val status = response.status.value
             if (status !in 200..299 && status != 405) {
                 throw BackendException("MKCOL $current failed: HTTP $status")
@@ -176,9 +177,7 @@ class WebDavBackend(
     }
 
     private suspend fun propfind(path: String, depth: Int): List<DavEntry> {
-        val response = client.request(urlFor(path)) {
-            method = HttpMethod.parse("PROPFIND")
-            applyAuth()
+        val response = send(path, HttpMethod.parse("PROPFIND"), "PROPFIND $path") {
             header("Depth", depth.toString())
             header("Content-Type", "application/xml; charset=\"utf-8\"")
             setBody(PROPFIND_BODY)
@@ -188,6 +187,71 @@ class WebDavBackend(
         if (status !in 200..299) throw BackendException("PROPFIND $path failed: HTTP $status")
         val text = response.body<String>()
         return DavParser.parseMultistatus(text)
+    }
+
+    /**
+     * One request under the retry policy.
+     *
+     * A status the policy calls transient — 408, 425, 429, 500, 502, 503, 504 — is thrown as a
+     * [RetryableHttpFailure] carrying any `Retry-After`, so the wait comes from the server's own answer where
+     * it gives one and from the backoff where it does not. Anything else is returned as-is and refused by the
+     * caller, because a 403 or a 404 is an answer about the request and repeating it only spends quota: this
+     * is the Nextcloud-behind-a-proxy case, where a 429 or a 503 used to fail the whole run.
+     *
+     * Every method here is safe to repeat: PROPFIND and GET read, PUT replaces, DELETE and MKCOL answer the
+     * same thing the second time, and MOVE overwrites a destination that already exists. When the attempts run
+     * out the failure is reported as a [BackendException], because that is what a caller's `catch` expects —
+     * a transient status that never cleared is a failed operation, not a different kind of thing.
+     */
+    private suspend fun send(
+        path: String,
+        method: HttpMethod,
+        operation: String,
+        configure: HttpRequestBuilder.() -> Unit = {},
+    ): HttpResponse =
+        try {
+            withRetries {
+                val response = client.request(urlFor(path)) {
+                    this.method = method
+                    applyAuth()
+                    configure()
+                }
+                val status = response.status.value
+                if (Failure.Status(status).isRetryable()) {
+                    throw RetryableHttpFailure(
+                        code = status,
+                        retryAfter = retryAfterOf(response),
+                        message = "$operation failed: HTTP $status",
+                    )
+                }
+                response
+            }
+        } catch (exhausted: RetryableHttpFailure) {
+            throw BackendException(exhausted.message ?: "$operation failed", exhausted)
+        }
+
+    /**
+     * [retrying], with the caller's own sleep when it supplied one.
+     *
+     * The two shapes exist so that waiting stays the policy's business: this file never names a `delay`, and a
+     * test that injects a sleep can drive a backoff of minutes in microseconds.
+     */
+    private suspend fun <T> withRetries(block: suspend () -> T): T =
+        if (retrySleep == null) retrying(policy = retry) { block() }
+        else retrying(policy = retry, sleep = retrySleep) { block() }
+
+    /**
+     * The wait the server asked for, in either form it may ask.
+     *
+     * Delta-seconds needs nothing but the number. The date form is an instant, so turning it into a wait needs
+     * a wall clock and `core` has no calendar: a caller that supplies [wallClockMillis] gets the date honoured,
+     * and one that does not falls back to the policy's own backoff rather than inventing a wait.
+     */
+    private fun retryAfterOf(response: HttpResponse): Duration? {
+        val raw = response.headers["Retry-After"] ?: return null
+        raw.toLongOrNull()?.let { seconds -> return if (seconds >= 0) seconds.seconds else null }
+        val now = wallClockMillis?.invoke() ?: return null
+        return parseRetryAfter(raw, now)
     }
 
     private fun requireSuccess(status: Int, operation: String) {

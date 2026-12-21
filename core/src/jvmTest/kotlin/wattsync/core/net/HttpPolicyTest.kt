@@ -185,6 +185,64 @@ class HttpPolicyTest {
         assertEquals(listOf(400L), waits)
     }
 
+    private class SftpLikeException(val worthRepeating: Boolean) : Exception("sftp")
+
+    private val sftpClassifier = FailureClassifier { failure ->
+        when {
+            failure is SftpLikeException && !failure.worthRepeating -> Failure.Fatal(failure)
+            else -> Failure.Transport(failure)
+        }
+    }
+
+    @Test
+    fun aProtocolWithNoStatusCodesBringsItsOwnClassifier() {
+        var calls = 0
+        val waits = mutableListOf<Long>()
+
+        assertFailsWith<SftpLikeException> {
+            runBlocking {
+                retrying(
+                    policy = RetryPolicy(attempts = 4, jitter = 0.0),
+                    sleep = { waits += it },
+                    classify = sftpClassifier,
+                ) {
+                    calls++
+                    throw SftpLikeException(worthRepeating = false)
+                }
+            }
+        }
+
+        assertEquals(1, calls, "a failure the classifier called fatal was repeated anyway")
+        assertTrue(waits.isEmpty(), "a fatal failure waited before giving up")
+    }
+
+    @Test
+    fun aTransientFailureFromAProtocolWithoutStatusCodesIsRepeated() {
+        var calls = 0
+        val waits = mutableListOf<Long>()
+
+        val answer = runBlocking {
+            retrying(
+                policy = RetryPolicy(attempts = 3, jitter = 0.0),
+                sleep = { waits += it },
+                classify = sftpClassifier,
+            ) {
+                calls++
+                if (calls < 3) throw SftpLikeException(worthRepeating = true)
+                "done"
+            }
+        }
+
+        assertEquals("done", answer)
+        assertEquals(listOf(400L, 800L), waits)
+    }
+
+    @Test
+    fun aFatalFailureIsNeverRetryableAndNeedsNoStatusCode() {
+        assertFalse(Failure.Fatal().isRetryable())
+        assertFalse(Failure.Fatal(RuntimeException("access denied")).isRetryable())
+    }
+
     @Test
     fun theLimiterNeverLetsMoreThanItsPermitsThroughAtOnce() {
         val limiter = ConcurrencyLimiter(2)

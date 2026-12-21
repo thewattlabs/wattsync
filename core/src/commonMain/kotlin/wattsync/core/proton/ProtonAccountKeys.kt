@@ -10,7 +10,12 @@ class ProtonUnlockedAddress(
     val email: String,
     val order: Int,
     val keys: ProtonDecryptedAddressKeys,
-)
+    val status: ProtonAddressStatus = ProtonAddressStatus.ENABLED,
+    val keyMetadata: List<ProtonAddressKey> = emptyList(),
+) {
+    /** The metadata of one unlocked key, which the Drive SDK's `Address.Key` is built from. */
+    fun metadata(keyId: String): ProtonAddressKey? = keyMetadata.find { it.keyId == keyId }
+}
 
 /** An address whose keys could not be unlocked, kept so the caller can say which one and why. */
 class ProtonUnusableAddress(
@@ -91,6 +96,8 @@ class ProtonAccountKeys(
                     addressId = address.addressId,
                     email = address.email,
                     order = address.order,
+                    status = address.status,
+                    keyMetadata = address.keys,
                     keys = addressKeyRing.unlock(
                         addressKeys = address.keys,
                         accountKey = accountKey.armoredPrivateKey,

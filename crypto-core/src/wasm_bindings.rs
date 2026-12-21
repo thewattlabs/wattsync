@@ -205,6 +205,11 @@ pub fn filen_random_string(length: usize) -> Vec<u8> {
 }
 
 #[wasm_bindgen]
+pub fn filen_random_alphanumeric(length: usize) -> Vec<u8> {
+    filen::random_alphanumeric(length).into_bytes()
+}
+
+#[wasm_bindgen]
 pub fn filen_random_hex(length: usize) -> Vec<u8> {
     filen::random_hex(length).into_bytes()
 }

@@ -199,7 +199,10 @@ class ProtonPathResolverTest {
         resolver.recordMoved("photos/2024/trip.jpg", trip.copy(path = "photos/trip.jpg"))
 
         assertEquals(0, runBlocking { resolver.children("photos/2024") }.size)
-        assertEquals(listOf("photos/trip.jpg"), runBlocking { resolver.children("photos") }.map { it.path })
+        assertEquals(
+            listOf("photos/2024", "photos/trip.jpg"),
+            runBlocking { resolver.children("photos") }.map { it.path },
+        )
         assertEquals("uid-trip", runBlocking { resolver.resolve("photos/trip.jpg") }!!.uid)
         assertNull(runBlocking { resolver.resolve("photos/2024/trip.jpg") })
     }

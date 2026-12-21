@@ -80,3 +80,62 @@ token to the account key and sign it. It carries `encryptedToken` and `tokenSign
 the refusal testable: the token still decrypts and the address key would still accept its passphrase,
 so only the signature check can refuse it.
 
+# Proton node-key vectors
+
+`proton/share-key.json`, `proton/link-key.json`, `proton/node-key.json`,
+`proton/name.json` and `proton/content-key.json` are the four levels of a Drive
+key hierarchy and the two values derived from the lowest one, produced by
+running Proton's own code: the TypeScript of
+`ProtonMail/WebClients` (`packages/shared/lib/keys/driveKeys.ts` at
+`8b55e8a67de44e2a1520a3f63fdcc61e97c08b2d`, GPL-3.0) with
+`@protontech/crypto` 2.2.0 doing the key and message operations. The program
+calls `generateNodeKeys` and `encryptName` as that file defines them — the
+`salt@notations.openpgpjs.org` notation, `stripTrailingSpaces` on names,
+detached signatures over the passphrase, and the address key as the signer —
+so what is committed is what Proton's implementation produces, not a reading
+of it.
+
+Each level is locked with a throwaway passphrase, and each passphrase is
+encrypted to the level above and signed by the address key, exactly as the
+`crypto` API expects a link to carry it. The chain runs address key → share
+key → link key → node key.
+
+- `share-key.json` — the share level, plus `wrongSignature`: a valid signature
+  by the same address key over *different* data. The passphrase still decrypts
+  and the share key still accepts it, so only the signature check can refuse
+  it.
+- `link-key.json` — the link level, plus `otherShare`: a second share key, and
+  the reason the file carries it is that decrypting the link's passphrase with
+  the wrong share must fail. There is no signature that could catch this one:
+  the passphrase is encrypted to the real share key.
+- `node-key.json` — the whole chain and the node level, plus the two values
+  derived from the node key: `contentKeyPacket` with its signature and the
+  session key it wraps, and an encrypted name with its plaintext.
+- `content-key.json` — the same content-key packet alone, with the expected
+  `sessionKeyHex` it unwraps to and `sessionKeyAlgorithm`. Kept apart because
+  unwrapping is measured on its own (`AES-256` key material carried in an
+  OpenPGP PKESK packet), not through the node-key chain.
+- `name.json` — three names (a bare name, one with an extension, one with
+  non-ASCII characters) with the ciphertext encrypting each one, the fixed
+  32-byte `hashKeyBase64` and the `lookupHashHex` Proton's `generateLookupHash`
+  produces from it, which is HMAC-SHA256 over the UTF-8 name.
+
+Two properties of the format are recorded here because a reimplementation gets
+them wrong by default, and the vectors are what make them fail loudly:
+
+- A node passphrase is encrypted **without** an embedded signature
+  (`detached: true`). Decrypting it yields the passphrase and no verification
+  status at all; the signature is verified separately, over the recovered
+  plaintext. So `passphraseSignature` is checked against `passphrase`, not
+  against the ciphertext.
+- A name **is** signed inside its message, by the address key. The vectors'
+  names carry `verificationStatus = SIGNED_AND_VALID` when checked against the
+  address key, and the wrong share key case carries no signature at all.
+
+The inputs are dummy: `wattsync@example.com`, fresh test keys, and throwaway
+passphrases. No account material is involved, and no key here can reach an
+account. The generator was a throwaway program run once; the vectors are the record.
+Nothing reads them yet: the port that consumes them is #114, and it reads these
+files through `include_str!` on the Rust side and through `wattsync.projectRoot`
+on the Kotlin side, so the two cannot drift apart once both exist.
+

@@ -3,6 +3,7 @@ use jni::sys::{jboolean, jbyteArray, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::filen;
+use crate::proton;
 use crate::srp;
 use crate::vault;
 use crate::vault::names;
@@ -558,6 +559,32 @@ pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_modulusFromClearSign
     };
     match srp::modulus_from_clear_signed(&armored) {
         Ok(modulus) => to_jbyte_array(&mut env, &modulus),
+        Err(e) => fail(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAccountKey(
+    mut env: JNIEnv,
+    _class: JClass,
+    armored: JByteArray,
+    password: JByteArray,
+    key_salt: JByteArray,
+) -> jbyteArray {
+    let armored = match get_bytes(&mut env, &armored) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let password = match get_bytes(&mut env, &password) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    let key_salt = match get_bytes(&mut env, &key_salt) {
+        Ok(value) => value,
+        Err(_) => return missing_argument(&mut env),
+    };
+    match proton::unlock_account_key(&armored, &password, &key_salt) {
+        Ok(fingerprint) => to_jbyte_array(&mut env, fingerprint.as_bytes()),
         Err(e) => fail(&mut env, e),
     }
 }

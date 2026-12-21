@@ -28,9 +28,11 @@ wildcards = "deny"
 deny = [
   # Unmaintained / archived implementations. The maintained fork is used on the JVM side.
   { name = "rust-crypto" },
-  # The `rsa` crate carries RUSTSEC-2023-0071 (Marvin timing side channel) with no fix
-  # available. We only need the private exponent, which `src/der.rs` parses directly.
-  { name = "rsa" },
+  # `rsa` was denied here because RUSTSEC-2023-0071 (Marvin timing side channel) had no fix.
+  # The advisory now lists `>= 0.10.0` as patched, which is the series `pgp` pulls in for
+  # Proton's RSA keys, so the ban would no longer deny the version we ship and the advisory
+  # gate stays the thing that guards it. The filen DER reader still parses its exponent
+  # directly rather than depending on this crate.
   # Precursor crates of the RustCrypto AES/GCM/HMAC APIs we depend on.
   { name = "aes", version = "<0.8" },
 ]

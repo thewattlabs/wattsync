@@ -59,10 +59,11 @@ class WebDavRetryTest {
         )
 
         backend.write("hello.txt", "world".encodeToByteArray())
+        val attempts = server.requests.count { it == "/dav/hello.txt" }
 
         assertContentEquals("world".encodeToByteArray(), backend.read("hello.txt"))
         assertEquals(listOf(2_000L), waits, "the wait was not the Retry-After the server asked for")
-        assertEquals(2, server.requests.count { it == "/dav/hello.txt" }, "the write was not retried once")
+        assertEquals(2, attempts, "the write was not retried exactly once")
     }
 
     @Test

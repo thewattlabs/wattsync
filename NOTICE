@@ -250,6 +250,14 @@ Test-scope only — NOT distributed in the app
   generate `crypto-core/tests/vectors/proton/user-key.json` (v3 `LockKey`/`Unlock`: key locking,
   unlocking and the reported fingerprint) and `proton/address-key.json` (2.11.1, the same steps for
   an address key); no code taken and nothing packaged.
+- ProtonMail/WebClients (GPL-3.0) and @protontech/crypto 2.2.0 (GPL-3.0) — run to generate
+  `crypto-core/tests/vectors/proton/{share-key,link-key,node-key,name,content-key}.json`: the
+  node-key hierarchy of `packages/shared/lib/keys/driveKeys.ts` at
+  8b55e8a67de44e2a1520a3f63fdcc61e97c08b2d (`generateNodeKeys`, `generateShareKeys`,
+  `encryptName`, `generateLookupHash`, `generateContentKeys`) executed by a throwaway program to
+  produce data, not code. Nothing of either is linked, vendored or packaged, so no GPL obligation
+  travels with the vectors; the vectors themselves are wattsync's own test data. The source and
+  the recording are described in `crypto-core/tests/vectors/README.md`.
 
 ================================================================================
 Rust dependencies (crypto-core)

@@ -62,6 +62,18 @@ interface ProtonSessionSource {
     suspend fun refresh(): ProtonSession?
 }
 
+/**
+ * The same session, as Proton's Core API needs it.
+ *
+ * The Drive SDK's session carries only what its own requests need — a uid and the headers to send — while a
+ * Core API call is ours to make and needs the token itself. The two are separate interfaces on purpose: the
+ * bridge to the SDK has no reason to be able to read a token it cannot use, and a call this host makes on
+ * its own behalf should say so.
+ */
+interface ProtonCoreSessionSource {
+    suspend fun coreSession(): ProtonAuthSession
+}
+
 /** Sends one request. Separate from the policy so the policy can be tested without a server. */
 internal fun interface ProtonTransport {
     suspend fun send(request: SdkHttpRequest, headers: Map<String, String>): SdkHttpResponse

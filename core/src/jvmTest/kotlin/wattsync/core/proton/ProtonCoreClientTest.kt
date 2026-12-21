@@ -161,4 +161,61 @@ class ProtonCoreClientTest {
 
         assertEquals(0, runBlocking { client().userKeys(session) }.size)
     }
+
+    @Test
+    fun anotherAddressesPublicKeysAreReadWithTheAddressInTheQuery() {
+        server.publicKeysResponse = json(
+            """
+            {"Code":1000,"RecipientType":1,"Keys":[
+              {"Flags":3,"PublicKey":"-----BEGIN PGP PUBLIC KEY BLOCK-----p1"},
+              {"Flags":2,"PublicKey":"-----BEGIN PGP PUBLIC KEY BLOCK-----p2"}
+            ]}
+            """.trimIndent(),
+        )
+
+        val answer = runBlocking { client().publicKeys(session, "first+tag@example.com") }
+
+        assertEquals(ProtonRecipientType.INTERNAL, answer.recipientType)
+        assertEquals(
+            listOf(
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----p1",
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----p2",
+            ),
+            answer.keys.map { it.decodeToString() },
+        )
+        assertEquals("Email=first%2Btag%40example.com", server.queries.getValue("/core/v4/keys"))
+        assertEquals("Bearer access-token-1", server.headers.getValue("/core/v4/keys")["authorization"])
+    }
+
+    @Test
+    fun anAddressOutsideProtonIsNotReportedAsInternal() {
+        server.publicKeysResponse = json("""{"Code":1000,"RecipientType":2,"Keys":[]}""")
+
+        val answer = runBlocking { client().publicKeys(session, "somebody@example.com") }
+
+        assertEquals(ProtonRecipientType.EXTERNAL, answer.recipientType)
+        assertEquals(0, answer.keys.size)
+    }
+
+    @Test
+    fun aRecipientTypeThisClientDoesNotKnowIsNotTreatedAsInternal() {
+        server.publicKeysResponse = json("""{"Code":1000,"RecipientType":7}""")
+
+        val answer = runBlocking { client().publicKeys(session, "strange@example.com") }
+
+        assertEquals(ProtonRecipientType.UNKNOWN, answer.recipientType)
+        assertEquals(0, answer.keys.size)
+    }
+
+    @Test
+    fun aRefusedPublicKeyLookupIsReportedAsARejection() {
+        server.coreStatus = 401
+        server.publicKeysResponse = json("""{"Code":401}""")
+
+        val failure = assertFailsWith<ProtonAuthException> {
+            runBlocking { client().publicKeys(session, "other@example.com") }
+        }
+
+        assertEquals(ProtonAuthFailure.REJECTED, failure.failure)
+    }
 }

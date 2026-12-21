@@ -10,6 +10,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import wattsync.core.paths.Paths
 
 /**
  * One account key, as `/core/v4/keys` returns it.
@@ -68,8 +69,50 @@ enum class ProtonAddressStatus {
 }
 
 /**
+ * What Proton says an address is: one of its own users, or somebody else.
+ *
+ * The Core API answers `1` for an internal recipient and `2` for an external one. An answer this client
+ * does not recognise is [UNKNOWN] rather than internal, because the difference decides whether somebody
+ * else's public keys are ours to fetch at all.
+ */
+enum class ProtonRecipientType {
+    INTERNAL,
+    EXTERNAL,
+    UNKNOWN,
+    ;
+
+    companion object {
+        fun of(raw: Int): ProtonRecipientType = when (raw) {
+            1 -> INTERNAL
+            2 -> EXTERNAL
+            else -> UNKNOWN
+        }
+    }
+}
+
+/**
+ * An address's public keys, as `/core/v4/keys?Email=` returns them.
+ *
+ * Only the public half is here: these are the keys anyone may encrypt to, and nothing about them needs
+ * unlocking. Proton decides which of an address's keys are usable to encrypt to and returns that set, so
+ * nothing here filters by flag.
+ */
+class ProtonPublicKeys(
+    val recipientType: ProtonRecipientType,
+    val keys: List<ByteArray>,
+)
+
+/**
+ * The one Core API read a public address needs, as an interface so the rules around it can be measured
+ * without a server.
+ */
+fun interface ProtonPublicKeysSource {
+    suspend fun publicKeys(session: ProtonSession, email: String): ProtonPublicKeys
+}
+
+/**
  * The authenticated half of Proton's Core API that the key hierarchy reads: account keys, their salts,
- * and addresses.
+ * addresses, and the public keys of another address.
  *
  * Only reads live here. The Drive SDK owns everything above an address key — share keys, node keys,
  * content-key packets, names and their hashes — so this client stops where the SDK's
@@ -84,13 +127,13 @@ class ProtonCoreClient(
     private val http: HttpClient,
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val appVersion: String? = null,
-) {
+) : ProtonPublicKeysSource {
     private val json = Json {
         ignoreUnknownKeys = true
     }
 
     suspend fun userKeys(session: ProtonSession): List<ProtonUserKey> {
-        val response = decode(get(USER_KEYS, session), UserKeysResponse.serializer(), USER_KEYS)
+        val response = decode(get(KEYS, session), UserKeysResponse.serializer(), KEYS)
         return response.keys.map { key ->
             ProtonUserKey(
                 keyId = key.id,
@@ -129,6 +172,22 @@ class ProtonCoreClient(
                 },
             )
         }
+    }
+
+    /**
+     * Another address's public keys.
+     *
+     * The same path answers the account's own keys when no address is named, so the address travels as a
+     * query parameter — percent-encoded, because an address is not a path segment and must not be read as
+     * one.
+     */
+    override suspend fun publicKeys(session: ProtonSession, email: String): ProtonPublicKeys {
+        val path = "$KEYS?Email=${Paths.percentEncodeSegment(email)}"
+        val response = decode(get(path, session), PublicKeysResponse.serializer(), KEYS)
+        return ProtonPublicKeys(
+            recipientType = ProtonRecipientType.of(response.recipientType),
+            keys = response.keys.map { key -> key.publicKey.encodeToByteArray() },
+        )
     }
 
     private suspend fun get(path: String, session: ProtonSession): String {
@@ -207,6 +266,18 @@ class ProtonCoreClient(
     )
 
     @Serializable
+    private class PublicKeysResponse(
+        @SerialName("Keys") val keys: List<PublicKeyJson> = emptyList(),
+        @SerialName("RecipientType") val recipientType: Int = 0,
+    )
+
+    @Serializable
+    private class PublicKeyJson(
+        @SerialName("Flags") val flags: Int = 0,
+        @SerialName("PublicKey") val publicKey: String = "",
+    )
+
+    @Serializable
     private class AddressKeyJson(
         @SerialName("ID") val id: String,
         @SerialName("PrivateKey") val privateKey: String = "",
@@ -220,7 +291,7 @@ class ProtonCoreClient(
     companion object {
         const val DEFAULT_BASE_URL = "https://mail.proton.me/api"
 
-        private const val USER_KEYS = "/core/v4/keys"
+        private const val KEYS = "/core/v4/keys"
         private const val KEY_SALTS = "/core/v4/keys/salts"
         private const val ADDRESSES = "/core/v4/addresses"
     }

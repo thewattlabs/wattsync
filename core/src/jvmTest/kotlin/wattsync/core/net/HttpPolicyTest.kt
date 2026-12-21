@@ -164,7 +164,7 @@ class HttpPolicyTest {
             }
         }
 
-        assertEquals(listOf(3_000L, 400L), waits)
+        assertEquals(listOf(3_000L, 800L), waits)
     }
 
     @Test

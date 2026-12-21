@@ -34,6 +34,9 @@ class ProtonNodeIndex {
      */
     fun put(node: ProtonDriveNode) {
         val normalized = node.copy(path = Paths.normalize(node.path))
+        byUid[normalized.uid]?.let { previous ->
+            if (previous.path != normalized.path) byPath.remove(previous.path)
+        }
         byPath.remove(normalized.path)?.let { previous ->
             if (previous.uid != normalized.uid) byUid.remove(previous.uid)
         }

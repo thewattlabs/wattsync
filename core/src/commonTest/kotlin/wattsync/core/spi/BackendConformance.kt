@@ -166,6 +166,21 @@ abstract class BackendConformance {
     }
 
     @Test
+    fun writeOverAnExistingPathReplacesIt() = runTest {
+        backend.write("overwritten.txt", "old".encodeToByteArray())
+
+        backend.write("overwritten.txt", "new".encodeToByteArray())
+
+        assertContentEquals("new".encodeToByteArray(), backend.read("overwritten.txt"))
+        assertEquals(
+            listOf("overwritten.txt"),
+            backend.list("").map { it.path }.filter { it == "overwritten.txt" },
+            "a second write must replace the file, not add a second one beside it",
+        )
+        assertEquals(3L, backend.metadata("overwritten.txt").sizeBytes)
+    }
+
+    @Test
     fun writeReplacingLeavesNoStagingArtifact() = runTest {
         backend.write("replaced.txt", "old".encodeToByteArray())
 

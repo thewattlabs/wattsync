@@ -16,6 +16,11 @@ use crate::kdf::derive_subkey;
 
 const NONCE_LEN: usize = 12;
 const RANDOM_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+// The alphabet filen draws v2 metadata nonces and v2 file keys from, which is narrower than the
+// base64 one above: a v2 value is opaque to every client, but a canonical one keeps wattsync's
+// ciphertexts inside the shape filen's own clients produce.
+const RANDOM_ALNUM_CHARS: &[u8; 62] =
+    b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 #[derive(Serialize)]
 pub struct DerivedAuth {
@@ -77,7 +82,7 @@ pub fn encrypt_metadata(
         2 => {
             let nonce = match nonce {
                 Some(value) => value.to_vec(),
-                None => random_string(NONCE_LEN).into_bytes(),
+                None => random_alphanumeric(NONCE_LEN).into_bytes(),
             };
             let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| {
                 CryptoError::InvalidInput("metadata v2 nonce must be 12 bytes".into())
@@ -249,9 +254,17 @@ pub fn random_bytes(length: usize) -> Vec<u8> {
 }
 
 pub fn random_string(length: usize) -> String {
+    draw_string(length, RANDOM_CHARS)
+}
+
+pub fn random_alphanumeric(length: usize) -> String {
+    draw_string(length, RANDOM_ALNUM_CHARS)
+}
+
+fn draw_string(length: usize, alphabet: &[u8]) -> String {
     random_bytes(length)
         .iter()
-        .map(|byte| RANDOM_CHARS[*byte as usize % RANDOM_CHARS.len()] as char)
+        .map(|byte| alphabet[*byte as usize % alphabet.len()] as char)
         .collect()
 }
 
@@ -504,6 +517,30 @@ mod tests {
         assert_eq!(random_string(32).len(), 32);
         assert_eq!(random_hex(32).len(), 64);
         assert_eq!(random_bytes(12).len(), 12);
+    }
+
+    #[test]
+    fn random_alphanumeric_stays_in_filens_v2_alphabet() {
+        let value = random_alphanumeric(64);
+        assert_eq!(value.len(), 64);
+        assert!(value.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert!(random_string(64).is_ascii());
+    }
+
+    #[test]
+    fn a_fresh_v2_metadata_value_carries_an_alphanumeric_nonce() {
+        let encrypted =
+            encrypt_metadata("plain", "0123456789abcdef0123456789abcdef", 2, None).unwrap();
+        assert!(encrypted.starts_with("002"));
+        let nonce = &encrypted[3..15];
+        assert!(
+            nonce.chars().all(|c| c.is_ascii_alphanumeric()),
+            "nonce {nonce} left filen's v2 alphabet"
+        );
+        assert_eq!(
+            decrypt_metadata(&encrypted, "0123456789abcdef0123456789abcdef").unwrap(),
+            "plain"
+        );
     }
 
     #[test]

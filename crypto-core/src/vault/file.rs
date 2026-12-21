@@ -1,6 +1,6 @@
+use crate::random::fill_os_random;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::Aes256Gcm;
-use rand::RngCore;
 
 use crate::error::CryptoError;
 
@@ -50,9 +50,9 @@ fn gcm_decrypt(
 
 pub fn encrypt_file_content(enc_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut header_nonce = [0u8; NONCE_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut header_nonce);
+    fill_os_random(&mut header_nonce);
     let mut content_key = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut content_key);
+    fill_os_random(&mut content_key);
 
     let mut payload = Vec::with_capacity(40);
     payload.extend_from_slice(&[0xFF; 8]);
@@ -65,7 +65,7 @@ pub fn encrypt_file_content(enc_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>,
 
     for (index, chunk) in plaintext.chunks(CHUNK_CLEARTEXT_LEN).enumerate() {
         let mut nonce = [0u8; NONCE_LEN];
-        rand::rngs::OsRng.fill_bytes(&mut nonce);
+        fill_os_random(&mut nonce);
         let mut aad = Vec::with_capacity(20);
         aad.extend_from_slice(&(index as u64).to_be_bytes());
         aad.extend_from_slice(&header_nonce);

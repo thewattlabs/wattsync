@@ -3,9 +3,9 @@ pub mod file;
 pub mod masterkey;
 pub mod names;
 
+use crate::random::fill_os_random;
 use data_encoding::BASE64;
 use hmac::{Hmac, KeyInit, Mac};
-use rand::RngCore;
 use serde::Serialize;
 use sha2::Sha256;
 
@@ -35,19 +35,19 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub fn random_raw_key() -> [u8; RAW_KEY_LEN] {
     let mut key = [0u8; RAW_KEY_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut key);
+    fill_os_random(&mut key);
     key
 }
 
 pub fn random_bytes(length: usize) -> Vec<u8> {
     let mut out = vec![0u8; length];
-    rand::rngs::OsRng.fill_bytes(&mut out);
+    fill_os_random(&mut out);
     out
 }
 
 pub fn new_uuid() -> String {
     let mut b = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    fill_os_random(&mut b);
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(

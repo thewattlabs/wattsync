@@ -8,7 +8,9 @@ kotlin {
     android {
         namespace = "wattsync.core"
         compileSdk { version = release(37) { minorApiLevel = 1 } }
-        minSdk = 29
+        // 26 is the app's floor, and 29 was only ever the Proton Drive SDK's: with the SDK gone (#120) the
+        // library has no reason to exclude two OS releases the app supports.
+        minSdk = 26
         withHostTest {}
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)

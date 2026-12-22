@@ -22,8 +22,16 @@
 //! service indexes a name by. A node passphrase is detached and a name is not, which is the detail that
 //! decides where the verification goes in each case.
 //!
-//! Still missing: per-file content-key packets (the ECDH + AES-KW unwrap of the PKESK a file carries) and
-//! extended attributes.
+//! A file's own key is the last level, and it carries two things a reader needs: the content key that encrypts
+//! the file's blocks ([`unwrap_content_key`], an ECDH + AES-KW unwrap of the PKESK the link carries) and the
+//! extended attributes that describe the revision ([`ExtendedAttributes::decrypt`], a JSON envelope of size, block
+//! sizes and digests that the address key signs). Both take an armored *public* key, which [`public_key_armor`]
+//! derives from the locked key a caller holds, because key material has no business crossing a boundary for a
+//! signature check.
+//!
+//! Every function here that a caller outside Rust needs crosses both bindings (`jni_bindings` and
+//! `wasm_bindings`, a feature each). The two halves of [`unlock_child_key`] deliberately do not: a binding for each would
+//! let a caller recover a passphrase without ever verifying it, which is the check that makes the unlock authentic.
 //!
 //! Unlocking is done by rPGP (`pgp`), not by a parser of our own: a secret-key packet is a format with
 //! twenty years of variants (checksum types, S2K flavours, AEAD for v6) and a hand-rolled reader would
@@ -32,9 +40,15 @@
 //! public key, and the key's own bindings have to verify.
 
 use hmac::{Hmac, KeyInit, Mac};
-use pgp::composed::{Deserializable, DetachedSignature, Message, SignedPublicKey, SignedSecretKey};
-use pgp::types::{KeyDetails, Password};
+use pgp::composed::{
+    Deserializable, DetachedSignature, Message, PlainSessionKey, SignedPublicKey, SignedSecretKey,
+};
+use pgp::crypto::sym::SymmetricKeyAlgorithm;
+use pgp::packet::{Packet, PacketParser};
+use pgp::types::{DecryptionKey, EskType, KeyDetails, Password, PkeskBytes};
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
@@ -298,6 +312,18 @@ pub fn decrypt_name(
     Ok(name)
 }
 
+/// The armored public key of a private key block, which is what a signature check takes.
+///
+/// It gets its own call because the checks beside it must not be handed key material: `decrypt_name` and
+/// `ExtendedAttributes::decrypt` take an armored public key, and what a caller holds is the address key, locked.
+pub fn public_key_armor(locked_armor: &[u8], passphrase: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let key = unlocked_key(locked_armor, passphrase)?;
+    key.to_public_key()
+        .to_armored_string(Default::default())
+        .map(|armor| armor.into_bytes())
+        .map_err(|e| CryptoError::InvalidInput(format!("the public key does not armor: {e}")))
+}
+
 /// The HMAC-SHA256 a name is indexed by, in the hex Proton stores it as.
 ///
 /// The key is the parent folder's `NodeHashKey` (32 random bytes, themselves encrypted to the folder key), so
@@ -307,6 +333,218 @@ pub fn lookup_hash(name: &str, hash_key: &[u8]) -> String {
         .expect("HMAC accepts a key of any length");
     mac.update(name.as_bytes());
     hex::encode(mac.finalize().into_bytes())
+}
+
+/// A content key as `{"algorithm","data"}` JSON, the shape both bindings hand back.
+///
+/// Gated with the bindings because it exists for them: Rust callers take the `ContentKey` itself.
+///
+/// The bytes cannot cross a JSON string as bytes, so `data` is base64; the algorithm travels beside them because a
+/// caller holding only the bytes cannot tell which cipher they are for.
+#[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
+pub(crate) fn content_key_json(content_key: &ContentKey) -> String {
+    use base64::Engine;
+    format!(
+        "{{\"algorithm\":\"{}\",\"data\":\"{}\"}}",
+        content_key.algorithm,
+        base64::engine::general_purpose::STANDARD.encode(content_key.data.as_slice())
+    )
+}
+
+/// The session key a file's blocks are encrypted with, and the algorithm it is for.
+///
+/// Kept as one value because a session key without its algorithm is not usable: the same bytes under a different
+/// cipher decrypt to nonsense rather than to an error. The bytes are zeroized when this is dropped, and no
+/// `Debug` prints them.
+pub struct ContentKey {
+    pub data: Zeroizing<Vec<u8>>,
+    pub algorithm: String,
+}
+
+impl std::fmt::Debug for ContentKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContentKey")
+            .field("algorithm", &self.algorithm)
+            .field("length", &self.data.len())
+            .finish()
+    }
+}
+
+/// Unwrap the content-key packet a file link carries.
+///
+/// The packet is a v3 PKESK encrypted to the node key — ECDH over curve25519 for Proton's keys, with the session
+/// key wrapped by AES key wrap — so this unlocks the node key first and lets the packet decryption do the
+/// arithmetic. `EskType::V3_4` is what a v3 PKESK is, and the algorithm octet inside the unwrapped value is
+/// checked against the key's own algorithm rather than trusted, because that octet is chosen by whoever built
+/// the packet.
+pub fn unwrap_content_key(
+    content_key_packet_base64: &str,
+    node_locked_key: &[u8],
+    node_passphrase: &[u8],
+) -> Result<ContentKey, CryptoError> {
+    let packet_bytes = decode_base64(content_key_packet_base64)?;
+    let values = first_pkesk(&packet_bytes)?;
+    let node = unlocked_key(node_locked_key, node_passphrase)?;
+
+    let mut failure: Option<CryptoError> = None;
+    let primary: &dyn DecryptionKey = &node.primary_key;
+    if let Ok(session) = session_key_from(primary, &values) {
+        return content_key_from(session);
+    }
+    for subkey in &node.secret_subkeys {
+        let key: &dyn DecryptionKey = &subkey.key;
+        match session_key_from(key, &values) {
+            Ok(session) => return content_key_from(session),
+            Err(e) => failure = Some(e),
+        }
+    }
+    Err(failure.unwrap_or_else(|| {
+        CryptoError::InvalidInput("the node key has no key that can hold a content key".to_string())
+    }))
+}
+
+fn session_key_from(
+    key: &dyn DecryptionKey,
+    values: &PkeskBytes,
+) -> Result<PlainSessionKey, CryptoError> {
+    match key.decrypt(&Password::empty(), values, EskType::V3_4) {
+        Ok(Ok(session)) => Ok(session),
+        Ok(Err(e)) => Err(CryptoError::Decryption(format!(
+            "the content key packet was not encrypted to this node key: {e}"
+        ))),
+        Err(e) => Err(CryptoError::Decryption(format!(
+            "the content key packet could not be decrypted: {e}"
+        ))),
+    }
+}
+
+fn content_key_from(session: PlainSessionKey) -> Result<ContentKey, CryptoError> {
+    let (sym_alg, raw) = match &session {
+        PlainSessionKey::V3_4 { sym_alg, key } => (*sym_alg, key.as_ref().to_vec()),
+        _ => {
+            return Err(CryptoError::InvalidInput(
+                "the content key packet is not a v3 PKESK".to_string(),
+            ))
+        }
+    };
+    let raw = raw.as_slice();
+    let expected = sym_alg.key_size();
+    let data = if raw.len() == expected {
+        raw.to_vec()
+    } else if raw.len() == expected + 1 && raw[0] == u8::from(sym_alg) {
+        raw[1..].to_vec()
+    } else {
+        return Err(CryptoError::InvalidInput(format!(
+            "the unwrapped content key is {} bytes, which is not the {} bytes {} needs",
+            raw.len(),
+            expected,
+            algorithm_name(sym_alg)
+        )));
+    };
+    Ok(ContentKey {
+        data: Zeroizing::new(data),
+        algorithm: algorithm_name(sym_alg).to_string(),
+    })
+}
+
+fn algorithm_name(algorithm: SymmetricKeyAlgorithm) -> &'static str {
+    match algorithm {
+        SymmetricKeyAlgorithm::AES128 => "aes128",
+        SymmetricKeyAlgorithm::AES192 => "aes192",
+        SymmetricKeyAlgorithm::AES256 => "aes256",
+        _ => "unsupported",
+    }
+}
+
+fn first_pkesk(bytes: &[u8]) -> Result<PkeskBytes, CryptoError> {
+    for packet in PacketParser::new(bytes) {
+        let packet = packet.map_err(|e| {
+            CryptoError::InvalidInput(format!("the content key packet does not parse: {e}"))
+        })?;
+        if let Packet::PublicKeyEncryptedSessionKey(pkesk) = packet {
+            let values = pkesk.values().map_err(|e| {
+                CryptoError::InvalidInput(format!("the content key packet holds no values: {e}"))
+            })?;
+            return Ok(values.clone());
+        }
+    }
+    Err(CryptoError::InvalidInput(
+        "the content key packet is not a PKESK".to_string(),
+    ))
+}
+
+fn decode_base64(value: &str) -> Result<Vec<u8>, CryptoError> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .map_err(|e| CryptoError::InvalidInput(format!("the value is not base64: {e}")))
+}
+
+/// What a revision says about its ciphertext.
+///
+/// The envelope is Proton's: `{"Common": {...}}`, where `Common` carries the real modification time (the API's
+/// own `ModifyTime` is the upload time), the plaintext size, the size of each block and the digests the whole
+/// file is checked against. Reading it as a struct rather than as a `Value` is what makes a missing field an
+/// error instead of a silent zero.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ExtendedAttributes {
+    #[serde(rename = "Common")]
+    pub common: ExtendedAttributesCommon,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ExtendedAttributesCommon {
+    #[serde(rename = "ModificationTime")]
+    pub modification_time: String,
+    #[serde(rename = "Size")]
+    pub size_bytes: i64,
+    #[serde(rename = "BlockSizes")]
+    pub block_sizes: Vec<i64>,
+    #[serde(rename = "Digests")]
+    pub digests: BTreeMap<String, String>,
+}
+
+impl ExtendedAttributes {
+    /// Decrypt an `XAttr` field and check the signature that came with it.
+    ///
+    /// Same shape as a name — encrypted to the node key, signed by the address key in the same message — and the
+    /// same reason for verifying before reading: the sizes and digests here are what a download is validated
+    /// against, so an unsigned one would let a server hand over attributes of its own choosing.
+    pub fn decrypt(
+        encrypted_xattr: &[u8],
+        node_locked_key: &[u8],
+        node_passphrase: &[u8],
+        signer_public_key: &[u8],
+    ) -> Result<Self, CryptoError> {
+        let node = unlocked_key(node_locked_key, node_passphrase)?;
+        let armored = std::str::from_utf8(encrypted_xattr).map_err(|_| {
+            CryptoError::InvalidInput("the extension attributes are not UTF-8".to_string())
+        })?;
+        let (message, _headers) = Message::from_string(armored).map_err(|e| {
+            CryptoError::InvalidInput(format!("the extension attributes are not a message: {e}"))
+        })?;
+        let mut decrypted = message.decrypt(&Password::empty(), &node).map_err(|e| {
+            CryptoError::Decryption(format!(
+                "the extension attributes were not encrypted to this node key: {e}"
+            ))
+        })?;
+        let json = decrypted.as_data_string().map_err(|e| {
+            CryptoError::InvalidInput(format!("the extension attributes hold no text: {e}"))
+        })?;
+
+        let signer = public_key(signer_public_key)?;
+        decrypted.verify(&signer).map_err(|e| {
+            CryptoError::InvalidInput(format!(
+                "the extension attributes are not signed by the address key this node names: {e}"
+            ))
+        })?;
+
+        serde_json::from_str(&json).map_err(|e| {
+            CryptoError::InvalidInput(format!(
+                "the extension attributes are not the expected JSON: {e}"
+            ))
+        })
+    }
 }
 
 fn public_key(armor: &[u8]) -> Result<SignedPublicKey, CryptoError> {
@@ -798,6 +1036,181 @@ mod tests {
 
             assert_eq!(text(case, &["lookupHashHex"]), hash);
         }
+    }
+
+    fn content_key_vector() -> Value {
+        vector_from("content-key")
+    }
+
+    fn xattr_vector() -> Value {
+        serde_json::from_str(include_str!("../tests/vectors/proton/xattr.json")).unwrap()
+    }
+
+    fn signer_of(vector: &Value) -> String {
+        let key = unlocked_key(
+            text(vector, &["address", "lockedKey"]).as_bytes(),
+            text(vector, &["address", "passphrase"]).as_bytes(),
+        )
+        .expect("the address key must unlock");
+        key.to_public_key()
+            .to_armored_string(Default::default())
+            .expect("the public key must armor")
+    }
+
+    #[test]
+    fn a_public_key_armors_from_the_private_one_it_belongs_to() {
+        let vector = vector_from("name");
+        let armor = public_key_armor(
+            text(&vector, &["address", "lockedKey"]).as_bytes(),
+            text(&vector, &["address", "passphrase"]).as_bytes(),
+        )
+        .expect("the address key must unlock");
+
+        assert_eq!(signer_of(&vector), String::from_utf8(armor).unwrap());
+    }
+
+    #[test]
+    fn a_content_key_packet_unwraps_to_the_session_key_it_wraps() {
+        let vector = content_key_vector();
+        let content_key = unwrap_content_key(
+            text(&vector, &["contentKeyPacket"]),
+            text(&vector, &["node", "lockedKey"]).as_bytes(),
+            text(&vector, &["node", "passphrase"]).as_bytes(),
+        )
+        .expect("the reference content key packet must unwrap");
+
+        assert_eq!(
+            text(&vector, &["sessionKeyHex"]),
+            hex::encode(content_key.data.as_slice()),
+            "the unwrapped session key is the one Proton wrapped",
+        );
+        assert_eq!(
+            text(&vector, &["sessionKeyAlgorithm"]),
+            content_key.algorithm
+        );
+    }
+
+    #[test]
+    fn a_content_key_debug_line_does_not_print_the_key() {
+        let vector = content_key_vector();
+        let content_key = unwrap_content_key(
+            text(&vector, &["contentKeyPacket"]),
+            text(&vector, &["node", "lockedKey"]).as_bytes(),
+            text(&vector, &["node", "passphrase"]).as_bytes(),
+        )
+        .unwrap();
+
+        let printed = format!("{content_key:?}");
+        let key_hex = hex::encode(content_key.data.as_slice());
+
+        assert!(printed.contains("aes256"), "{printed}");
+        assert!(
+            !printed.contains(&key_hex[..8]),
+            "the debug line printed the key: {printed}"
+        );
+    }
+
+    #[test]
+    fn a_content_key_packet_needs_the_key_it_was_encrypted_to() {
+        let other = vector_from("share-key");
+        let error = unwrap_content_key(
+            text(&content_key_vector(), &["contentKeyPacket"]),
+            text(&other, &["share", "lockedKey"]).as_bytes(),
+            text(&other, &["share", "passphrase"]).as_bytes(),
+        )
+        .expect_err("a different node key must not unwrap the packet");
+
+        assert!(
+            error.to_string().contains("not encrypted to this node key")
+                || error.to_string().contains("could not be decrypted"),
+            "the failure must say the packet was not for this key: {error}"
+        );
+    }
+
+    #[test]
+    fn something_that_is_not_a_key_packet_is_refused() {
+        let vector = content_key_vector();
+        let error = unwrap_content_key(
+            "bm90IGEgcGFja2V0",
+            text(&vector, &["node", "lockedKey"]).as_bytes(),
+            text(&vector, &["node", "passphrase"]).as_bytes(),
+        )
+        .expect_err("plain text is not a PKESK");
+
+        assert!(matches!(error, CryptoError::InvalidInput(_)), "{error}");
+    }
+
+    #[test]
+    fn the_extension_attributes_decrypt_into_the_values_proton_wrote() {
+        let vector = xattr_vector();
+        let signer = signer_of(&vector);
+        let attributes = ExtendedAttributes::decrypt(
+            text(&vector, &["matching", "encryptedXattr"]).as_bytes(),
+            text(&vector, &["node", "lockedKey"]).as_bytes(),
+            text(&vector, &["node", "passphrase"]).as_bytes(),
+            signer.as_bytes(),
+        )
+        .expect("the reference attributes must decrypt and verify");
+
+        assert_eq!(
+            text(&vector, &["matching", "modificationTime"]),
+            attributes.common.modification_time
+        );
+        assert_eq!(
+            nested(&vector, &["matching", "sizeBytes"])
+                .as_i64()
+                .unwrap(),
+            attributes.common.size_bytes
+        );
+        let sizes: Vec<i64> = nested(&vector, &["matching", "blockSizes"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_i64().unwrap())
+            .collect();
+        assert_eq!(sizes, attributes.common.block_sizes);
+        assert_eq!(
+            text(&vector, &["matching", "digests", "SHA1"]),
+            attributes.common.digests["SHA1"]
+        );
+    }
+
+    #[test]
+    fn attributes_that_disagree_with_the_blocks_are_still_read() {
+        let vector = xattr_vector();
+        let signer = signer_of(&vector);
+        let attributes = ExtendedAttributes::decrypt(
+            text(&vector, &["mismatching", "encryptedXattr"]).as_bytes(),
+            text(&vector, &["node", "lockedKey"]).as_bytes(),
+            text(&vector, &["node", "passphrase"]).as_bytes(),
+            signer.as_bytes(),
+        )
+        .expect("a revision that disagrees with its blocks is still a well-formed answer");
+
+        assert_eq!(12, attributes.common.size_bytes);
+        assert_ne!(
+            attributes.common.digests["SHA1"],
+            text(&vector, &["matching", "digests", "SHA1"]),
+            "the fixture's mismatching case must actually differ",
+        );
+    }
+
+    #[test]
+    fn attributes_signed_by_another_key_are_refused() {
+        let vector = xattr_vector();
+        let other = signer_of(&vector_from("name"));
+        let error = ExtendedAttributes::decrypt(
+            text(&vector, &["matching", "encryptedXattr"]).as_bytes(),
+            text(&vector, &["node", "lockedKey"]).as_bytes(),
+            text(&vector, &["node", "passphrase"]).as_bytes(),
+            other.as_bytes(),
+        )
+        .expect_err("attributes signed by another key must be refused");
+
+        assert!(
+            error.to_string().contains("not signed by the address key"),
+            "the failure must name the signature: {error}"
+        );
     }
 
     #[test]

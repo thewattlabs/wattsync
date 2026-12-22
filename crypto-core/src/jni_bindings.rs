@@ -818,3 +818,254 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKeyArmo
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+/// The unlock of a share, link or node key, through the passphrase the level above it holds.
+///
+/// Answers the child's fingerprint, like every other unlock: the key itself stays native.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockChildKey<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    locked_key: JByteArray<'local>,
+    encrypted_passphrase: JByteArray<'local>,
+    passphrase_signature: JByteArray<'local>,
+    parent_locked_key: JByteArray<'local>,
+    parent_passphrase: JByteArray<'local>,
+    signer_public_key: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let locked_key = match get_bytes(env, &locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let encrypted_passphrase = match get_bytes(env, &encrypted_passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let passphrase_signature = match get_bytes(env, &passphrase_signature) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let parent_locked_key = match get_bytes(env, &parent_locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let parent_passphrase = match get_bytes(env, &parent_passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let signer_public_key = match get_bytes(env, &signer_public_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::unlock_child_key(
+                &locked_key,
+                &encrypted_passphrase,
+                &passphrase_signature,
+                &parent_locked_key,
+                &parent_passphrase,
+                &signer_public_key,
+            ) {
+                Ok(fingerprint) => to_jbyte_array(env, fingerprint.as_bytes()),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// A decrypted node name, having checked the signature that travels inside it.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_decryptName<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    encrypted_name: JByteArray<'local>,
+    parent_locked_key: JByteArray<'local>,
+    parent_passphrase: JByteArray<'local>,
+    signer_public_key: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let encrypted_name = match get_bytes(env, &encrypted_name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let parent_locked_key = match get_bytes(env, &parent_locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let parent_passphrase = match get_bytes(env, &parent_passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let signer_public_key = match get_bytes(env, &signer_public_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::decrypt_name(
+                &encrypted_name,
+                &parent_locked_key,
+                &parent_passphrase,
+                &signer_public_key,
+            ) {
+                Ok(name) => to_jbyte_array(env, name.as_bytes()),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The HMAC-SHA256 a name is indexed by, in the hex Proton stores it as.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_lookupHash<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    name: JByteArray<'local>,
+    hash_key: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let name = match get_bytes(env, &name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let hash_key = match get_bytes(env, &hash_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match String::from_utf8(name) {
+                Ok(name) => {
+                    let hash = proton::lookup_hash(&name, &hash_key);
+                    to_jbyte_array(env, hash.as_bytes())
+                }
+                Err(e) => fail(
+                    env,
+                    crate::error::CryptoError::InvalidInput(format!("the name is not UTF-8: {e}")),
+                ),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The content key a file's blocks are encrypted with, as `{"algorithm","data"}` JSON.
+///
+/// JSON rather than a framed buffer because the caller has to know which cipher the bytes are for, and no
+/// bytes-only answer carries that; the `data` is base64 so the value crosses as text.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unwrapContentKey<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    content_key_packet: JByteArray<'local>,
+    node_locked_key: JByteArray<'local>,
+    node_passphrase: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let content_key_packet = match get_bytes(env, &content_key_packet) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let node_locked_key = match get_bytes(env, &node_locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let node_passphrase = match get_bytes(env, &node_passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let packet = match String::from_utf8(content_key_packet) {
+                Ok(value) => value,
+                Err(e) => {
+                    return fail(
+                        env,
+                        crate::error::CryptoError::InvalidInput(format!(
+                            "the content key packet is not text: {e}"
+                        )),
+                    )
+                }
+            };
+            match proton::unwrap_content_key(&packet, &node_locked_key, &node_passphrase) {
+                Ok(content_key) => {
+                    let json = proton::content_key_json(&content_key);
+                    to_jbyte_array(env, json.as_bytes())
+                }
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// A revision's extended attributes, as the JSON Proton's envelope carries inside the message.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_decryptXattr<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    encrypted_xattr: JByteArray<'local>,
+    node_locked_key: JByteArray<'local>,
+    node_passphrase: JByteArray<'local>,
+    signer_public_key: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let encrypted_xattr = match get_bytes(env, &encrypted_xattr) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let node_locked_key = match get_bytes(env, &node_locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let node_passphrase = match get_bytes(env, &node_passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let signer_public_key = match get_bytes(env, &signer_public_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::ExtendedAttributes::decrypt(
+                &encrypted_xattr,
+                &node_locked_key,
+                &node_passphrase,
+                &signer_public_key,
+            ) {
+                Ok(attributes) => match serde_json::to_vec(&attributes) {
+                    Ok(json) => to_jbyte_array(env, &json),
+                    Err(e) => fail(
+                        env,
+                        crate::error::CryptoError::InvalidInput(format!(
+                            "the extension attributes could not be serialised: {e}"
+                        )),
+                    ),
+                },
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The armored public key of a locked private key, which is what a signature check takes.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_publicKeyArmor<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    locked_key: JByteArray<'local>,
+    passphrase: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let locked_key = match get_bytes(env, &locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let passphrase = match get_bytes(env, &passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::public_key_armor(&locked_key, &passphrase) {
+                Ok(armor) => to_jbyte_array(env, &armor),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}

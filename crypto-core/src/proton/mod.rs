@@ -46,7 +46,7 @@
 pub mod block;
 mod keyring;
 
-pub use block::verify_block;
+pub use block::{decrypt_block, encrypt_block, verify_block};
 pub use keyring::{registry, KeyHandle, ProtonKeyring};
 
 use hmac::{Hmac, KeyInit, Mac};

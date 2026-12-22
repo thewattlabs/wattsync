@@ -685,6 +685,79 @@ pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_modulusFromClearSign
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// One content block, decrypted with the revision's content key.
+///
+/// The algorithm travels beside the key because the same bytes under another cipher are not a key: the content-key
+/// packet names it, `ProtonContentKey.algorithm` carries it here, and a block from either packet generation is
+/// accepted.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_decryptBlock<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    algorithm: JByteArray<'local>,
+    key: JByteArray<'local>,
+    encrypted: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let algorithm = match get_string(env, &algorithm) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key = match get_bytes(env, &key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let encrypted = match get_bytes(env, &encrypted) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond(
+                env,
+                proton::decrypt_block(&content_key(algorithm, key), &encrypted),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// One content block, encrypted with the revision's content key, as an upload writes it.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_encryptBlock<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    algorithm: JByteArray<'local>,
+    key: JByteArray<'local>,
+    plaintext: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let algorithm = match get_string(env, &algorithm) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key = match get_bytes(env, &key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let plaintext = match get_bytes(env, &plaintext) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond(
+                env,
+                proton::encrypt_block(&content_key(algorithm, key), &plaintext),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+fn content_key(algorithm: String, key: Vec<u8>) -> proton::ContentKey {
+    proton::ContentKey {
+        algorithm,
+        data: zeroize::Zeroizing::new(key),
+    }
+}
+
 /// The unlock of a share, link or node key, through the passphrase the level above it holds.
 ///
 /// Answers the child's fingerprint, like every other unlock: the key itself stays native.

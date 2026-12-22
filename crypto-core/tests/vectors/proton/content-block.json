@@ -1,0 +1,9 @@
+{
+  "aeadEncryptedBase64": "0mMCCQIM7utkVqWda+glGMrILiCaAZQ/nBcTX61CDAYQSfU4+TG5+pSWvUUOBx4Kt4XBmcui3QKmAhfiRoKoCSreihl9hCLB1lOo6wiNyiOHWmarJql5ek9ShEoxvdsuBpp9Bj0=",
+  "aeadEncryptedSha256Base64": "39WEyUFtPxbSN+rjfbNJLeXtG0hZdtUiJERA6zSuwxY=",
+  "encryptedBase64": "0kgBUVL/J/OMbyXmvOBE6LGGRAKbhcOIYjZt4eAOdRxskZNef/0BUi5x5TJuPEOds0khwuEPaMAZ4XVrL4L5PePfkP217vDmut0=",
+  "encryptedSha256Base64": "sOIbsr1dbYwcpdB2PRwYgn5PFd6A4P/xVq+q9m4HRc8=",
+  "plaintextBase64": "d2F0dHN5bmMgY29udGVudCBibG9jawo=",
+  "sessionKeyAlgorithm": "aes256",
+  "sessionKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+}

@@ -75,10 +75,13 @@ periodic request, a background traversal or a timer inside the feed is a gate fa
 Pass: each folder is enumerated once per run and the tree is not walked again for each call. Drive's cost is the
 recursive traversal, so more than one enumeration per folder per run is a finding even when the answers are right.
 
-**P12 — A block fetch and its digest.** Fetch a small file's revision and its single block from production.
+**P12 — A block fetch, its digest and its decryption.** Fetch a small file from production and compare it with what
+another Proton client shows for the same file.
 Pass: the SHA-256 of the bytes as they arrive is the `Hash` the revision declares, the block count matches the XAttr,
-and the sizes add up. This is what a broken proxy or a cut connection looks like before anything is decrypted, and it
-is the one part of a download that needs no cipher.
+the sizes add up, and the decrypted bytes are the file the other client shows — including a file large enough to need
+more than one block, and one uploaded by an older client (a v1 protected-data packet) and by the current one (v2/AEAD),
+because both generations have to read the same way. A block that was tampered with on the way is the negative case: it
+must be refused at the packet's own integrity check, not decrypted into something plausible.
 
 **P11 — The announced crypto migration.** Proton has announced a crypto migration for end-2026/early-2027.
 Pass, after it lands: a key or packet shape this client cannot read is a typed refusal that names it — never a
@@ -89,14 +92,15 @@ the check is that an unexpected shape is *already* refused rather than guessed a
 ## What cannot be checked yet, because it is not built
 
 - **Uploads.** The write half of `DriveProtonDriveGateway` refuses with `ProtonDriveError.Unsupported` naming the
-  operation. It needs Proton's block encryption, whose nonce and associated-data layout appears in no client this
-  tree can read — the published Android SDK ships it only as a prebuilt `.so`, and this tree no longer links that
-  dependency. Inventing it would produce files that
-  decrypt to garbage without saying so, so it waits for evidence. `verify_block` (the digest check) is already
-  there and is what will catch a corrupted transfer once the cipher lands.
-- **The rest of a download.** Fetching a revision's blocks and checking them exists (`ProtonDriveContent`: the block
-  digests, the block count and the size sum), but the cipher that turns verified ciphertext into a file does not — so
-  `download` still refuses. The fetch itself is checkable against production, and P12 is where.
+  operation. The cipher is no longer the reason: `encrypt_block` writes a block the way `gopenpgp` does, and Proton's
+  own library reads it back (measured in both directions, see `crypto-core/tests/vectors/README.md`). What is missing
+  is the upload protocol around it — a revision draft, block uploads with the verification token, the manifest
+  signature over the concatenated block digests — and a test against something other than a recorded server.
+- **The download *path* rather than the download.** `ProtonDriveContent` fetches a revision's blocks, checks them
+  against the digests, the block count and the size sum, decrypts them and refuses a plaintext that disagrees with the
+  XAttr; what is not wired yet is the step in front of it — resolving a path to the node, unlocking its key, unwrapping
+  its content-key packet and reading its XAttr — so `download` on the gateway still refuses, and the revision's
+  manifest signature is not verified anywhere yet.
 - **Trash before move, and every other write.** The three rules #109 settled — revision-on-update,
   trash-before-move, nothing recorded before the service answers — were implemented in the SDK adapter that #117
   deleted, and are not yet in our own gateway: every write there refuses with the operation it was asked for. A

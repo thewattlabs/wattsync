@@ -1,44 +1,53 @@
 package wattsync.core.proton.drive
 
+import wattsync.core.proton.ProtonContentCipher
+import wattsync.core.proton.ProtonContentKey
 import wattsync.core.proton.ProtonExtendedAttributes
 import wattsync.core.proton.ProtonKeyring
 
 /**
- * A revision's blocks, fetched and checked, and where that pipeline stops.
+ * A revision's blocks, fetched, checked and decrypted.
  *
- * Proton splits a file into blocks of at most 4 MiB of *plaintext*, encrypts each one with the revision's content key,
- * and records two independent facts about the result: a SHA-256 of each block's ciphertext in the revision body, and the
- * plaintext block layout in the revision's XAttr, which only the file's own key can read. This class compares them, which
- * is the whole of what can be done before a block cipher exists here: a block that arrived cut short, a digest that does
- * not match, and a file whose declared sizes do not add up are each refused rather than handed on to be decrypted into
- * garbage. Decryption itself is #114's block crypto, whose nonce and associated-data layout appears in no client this tree
- * could read, so what comes back is verified *ciphertext* and the caller is expected to know that.
+ * Proton splits a file into blocks of at most 4 MiB of *plaintext*, encrypts each one as an OpenPGP message under the
+ * revision's content key, and records two independent facts about the result: a SHA-256 of each block's ciphertext in
+ * the revision body, and the plaintext block layout in the revision's XAttr, which only the file's own key can read.
+ * This class checks both and then decrypts, so a block that arrived cut short, a digest that does not match, a file
+ * whose declared sizes do not add up, and a block that does not decrypt with the content key it was named with are each
+ * refused rather than handed on as a file.
  *
  * Two rules about the numbers, both taken from Proton's own clients rather than from arithmetic that looks tidy:
  * `Revision.Size` and the XAttr's `BlockSizes` are **plaintext** sizes (`go-proton-api`'s `RevisionMetadata.Size`, and
  * the `RevisionAttrs` an upload declares), so a ciphertext block's length is *not* its `BlockSizes` entry and is never
  * compared with it. The encrypted length lives in the link's own `Size`, which this class does not fetch. What can be
- * compared is the file with itself: the block sizes must sum to the size the file declares, and the revision must have
- * exactly as many blocks as the XAttr describes.
+ * compared is the file with itself: the block sizes must sum to the size the file declares, the revision must have
+ * exactly as many blocks as the XAttr describes, and the plaintext that comes back must be the size it promised.
+ *
+ * What is *not* checked here is the revision's manifest signature — the signature over the concatenated block digests
+ * that says who uploaded the file. That needs a signer key, which the caller holds, and it is the next step rather than
+ * something this class quietly skips.
  */
 class ProtonDriveContent(
     private val transport: ProtonDriveTransport,
     private val keyring: ProtonKeyring,
+    private val cipher: ProtonContentCipher,
 ) {
 
     /**
-     * One revision's blocks, verified, in index order.
+     * One revision's file, verified and decrypted, in block order.
      *
-     * [expected] is the revision's decrypted XAttr — the only description of the file that Proton could not have written
-     * on the service's behalf. Every block is checked against the digest the *revision* declares and the layout is
-     * checked against the XAttr, so the two have to agree before anything is handed back.
+     * [contentKey] is the revision's own session key, unwrapped from the content-key packet with the node key; [expected]
+     * is the revision's decrypted XAttr — the only description of the file that Proton could not have written on the
+     * service's behalf. Every block is checked against the digest the *revision* declares, the layout is checked against
+     * the XAttr, and only then is each block decrypted, so nothing is decrypted before it is known to be the block
+     * Proton named.
      */
     suspend fun read(
         shareId: String,
         fileLinkId: String,
         revisionId: String,
+        contentKey: ProtonContentKey,
         expected: ProtonExtendedAttributes,
-    ): ProtonEncryptedContent {
+    ): ProtonDecryptedContent {
         val revision = transport.revision(shareId, fileLinkId, revisionId)
         val blocks = revision.blocks.sortedBy { it.index }
         requireLayout(blocks.map { it.index }, expected)
@@ -52,9 +61,16 @@ class ProtonDriveContent(
                         "${bytes.size} bytes arrived and they are not what Proton sent",
                 )
             }
-            bytes
+            cipher.decryptBlock(contentKey, bytes)
         }
-        return ProtonEncryptedContent(pieces, expected)
+
+        val total = pieces.sumOf { it.size }
+        if (total.toLong() != expected.sizeBytes) {
+            throw ProtonDriveError.Malformed(
+                "the revision decrypted to $total bytes and its XAttr declares ${expected.sizeBytes}",
+            )
+        }
+        return ProtonDecryptedContent(pieces, expected)
     }
 
     /**
@@ -85,23 +101,24 @@ class ProtonDriveContent(
 }
 
 /**
- * One revision's verified ciphertext, block by block.
+ * One revision's decrypted file, block by block.
  *
- * The blocks are kept apart rather than as one array because a decryptor needs their boundaries as they *arrived*: Proton
- * quantifies a block's plaintext in the XAttr, not its ciphertext, so the only place the encrypted offsets exist is here.
+ * The blocks are kept apart as well as joined: Proton quantifies a block's *plaintext* in the XAttr, so a caller that
+ * wants to write the file out in the same shape — an upload, or a byte-range fetch — needs the boundaries that arrived
+ * rather than only the concatenation.
  */
-class ProtonEncryptedContent internal constructor(
+class ProtonDecryptedContent internal constructor(
     val blocks: List<ByteArray>,
     expected: ProtonExtendedAttributes,
 ) {
-    /** What the file says its plaintext blocks will be, in order, from the decrypted XAttr. */
+    /** What the file says its plaintext blocks are, in order, from the decrypted XAttr. */
     val blockSizes: List<Long> = expected.blockSizes
 
-    /** The plaintext size the file declares. */
+    /** The plaintext size the file declares, which [plaintext] is checked against. */
     val sizeBytes: Long = expected.sizeBytes
 
-    /** The verified ciphertext, block after block, which is not a file until #114 decrypts it. */
-    val encrypted: ByteArray = ByteArray(blocks.sumOf { it.size }).also { joined ->
+    /** The file itself, block after block. */
+    val plaintext: ByteArray = ByteArray(blocks.sumOf { it.size }).also { joined ->
         var at = 0
         for (block in blocks) {
             block.copyInto(joined, at)

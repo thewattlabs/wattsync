@@ -96,11 +96,13 @@ the check is that an unexpected shape is *already* refused rather than guessed a
   own library reads it back (measured in both directions, see `crypto-core/tests/vectors/README.md`). What is missing
   is the upload protocol around it — a revision draft, block uploads with the verification token, the manifest
   signature over the concatenated block digests — and a test against something other than a recorded server.
-- **The download *path* rather than the download.** `ProtonDriveContent` fetches a revision's blocks, checks them
-  against the digests, the block count and the size sum, decrypts them and refuses a plaintext that disagrees with the
-  XAttr; what is not wired yet is the step in front of it — resolving a path to the node, unlocking its key, unwrapping
-  its content-key packet and reading its XAttr — so `download` on the gateway still refuses, and the revision's
-  manifest signature is not verified anywhere yet.
+- **The manifest signature.** A download now runs end to end — path to node, the file's key out of its folder's key, the
+  content-key packet, the XAttr, the blocks, decryption — and refuses wherever any of those disagree. What is still *not*
+  verified is the revision's `ManifestSignature`: the signature over the concatenated block digests that says who uploaded
+  the file. Proton's current client treats that as the integrity root and stopped verifying per-block signatures, so a
+  download this tree accepts is one whose bytes match their digests but whose author it has not yet established.
+- **Real modification times in a listing.** `metadata`/`list` still answer no modification time, because the real one is
+  in a revision's XAttr and reading it costs a revision request per file. A download reads it for the file it downloads.
 - **Trash before move, and every other write.** The three rules #109 settled — revision-on-update,
   trash-before-move, nothing recorded before the service answers — were implemented in the SDK adapter that #117
   deleted, and are not yet in our own gateway: every write there refuses with the operation it was asked for. A

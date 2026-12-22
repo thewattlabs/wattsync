@@ -1,7 +1,11 @@
 package wattsync.core.proton.drive
 
+import wattsync.core.paths.Paths
+import wattsync.core.proton.ProtonContentCipher
 import wattsync.core.proton.ProtonDriveGateway
 import wattsync.core.proton.ProtonDriveNode
+import wattsync.core.proton.ProtonExtendedAttributes
+import wattsync.core.proton.ProtonKeyException
 import wattsync.core.proton.ProtonKeyHandle
 import wattsync.core.proton.ProtonKeyring
 import wattsync.core.proton.ProtonNodeIndex
@@ -20,8 +24,14 @@ import wattsync.core.spi.ChangeFeed
  * Three shapes of state are deliberate. The signer is a [ProtonKeyHandle], not key material, so nothing here can leak
  * the address key. A connection that fails leaves [connected] `false` and nothing half-open. And the writes refuse with
  * [ProtonDriveError.Unsupported] naming the operation rather than failing later inside a call that looked like it worked:
- * the upload path needs block encryption and the revision/trash semantics, which is #117's remaining work and #114's
- * block crypto, and a silent no-op would be worse than a refusal.
+ * they need the revision, block-upload and trash semantics #117 is about, and a silent no-op would be worse than a
+ * refusal.
+ *
+ * [download] is the read half end to end: the path resolves to a node, the file's own key is unlocked through the key of
+ * the folder it sits in, the content-key packet under it unwraps to the revision's session key, the XAttr decrypts to the
+ * file's real size and block layout, and [ProtonDriveContent] then fetches the blocks, checks each against the digest the
+ * revision declares and decrypts it. The file's key is closed as soon as the download is done, because nothing below a
+ * file key descends from it.
  */
 class DriveProtonDriveGateway(
     private val transport: ProtonDriveTransport,
@@ -29,11 +39,14 @@ class DriveProtonDriveGateway(
     private val signer: ProtonKeyHandle,
     private val shareId: String,
     private val rootLinkId: String,
+    private val cipher: ProtonContentCipher,
     private val pageSize: Int = ProtonDriveTransport.DEFAULT_PAGE_SIZE,
 ) : ProtonDriveGateway {
 
     private var resolver: ProtonPathResolver? = null
     private var events: ChangeFeed? = null
+    private var source: ProtonDriveSource? = null
+    private val content = ProtonDriveContent(transport, keyring, cipher)
 
     /** Whether [connect] has completed, which is also what every call below requires. */
     val connected: Boolean get() = resolver != null
@@ -54,6 +67,7 @@ class DriveProtonDriveGateway(
         val paths = ProtonPathResolver(index, opened)
         paths.root(root)
         resolver = paths
+        source = opened
         events = ProtonDriveFeed(transport, opened, index, volumeId = opened.volumeId)
     }
 
@@ -61,7 +75,51 @@ class DriveProtonDriveGateway(
 
     override suspend fun children(path: String): List<ProtonDriveNode> = resolver().children(path)
 
-    override suspend fun download(path: String): ByteArray = unsupported("download", path)
+    /**
+     * The bytes at [path], decrypted.
+     *
+     * Every step that can refuse does: an absent path, a folder, a link without file properties, a file with no active
+     * revision, a content-key packet this file's key cannot unwrap, a revision whose XAttr does not decrypt under the same
+     * key, and (inside [ProtonDriveContent]) a block that does not hash to its digest or does not decrypt under the
+     * revision's content key. A file is never handed on with a guess in place of any of them.
+     */
+    override suspend fun download(path: String): ByteArray {
+        val resolver = resolver()
+        val source = source ?: throw BackendException("the Proton Drive gateway is not connected")
+        val normalized = Paths.normalize(path)
+        val node = resolver.resolve(normalized)
+            ?: throw ProtonDriveError.NotFound(normalized, "no file at $normalized")
+        if (node.isDirectory) {
+            throw ProtonDriveError.Malformed("$normalized is a folder, so it has no content to download")
+        }
+        val parentPath = Paths.parent(normalized)
+        val parent = resolver.resolve(parentPath)
+            ?: throw ProtonDriveError.NotFound(
+                normalized,
+                "the folder $parentPath that holds $normalized is not in this tree",
+            )
+
+        val link = transport.link(shareId, node.uid)
+        val properties = link.fileProperties
+            ?: throw ProtonDriveError.Malformed("the link ${link.linkId} carries no file properties")
+        val revisionId = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() }
+            ?: throw ProtonDriveError.Malformed("the file ${link.linkId} has no active revision")
+
+        val nodeKey = source.fileKey(parent.uid, link)
+        try {
+            val contentKey = keyring.unwrapContentKey(nodeKey, properties.contentKeyPacket)
+            val revision = transport.revision(shareId, link.linkId, revisionId)
+            val expected = attributesOf(revision, nodeKey, link.linkId)
+            return content.read(revision, contentKey, expected).plaintext
+        } catch (e: ProtonKeyException) {
+            throw ProtonDriveError.Malformed(
+                "the file ${link.linkId} could not be read as Proton described it: ${e.message}",
+                e,
+            )
+        } finally {
+            keyring.close(nodeKey)
+        }
+    }
 
     override suspend fun upload(path: String, content: ByteArray) = unsupported("upload", path)
 
@@ -75,6 +133,26 @@ class DriveProtonDriveGateway(
     override suspend fun close() {
         resolver = null
         events = null
+        source = null
+    }
+
+    /**
+     * A revision's XAttr, decrypted under the file's own key and verified against the address key.
+     *
+     * This is the only description of a file the service could not have written on its own behalf: the plaintext size and
+     * the block layout come from here, and the API's own `ModifyTime` is the upload time rather than the file's.
+     */
+    private fun attributesOf(
+        revision: ProtonRevisionDto,
+        nodeKey: ProtonKeyHandle,
+        linkId: String,
+    ): ProtonExtendedAttributes {
+        val encrypted = revision.encryptedXattr?.takeIf { it.isNotEmpty() }
+            ?: throw ProtonDriveError.Malformed(
+                "the revision ${revision.revisionId} of $linkId carries no extended attributes, so its size and block " +
+                    "layout are unknown",
+            )
+        return keyring.decryptXattr(nodeKey, encrypted.encodeToByteArray(), signer)
     }
 
     private fun resolver(): ProtonPathResolver =

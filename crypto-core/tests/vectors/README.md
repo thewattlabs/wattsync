@@ -198,9 +198,14 @@ than merely parsed:
   measured on are the recorded block, a block cut short by one byte, a digest taken from another revision, and a
   digest of the wrong length, which must not be read as a prefix match. A digest that is not base64 is malformed
   input rather than a mismatch, because those are different answers to a caller deciding whether to fetch the block
-  again. What is deliberately not here is the cipher that produced those bytes: Proton's nonce and associated-data
-  layout for a block appears in no client this tree can read, so it is not guessed at, and a block that passes this
-  check is intact but not yet decrypted.
+  again.
+
+  The block is real ciphertext, and the file really downloads: `BlockContent` is an OpenPGP message under
+  `report-link`'s own session key (`drive-tree.json`'s `sessionKeyHex` for that link), written by `gopenpgp` 2.11.1
+  over the eleven bytes of `hello world`, and `Revision.XAttr` is the `matching` XAttr from `xattr.json`, which was
+  generated for the same node key and declares exactly that size and block layout. So the recorded server can be
+  downloaded from end to end — path, file key, content-key packet, XAttr, block, decryption — which is what
+  `DriveProtonDriveGatewayTest` does, and the digest it checks is the SHA-256 of those recorded bytes.
 - `events.json` — `latestEventID` (what `/events/latest` answers) and `responses`, keyed by the cursor a client
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.

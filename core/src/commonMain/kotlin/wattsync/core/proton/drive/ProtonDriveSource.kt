@@ -131,6 +131,22 @@ class ProtonDriveSource(
     }
 
     /**
+     * The key of one file, unlocked through the key of the folder it sits in.
+     *
+     * Kept apart from [folders] on purpose: a file's key is needed for the length of one download and nothing below it
+     * descends from it, so the caller closes it rather than this class remembering it for the rest of the run.
+     */
+    fun fileKey(parentUid: String, link: ProtonLinkDto): ProtonKeyHandle {
+        val parent = folders[parentUid] ?: throw notReached(parentUid)
+        if (link.isDirectory) {
+            throw ProtonDriveSourceException(
+                "the link ${link.linkId} is a folder, so it has no file key",
+            )
+        }
+        return unlockChild(parent.key, link)
+    }
+
+    /**
      * A link's name, decrypted with the key of the folder that holds it.
      *
      * The feed needs this for an event about a link the index has not placed yet, and the folder is named rather than the

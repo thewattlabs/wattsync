@@ -214,8 +214,10 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * The fixtures, read from the vectors directory.
      *
      * `BlockContent` in `file.json` is the one place a fixture holds content rather than a wire object: the wire
-     * carries a URL and a digest, and a mock has to serve something at that URL. [block] answers with reversed
-     * bytes when asked to corrupt, which is how a digest mismatch is produced without inventing a second block.
+     * carries a URL and a digest, and a mock has to serve something at that URL. It is real ciphertext — an OpenPGP
+     * message under `report-link`'s own session key, produced by `gopenpgp` and recorded with the digest its revision
+     * declares — so a download of this fixture decrypts rather than being faked at the last step. [block] answers with
+     * reversed bytes when asked to corrupt, which is how a digest mismatch is produced without inventing a second block.
      */
     class Fixtures(
         val shares: JsonObject,

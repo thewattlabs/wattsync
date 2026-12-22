@@ -47,8 +47,21 @@ class ProtonDriveContent(
         revisionId: String,
         contentKey: ProtonContentKey,
         expected: ProtonExtendedAttributes,
+    ): ProtonDecryptedContent =
+        read(transport.revision(shareId, fileLinkId, revisionId), contentKey, expected)
+
+    /**
+     * The same read, over a revision the caller already fetched.
+     *
+     * A download has to look at the revision twice — once for its XAttr, which only the file's own key can read, and once
+     * for its blocks — so the caller that fetched it hands it over rather than making this class ask again for a body it
+     * was just given.
+     */
+    suspend fun read(
+        revision: ProtonRevisionDto,
+        contentKey: ProtonContentKey,
+        expected: ProtonExtendedAttributes,
     ): ProtonDecryptedContent {
-        val revision = transport.revision(shareId, fileLinkId, revisionId)
         val blocks = revision.blocks.sortedBy { it.index }
         requireLayout(blocks.map { it.index }, expected)
 
@@ -57,7 +70,7 @@ class ProtonDriveContent(
             if (!keyring.verifyBlock(block.hash, bytes)) {
                 throw ProtonDriveError.CorruptBlock(
                     block.index,
-                    "block ${block.index} of $revisionId does not hash to the digest its revision declares: " +
+                    "block ${block.index} of ${revision.revisionId} does not hash to the digest its revision declares: " +
                         "${bytes.size} bytes arrived and they are not what Proton sent",
                 )
             }

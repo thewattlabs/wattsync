@@ -82,9 +82,8 @@ android {
 
     defaultConfig {
         applicationId = "wattsync.app"
-        // 29 rather than 26: the Proton Drive SDK's manifest declares minSdkVersion 29, and a
-        // dependency's platform floor is not something to override into an unsupported OS.
-        minSdk = 29
+        // 26 is ours again: 29 was only ever the Proton Drive SDK's own floor, and the SDK is gone.
+        minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
@@ -157,9 +156,6 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("io.ktor:ktor-client-okhttp:3.6.3")
-    // GPL-3.0 per the published POM (the source repository's LICENSE.md says MIT); this app is
-    // AGPL-3.0, which AGPLv3 §13 permits to be combined with GPLv3 code. See NOTICE.
-    implementation("me.proton.drive:sdk:0.36.0")
     // kotlin("test-junit") is unavailable here: AGP's built-in Kotlin provides no `kotlin`
     // dependency helper, so the version has to be written out and kept equal to the root pin.
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")

@@ -90,14 +90,17 @@ the check is that an unexpected shape is *already* refused rather than guessed a
 
 - **Uploads.** The write half of `DriveProtonDriveGateway` refuses with `ProtonDriveError.Unsupported` naming the
   operation. It needs Proton's block encryption, whose nonce and associated-data layout appears in no client this
-  tree can read — the published Android SDK ships it as a prebuilt `.so`. Inventing it would produce files that
+  tree can read — the published Android SDK ships it only as a prebuilt `.so`, and this tree no longer links that
+  dependency. Inventing it would produce files that
   decrypt to garbage without saying so, so it waits for evidence. `verify_block` (the digest check) is already
   there and is what will catch a corrupted transfer once the cipher lands.
 - **The rest of a download.** Fetching a revision's blocks and checking them exists (`ProtonDriveContent`: the block
   digests, the block count and the size sum), but the cipher that turns verified ciphertext into a file does not — so
   `download` still refuses. The fetch itself is checkable against production, and P12 is where.
-- **Trash before move.** The rule #109 settled — a move trashes the source before creating it elsewhere — is
-  implemented in the SDK adapter that #117 deletes and is not yet in our own gateway.
+- **Trash before move, and every other write.** The three rules #109 settled — revision-on-update,
+  trash-before-move, nothing recorded before the service answers — were implemented in the SDK adapter that #117
+  deleted, and are not yet in our own gateway: every write there refuses with the operation it was asked for. A
+  live account cannot confirm a write we do not make.
 - **Sharing.** Sending and receiving shares, invitations and share links are not implemented. Reading another
   address's public keys is (`/core/v4/keys?Email=`), and that is all.
 

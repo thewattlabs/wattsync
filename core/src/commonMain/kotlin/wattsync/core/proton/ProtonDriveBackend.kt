@@ -3,6 +3,7 @@ package wattsync.core.proton
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ChangeFeed
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -26,6 +27,14 @@ class ProtonDriveBackend(
 ) : Backend {
 
     private val gatewayRoot: String = Paths.normalize(rootPath)
+
+    /**
+     * What changed under this mount, from the gateway that owns the path index.
+     *
+     * An engine asks this after [connect], which is when a cursor first means anything: a feed answered before the tree
+     * has been read once would have no way to place an event in a path.
+     */
+    override val changeFeed: ChangeFeed? get() = gateway.changeFeed
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)

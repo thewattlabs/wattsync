@@ -119,6 +119,13 @@ key → link key → node key.
   non-ASCII characters) with the ciphertext encrypting each one, the fixed
   32-byte `hashKeyBase64` and the `lookupHashHex` Proton's `generateLookupHash`
   produces from it, which is HMAC-SHA256 over the UTF-8 name.
+- `xattr.json` — a revision's extended attributes, with the node key they are
+  encrypted to and the address key that signed them. `matching` holds the
+  attributes a download is checked against (the true modification time, which
+  is not the API's `ModifyTime`, the plaintext size, the size of each block and
+  the digests); `mismatching` is well-formed and signed too but disagrees with
+  the blocks, which is a well-formed answer rather than an error and is
+  therefore what keeps the two apart.
 
 Two properties of the format are recorded here because a reimplementation gets
 them wrong by default, and the vectors are what make them fail loudly:
@@ -136,9 +143,10 @@ The inputs are dummy: `wattsync@example.com`, fresh test keys, and throwaway
 passphrases. No account material is involved, and no key here can reach an
 account. The generator was a throwaway program run once; the vectors are the record.
 `crypto-core/src/proton.rs` reads them through `include_str!` — the unlock chain,
-`decrypt_name` and `lookup_hash` are each measured against them — and the Kotlin
-side will read the same files through `wattsync.projectRoot` when the native
-surface for them lands, so the two cannot drift apart.
+`decrypt_name`, `lookup_hash`, `unwrap_content_key` and `ExtendedAttributes::decrypt`
+are each measured against them — and `ProtonNodeKeysJniTest` reads the same files
+through `wattsync.projectRoot`, so the native surface and the Rust port cannot
+drift apart.
 
 # Proton Drive API fixtures
 

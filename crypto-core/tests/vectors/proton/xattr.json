@@ -1,0 +1,34 @@
+{
+  "node": {
+    "lockedKey": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nxYYEaynqkhYJKwYBBAHaRw8BAQdA50sJvxlCk4DcdRRKzwBdMUVRrdvnAEQd\n7Nv7wEW2VyH+CQMI+8G1u2nWGFdgrTM9wyMXNFP28jJ+u3aqfEJaAgEDfJFS\nig9a5GvONyGeJFr/SMGv4zPn9ZwBrHHANvfLByLRbgbDnNeaCR6LvdO9cjQC\nfM0RRHJpdmUgcmVwb3J0IGZpbGXCwBEEExYKAIMFgmsp6pIDCwkHCRA3cJu5\nDuwYokUUAAAAAAAcACBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnRq9K\nNrKnmUO+vVGv+X+kbpaT4Ku3eXe8izQ7deXJqWwDFQoIBBYAAgECGQECmwMC\nHgEWIQTXuZsDm9gt+AlAgV03cJu5DuwYogAAlFEBAKN9a/FCynlww6VIBxrh\njXAInOY5qAbEHJlpZ8mqDKaUAQCIVun/SBA6ZL5TfxAI8EV1JosgPQGoo7cd\nXNksl7nSDMeLBGsp6pISCisGAQQBl1UBBQEBB0DbixASuZpGqTn8CGtvaoYI\nOZ7zjq5TNw/KH/6KpzJuFQMBCAf+CQMIt/xkA5CiLARgfvXN2RDGIZlf25/l\nxki5zrmpu2vWJ2x7w5yRrGBtrWrDxZIhHTeu97kPtOxe2iFho4yp3PwqT40o\n9fVX3hZVfOu28VpIJsK+BBgWCgBwBYJrKeqSCRA3cJu5DuwYokUUAAAAAAAc\nACBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JniZ+DXSKgwTGsyrl73gQV\nnLMeNj5LCWXBeMrcTKXXqmkCmwwWIQTXuZsDm9gt+AlAgV03cJu5DuwYogAA\nRCgBAKygJsoNZL+Goka/TzYOfOg11auZFPRPORAV9c/UzWnFAP9S8b+zf98h\nDX81LbMzFI2HwHlBjnucR2aSW0CAsNdJBQ==\n=sASh\n-----END PGP PRIVATE KEY BLOCK-----\n",
+    "passphrase": "wattsync-report-passphrase",
+    "fingerprintHex": "d7b99b039bd82df80940815d37709bb90eec18a2"
+  },
+  "address": {
+    "lockedKey": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nxYYEaynqkhYJKwYBBAHaRw8BAQdA4EN8lLXkhm4tmPQJJLF+6uHckmJcOAPD\nLPRx4MZ2dyz+CQMIwNT8hV0PQJZgVsFrKp/SJyVavPZSNnvV29HsYYL+lAU8\nz8xNmxvnMMcwcA006QSNFv2Zfb/AUggEvx0rqtSmalH01nezmIkYWklV5a46\npc0Ud2F0dHN5bmNAZXhhbXBsZS5jb23CwBEEExYKAIMFgmsp6pIDCwkHCRDk\n7mr9aqd4O0UUAAAAAAAcACBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3Jn\nRP3KVh1jk57djGVxtBKLyUyJszS/lfnzze6YPIYcd9sDFQoIBBYAAgECGQEC\nmwMCHgEWIQRMR0s2Kk9rgtfA+G/k7mr9aqd4OwAAaoABAJXylN9qNz+3l9Y+\nM+nB/NWaPFPCZma8vRGlZvOwyHipAP95KrrnGJuOtA2mvEvb1xrzw3Nb5Jw/\nEue7j4ZxgE5nBseLBGsp6pISCisGAQQBl1UBBQEBB0CuFDHGzMjlwp4N9hVs\nxS82inX/NMFNRzKO9uSFlKAbQwMBCAf+CQMIUmrUF5R6HTBgD2QYOAL671SI\n+2xOMFh+mMrWVteMUy3jL0wGAod/1CtVkitWU/rb26NHSxjuFPdy0V3u+uur\nGGTEp7rgg97FoN1TJPHoW8K+BBgWCgBwBYJrKeqSCRDk7mr9aqd4O0UUAAAA\nAAAcACBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3Jn8C8vCFul2iUTe2/n\nNELCvIKTrHz/h7lMTQ2mCIUCDsYCmwwWIQRMR0s2Kk9rgtfA+G/k7mr9aqd4\nOwAA+74A/jgzRQMs8wVNo6kg9wPKbcwrGPzTkrDJL3BSqFCnDNwXAP99IubA\nsqSxTkZWqetSqfupWpEtyIj1dFf08DAEXxT4CQ==\n=lX1X\n-----END PGP PRIVATE KEY BLOCK-----\n",
+    "passphrase": "wattsync-address-passphrase",
+    "fingerprintHex": "4c474b362a4f6b82d7c0f86fe4ee6afd6aa7783b"
+  },
+  "matching": {
+    "encryptedXattr": "-----BEGIN PGP MESSAGE-----\n\nwV4DcA67FuKt6W0SAQdAb4lK6CCz2RbZleSmlD2L0+cHTXAFUfkFHJa5aJGP\nUhownUqezO0UAMxcojuX3WyzrFht4HzDJxvTsZHibfesj4lIq+pIj7kRISbL\nkQEjbdRa0sDdAVRwxraItqyl9ugdzsmsbgfZ6sxpJT2ZQvz9TIDqn90IPlo2\nG1PfuPeQPCM9s3nj7Eei9Z+zN+T2YKW526AcHQ2Gfdyj6li7KTLKUCfjfHP9\nySBWCOCeO/8gxmYXlnIBnxe7dfUX8YX+zCwIsSmFSfqCYyRu2652F/LqMCA8\nr67559JKvTKuln+wliSuzrLUOQAWGzXSulgEh8iXksixxkAUoZmR2ohNzahx\n97VeNdmg94Om8NPCqqCVK/JE3bJi5GC09y1WUzwzSkmF8c8cVeCQ/nhiJ24e\nuYir388lwMYaiZmvisXmv7fiC/EjKPItwPRXzJfhGOCM/ZdM8K6/MV+U7tAF\n/nV9gGyDyFsTncCHr0saN+XkPUHIdZS8SMbTTjliBPe9iIJ0WqshsqIGEXbN\nDgsUMFhQsNYMCnhWbGgylGVgC6io6lwyE+VYu0J2IdEXJCQzzMlOeEClwLIT\nAY0djTVrR2as3G5MzaG/p8jli2Tsth2jw8P2jrPWJIo0Hj26bzO6qzqn0iY2\nGOp3XhQhk3rkm9RVIkWeMQE=\n=j61A\n-----END PGP MESSAGE-----\n",
+    "modificationTime": "2026-01-02T03:04:05.000Z",
+    "sizeBytes": 11,
+    "blockSizes": [
+      11
+    ],
+    "digests": {
+      "SHA1": "Zjg3ZjZmM2Y1YjJhOWQ4YzdkNGU1ZjZmM2Y1YjJhOWQ4YzdkNGU1"
+    }
+  },
+  "mismatching": {
+    "encryptedXattr": "-----BEGIN PGP MESSAGE-----\n\nwV4DcA67FuKt6W0SAQdAX50QR/FymJf+XyF/Aw5izPLXjZNGkp/Bd8uYJkQ/\nR0QwQbpHu6j2kmskLgpmSMj8Jfa0l9K/6VnfZfg+5QZ6NKsesKXosRKwelG1\n6Ad6FdSL0sDVAbJD6Kof4sUfcRVcDotAAeh+c5VSDSkLKK2klPPdGdri4XcU\nnwnmOaU9QmXLHVEOnRJdoqsKM4PIAh1IkC/vdHjcPVA4MNOzBpBNLHIPgDtk\n5TTaE5qLpbJWNvzFROWObTfIwKnCaDlCZFA19/9lq3i6ZDyJIwjxCww7wntU\nAjIN9iMXr9sBnac354inObZDAG8As3ru14SB9n73mHNCN9u6tftzxDgRkD+9\natPtwkNShxnKLNKdyUYACGe2OYQp2uowfse1XBnmshxtLlMrqMxX78O3ZXXr\nLbEomHlEPSC+Gef+cVGDwfRMYfa0NGWHcrYZGjiSvSLTIhthud3UM+CblfAw\nW7gfCn6655nm/1SBfb9WuvzjmCd3lnYzx5Ip09nw3IZqFLUrXLgfaN0geeXg\nEIOPAmM2vDu2F4GLfO7Czvn67c3dQsRkFIydBp42+meDvV+htC0DOvBUxPmJ\nYiuMoeRWP+qFaIYcNpq9ZuLMXLW7fy8AwsuuJVuL4gXN0pzDDK9+MTLhxsYK\nHgwO4z9VEAwG\n=wtqy\n-----END PGP MESSAGE-----\n",
+    "modificationTime": "2026-01-02T03:04:05.000Z",
+    "sizeBytes": 12,
+    "blockSizes": [
+      12
+    ],
+    "digests": {
+      "SHA1": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }
+  }
+}

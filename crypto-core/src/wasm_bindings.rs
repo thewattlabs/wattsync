@@ -298,3 +298,87 @@ pub fn proton_unlock_address_key_armored(
     )
     .map_err(to_js_error)
 }
+
+#[wasm_bindgen]
+pub fn proton_unlock_child_key(
+    locked_key: &[u8],
+    encrypted_passphrase: &[u8],
+    passphrase_signature: &[u8],
+    parent_locked_key: &[u8],
+    parent_passphrase: &[u8],
+    signer_public_key: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    proton::unlock_child_key(
+        locked_key,
+        encrypted_passphrase,
+        passphrase_signature,
+        parent_locked_key,
+        parent_passphrase,
+        signer_public_key,
+    )
+    .map(|fingerprint| fingerprint.into_bytes())
+    .map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_decrypt_name(
+    encrypted_name: &[u8],
+    parent_locked_key: &[u8],
+    parent_passphrase: &[u8],
+    signer_public_key: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    proton::decrypt_name(
+        encrypted_name,
+        parent_locked_key,
+        parent_passphrase,
+        signer_public_key,
+    )
+    .map(|name| name.into_bytes())
+    .map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_lookup_hash(name: &[u8], hash_key: &[u8]) -> Result<Vec<u8>, JsError> {
+    let name = to_string(name)?;
+    Ok(proton::lookup_hash(&name, hash_key).into_bytes())
+}
+
+#[wasm_bindgen]
+pub fn proton_unwrap_content_key(
+    content_key_packet: &[u8],
+    node_locked_key: &[u8],
+    node_passphrase: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let packet = to_string(content_key_packet)?;
+    proton::unwrap_content_key(&packet, node_locked_key, node_passphrase)
+        .map(|content_key| proton::content_key_json(&content_key).into_bytes())
+        .map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_decrypt_xattr(
+    encrypted_xattr: &[u8],
+    node_locked_key: &[u8],
+    node_passphrase: &[u8],
+    signer_public_key: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    proton::ExtendedAttributes::decrypt(
+        encrypted_xattr,
+        node_locked_key,
+        node_passphrase,
+        signer_public_key,
+    )
+    .and_then(|attributes| {
+        serde_json::to_vec(&attributes).map_err(|e| {
+            CryptoError::InvalidInput(format!(
+                "the extension attributes could not be serialised: {e}"
+            ))
+        })
+    })
+    .map_err(to_js_error)
+}
+
+#[wasm_bindgen]
+pub fn proton_public_key_armor(locked_key: &[u8], passphrase: &[u8]) -> Result<Vec<u8>, JsError> {
+    proton::public_key_armor(locked_key, passphrase).map_err(to_js_error)
+}

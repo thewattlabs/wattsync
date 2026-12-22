@@ -6,6 +6,7 @@ import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import wattsync.core.proton.JniProtonContentCipher
 import wattsync.core.proton.JniProtonKeyring
 import wattsync.core.proton.MockProtonDriveServer
 import wattsync.core.proton.ProtonDriveBackend
@@ -105,6 +107,7 @@ class DriveProtonDriveGatewayTest {
         signer = signer(),
         shareId = "share-1",
         rootLinkId = "root-link",
+        cipher = JniProtonContentCipher(),
     )
 
     private suspend fun connectedBackend(): Pair<DriveProtonDriveGateway, ProtonDriveBackend> {
@@ -179,11 +182,10 @@ class DriveProtonDriveGatewayTest {
             { gateway.createFolder("photos/new") },
             { gateway.remove("photos/wattsync-report.txt") },
             { gateway.move("photos/wattsync-report.txt", "photos/b.txt") },
-            { gateway.download("photos/wattsync-report.txt") },
         )) {
             val failure = assertFailsWith<ProtonDriveError.Unsupported> { refusal() }
             assertTrue(
-                failure.operation in setOf("upload", "createFolder", "remove", "move", "download"),
+                failure.operation in setOf("upload", "createFolder", "remove", "move"),
                 "the refusal must name what was asked for: ${failure.operation}",
             )
         }
@@ -191,6 +193,63 @@ class DriveProtonDriveGatewayTest {
         assertFailsWith<ProtonDriveError.Unsupported> {
             backend.write("photos/new.txt", byteArrayOf(1))
         }
+    }
+
+    @Test
+    fun aDownloadDecryptsTheFileTheRevisionDescribes() = runTest {
+        val (_, backend) = connectedBackend()
+
+        val bytes = backend.read("photos/wattsync-report.txt")
+
+        assertContentEquals("hello world".encodeToByteArray(), bytes)
+        assertEquals(
+            listOf(
+                "/drive/shares/share-1/files/report-link/revisions/revision-1",
+                "/drive/blocks/block-0",
+            ),
+            server.requests.map { it.path }.filter { it.startsWith("/drive/shares/share-1/files") || it.startsWith("/drive/blocks") },
+            "the revision first, then its one block, and the file read once",
+        )
+    }
+
+    @Test
+    fun aDownloadClosesTheFileKeyItUnlocked() = runTest {
+        val (gateway, _) = connectedBackend()
+        gateway.node("photos/wattsync-report.txt")
+        val before = ring.handleCount
+
+        gateway.download("photos/wattsync-report.txt")
+
+        assertEquals(
+            before,
+            ring.handleCount,
+            "a file key is unlocked for one download and closed again, so nothing accumulates per file",
+        )
+    }
+
+    @Test
+    fun aDownloadOfAFolderOrAnAbsentPathIsRefused() = runTest {
+        val (gateway, _) = connectedBackend()
+
+        assertFailsWith<ProtonDriveError.Malformed> { gateway.download("photos") }
+        assertFailsWith<ProtonDriveError.NotFound> { gateway.download("photos/nope.txt") }
+    }
+
+    @Test
+    fun aDownloadWhoseBlockDoesNotHashToItsDigestIsRefusedBeforeItIsDecrypted() = runTest {
+        val (_, backend) = connectedBackend()
+        backend.list("")
+        server.corruptBlock = true
+
+        val failure = assertFailsWith<ProtonDriveError.CorruptBlock> {
+            backend.read("photos/wattsync-report.txt")
+        }
+
+        assertEquals(0, failure.index)
+        assertTrue(
+            "digest" in failure.message.orEmpty(),
+            "the refusal says what was checked: ${failure.message}",
+        )
     }
 
     @Test
@@ -265,6 +324,7 @@ class DriveProtonDriveGatewayTest {
                 signer = signer(),
                 shareId = "share-1",
                 rootLinkId = "root-link",
+                cipher = JniProtonContentCipher(),
             )
 
             val failure = assertFailsWith<ProtonDriveError.Malformed> { broken.connect() }
@@ -287,6 +347,7 @@ class DriveProtonDriveGatewayTest {
             signer = signer,
             shareId = "share-1",
             rootLinkId = "root-link",
+            cipher = JniProtonContentCipher(),
         )
 
         assertFailsWith<ProtonKeyException> { broken.connect() }

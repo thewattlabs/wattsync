@@ -25,13 +25,14 @@
         "Index": 0,
         "BareURL": "/api/drive/blocks/block-0",
         "Token": "block-token-0",
-        "Hash": "drmY/NrYCzR+YyjZBGNzcMGN3+CInZFcJpEmTUUILGk=",
+        "Hash": "jXPS0/LR3KNaBec+QwauL+g9vpe6M10B4vtJi9+XyxY=",
         "EncSignature": "-----BEGIN PGP SIGNATURE-----\n\nwrsEABYKAG0Fgmsp6s4JEDdwm7kO7BiiRRQAAAAAABwAIHNhbHRAbm90YXRp\nb25zLm9wZW5wZ3Bqcy5vcmezD9idcUJP2QaBJPh+oTyjXNrH2XZILppLq67m\ndSwWmhYhBNe5mwOb2C34CUCBXTdwm7kO7BiiAAAXSQEAuihTOlE1cULZ9chS\nu/WjscRAHWcn7K6tOO/Lhh1edXkA/ilB5ktwXnIN8AeyVU/nZqy/Z0e9Um34\nW8jm3IEYzzsA\n=SFax\n-----END PGP SIGNATURE-----\n",
         "SignatureEmail": "wattsync@example.com"
       }
-    ]
+    ],
+    "XAttr": "-----BEGIN PGP MESSAGE-----\n\nwV4DcA67FuKt6W0SAQdAb4lK6CCz2RbZleSmlD2L0+cHTXAFUfkFHJa5aJGP\nUhownUqezO0UAMxcojuX3WyzrFht4HzDJxvTsZHibfesj4lIq+pIj7kRISbL\nkQEjbdRa0sDdAVRwxraItqyl9ugdzsmsbgfZ6sxpJT2ZQvz9TIDqn90IPlo2\nG1PfuPeQPCM9s3nj7Eei9Z+zN+T2YKW526AcHQ2Gfdyj6li7KTLKUCfjfHP9\nySBWCOCeO/8gxmYXlnIBnxe7dfUX8YX+zCwIsSmFSfqCYyRu2652F/LqMCA8\nr67559JKvTKuln+wliSuzrLUOQAWGzXSulgEh8iXksixxkAUoZmR2ohNzahx\n97VeNdmg94Om8NPCqqCVK/JE3bJi5GC09y1WUzwzSkmF8c8cVeCQ/nhiJ24e\nuYir388lwMYaiZmvisXmv7fiC/EjKPItwPRXzJfhGOCM/ZdM8K6/MV+U7tAF\n/nV9gGyDyFsTncCHr0saN+XkPUHIdZS8SMbTTjliBPe9iIJ0WqshsqIGEXbN\nDgsUMFhQsNYMCnhWbGgylGVgC6io6lwyE+VYu0J2IdEXJCQzzMlOeEClwLIT\nAY0djTVrR2as3G5MzaG/p8jli2Tsth2jw8P2jrPWJIo0Hj26bzO6qzqn0iY2\nGOp3XhQhk3rkm9RVIkWeMQE=\n=j61A\n-----END PGP MESSAGE-----\n"
   },
   "BlockContent": {
-    "0": "Y2lwaGVyYmxvY2s="
+    "0": "0jwBg6Q3Tk4I+CEp1JIugaVIkVa/lNVUa8OJP88nQdL0sqqaB6EQ1T2MEAQ53a/s4PBDxxljOT9IRv5BKS4="
   }
 }

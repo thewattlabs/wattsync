@@ -1,0 +1,490 @@
+//! Proton's key hierarchy as a registry of handles.
+//!
+//! The functions beside this file take key material as bytes: a node key arrives locked with a passphrase, is
+//! unlocked, and answers its fingerprint, because nothing outside Rust needs the key itself. That is enough for a
+//! single unlock and not enough for a tree walk, where a parent key is needed again for each of its children and
+//! passing it back in each time would mean handing it out first.
+//!
+//! [`ProtonKeyring`] keeps the unlocked keys instead and answers a [`KeyHandle`] for each one. A child is unlocked
+//! *through its parent's handle*, a name is decrypted through its parent's handle, and no decrypted key travels to a
+//! caller or back. A handle means nothing outside the registry that issued it — it is not a fingerprint and not an
+//! offset a caller could compute — and [`ProtonKeyring::close`] retires one, after which using it is
+//! [`CryptoError::UnknownHandle`] rather than an accidental success.
+//!
+//! An entry is the armored private key in a buffer that `zeroize` wipes when the entry is dropped. Armor rather than
+//! an rPGP key type because that type does not zeroize on drop and this does; the armor is re-parsed on each use,
+//! which is the cheaper half of every operation that uses it.
+
+use std::collections::HashMap;
+
+use zeroize::Zeroizing;
+
+use crate::error::CryptoError;
+use crate::proton::{
+    self, armor_unlocked, fingerprint, parse_unlocked, public_key_of, unlocked_key, ContentKey,
+    ExtendedAttributes, SignedPublicKey, SignedSecretKey,
+};
+
+/// A key the registry holds, as an opaque number.
+///
+/// The value is what a caller stores between calls; it carries no key material and says nothing about the key it
+/// names. Handles are never reused within a registry, so a handle that was closed stays unknown rather than naming
+/// whatever key came after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyHandle(u64);
+
+impl KeyHandle {
+    /// The number itself, for a boundary that has to carry a handle as a primitive.
+    pub fn value(self) -> u64 {
+        self.0
+    }
+
+    /// Rebuild a handle from a number a boundary carried, as `KeyHandle::from` would not: a `From<u64>` would make
+    /// it easy to pass an unrelated number where a handle belongs.
+    pub fn from_value(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+/// The unlocked keys a run holds, addressed by handle.
+pub struct ProtonKeyring {
+    entries: HashMap<u64, Zeroizing<Vec<u8>>>,
+    next: u64,
+}
+
+impl Default for ProtonKeyring {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProtonKeyring {
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            next: 1,
+        }
+    }
+
+    /// Unlock a key with a passphrase it is locked with and keep it.
+    ///
+    /// This is the entry point for an address key, whose passphrase is either derived from the login password or
+    /// carried in the key's `Token`; the levels below it are reached through [`ProtonKeyring::unlock_child`].
+    pub fn unlock(
+        &mut self,
+        locked_armor: &[u8],
+        passphrase: &[u8],
+    ) -> Result<KeyHandle, CryptoError> {
+        let key = unlocked_key(locked_armor, passphrase)?;
+        self.insert(&key)
+    }
+
+    /// Unlock a key one level below `parent`, through the passphrase that parent descends from.
+    ///
+    /// The signature over the recovered passphrase is verified against `signer` before the key is unlocked, the same
+    /// order as [`proton::unlock_child_key`], which is the point of keeping that order in one place per call.
+    pub fn unlock_child(
+        &mut self,
+        parent: KeyHandle,
+        locked_armor: &[u8],
+        encrypted_passphrase: &[u8],
+        passphrase_signature: &[u8],
+        signer: KeyHandle,
+    ) -> Result<KeyHandle, CryptoError> {
+        let parent_key = self.key(parent)?;
+        let signer_key = self.public_key(signer)?;
+        let child = proton::unlock_child_with(
+            &parent_key,
+            locked_armor,
+            encrypted_passphrase,
+            passphrase_signature,
+            &signer_key,
+        )?;
+        self.insert(&child)
+    }
+
+    /// A node name, decrypted with its parent's key and verified against the signer.
+    pub fn decrypt_name(
+        &self,
+        parent: KeyHandle,
+        encrypted_name: &[u8],
+        signer: KeyHandle,
+    ) -> Result<String, CryptoError> {
+        let parent_key = self.key(parent)?;
+        let signer_key = self.public_key(signer)?;
+        proton::decrypt_name_with(&parent_key, encrypted_name, &signer_key)
+    }
+
+    /// The content key a file's revisions are encrypted with.
+    pub fn unwrap_content_key(
+        &self,
+        node: KeyHandle,
+        content_key_packet_base64: &str,
+    ) -> Result<ContentKey, CryptoError> {
+        let node_key = self.key(node)?;
+        proton::unwrap_content_key_with(&node_key, content_key_packet_base64)
+    }
+
+    /// A revision's extended attributes, verified against the signer.
+    pub fn decrypt_xattr(
+        &self,
+        node: KeyHandle,
+        encrypted_xattr: &[u8],
+        signer: KeyHandle,
+    ) -> Result<ExtendedAttributes, CryptoError> {
+        let node_key = self.key(node)?;
+        let signer_key = self.public_key(signer)?;
+        ExtendedAttributes::decrypt_with(&node_key, encrypted_xattr, &signer_key)
+    }
+
+    /// The armored public half of a key that is held, which is what a signature check takes.
+    pub fn public_key_armor(&self, handle: KeyHandle) -> Result<Vec<u8>, CryptoError> {
+        let key = self.key(handle)?;
+        public_key_of(&key)
+            .to_armored_string(Default::default())
+            .map(|armor| armor.into_bytes())
+            .map_err(|e| CryptoError::InvalidInput(format!("the public key does not armor: {e}")))
+    }
+
+    /// The fingerprint of a key that is held, for a caller that has to say which key it means.
+    pub fn fingerprint(&self, handle: KeyHandle) -> Result<String, CryptoError> {
+        Ok(fingerprint(&self.key(handle)?))
+    }
+
+    /// Retire a handle, wiping the key it names. Answers whether the handle was known.
+    ///
+    /// Closing twice is not an error: the second close has nothing left to wipe, and a caller unwinding a tree walk
+    /// should not have to remember which keys it already dropped.
+    pub fn close(&mut self, handle: KeyHandle) -> bool {
+        self.entries.remove(&handle.0).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn insert(&mut self, key: &SignedSecretKey) -> Result<KeyHandle, CryptoError> {
+        let handle = KeyHandle(self.next);
+        self.next += 1;
+        self.entries
+            .insert(handle.0, Zeroizing::new(armor_unlocked(key)?));
+        Ok(handle)
+    }
+
+    fn key(&self, handle: KeyHandle) -> Result<SignedSecretKey, CryptoError> {
+        let armor = self
+            .entries
+            .get(&handle.0)
+            .ok_or(CryptoError::UnknownHandle(handle.0))?;
+        parse_unlocked(armor)
+    }
+
+    fn public_key(&self, handle: KeyHandle) -> Result<SignedPublicKey, CryptoError> {
+        Ok(public_key_of(&self.key(handle)?))
+    }
+}
+
+/// The keyrings a process holds, addressed by id, for boundaries that cannot carry a Rust value.
+///
+/// The native surface is what this exists for: a Kotlin object cannot keep a [`ProtonKeyring`] itself, so an id
+/// stands in for it and the keys stay here. Ids come from a counter and are never reused, so an id that was
+/// dropped is unknown rather than naming the keyring created after it.
+pub mod registry {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    use super::ProtonKeyring;
+    use crate::error::CryptoError;
+
+    static KEYRINGS: OnceLock<Mutex<HashMap<u64, ProtonKeyring>>> = OnceLock::new();
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+    /// Create an empty keyring and answer the id it is held under.
+    pub fn create() -> Result<u64, CryptoError> {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let mut rings = all()?;
+        rings.insert(id, ProtonKeyring::new());
+        Ok(id)
+    }
+
+    /// Run one operation against the keyring held under `id`.
+    pub fn call<T>(
+        id: u64,
+        operation: impl FnOnce(&mut ProtonKeyring) -> Result<T, CryptoError>,
+    ) -> Result<T, CryptoError> {
+        let mut rings = all()?;
+        let keyring = rings.get_mut(&id).ok_or(CryptoError::UnknownKeyring(id))?;
+        operation(keyring)
+    }
+
+    /// Drop the keyring held under `id`, wiping every key it still holds. Answers whether it was there.
+    pub fn drop_keyring(id: u64) -> Result<bool, CryptoError> {
+        let mut rings = all()?;
+        Ok(rings.remove(&id).is_some())
+    }
+
+    /// How many keyrings the process holds, which is what a leak shows up in.
+    pub fn count() -> Result<usize, CryptoError> {
+        Ok(all()?.len())
+    }
+
+    fn all() -> Result<std::sync::MutexGuard<'static, HashMap<u64, ProtonKeyring>>, CryptoError> {
+        KEYRINGS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .map_err(|_| {
+                CryptoError::InvalidInput("the keyring registry lock was poisoned".to_string())
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn vector(name: &str) -> Value {
+        let json = match name {
+            "drive-tree" => include_str!("../../tests/vectors/proton/drive-tree.json"),
+            "name" => include_str!("../../tests/vectors/proton/name.json"),
+            "content-key" => include_str!("../../tests/vectors/proton/content-key.json"),
+            "xattr" => include_str!("../../tests/vectors/proton/xattr.json"),
+            other => panic!("no vector named {other}"),
+        };
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
+        let mut node = value;
+        for step in path {
+            node = node
+                .get(step)
+                .unwrap_or_else(|| panic!("no {step} in {node}"));
+        }
+        node.as_str()
+            .unwrap_or_else(|| panic!("{path:?} is not a string"))
+    }
+
+    fn unlock_address(ring: &mut ProtonKeyring, tree: &Value) -> KeyHandle {
+        ring.unlock(
+            text(tree, &["address", "lockedKey"]).as_bytes(),
+            text(tree, &["address", "passphrase"]).as_bytes(),
+        )
+        .expect("the address key must unlock")
+    }
+
+    #[test]
+    fn a_tree_walk_unlocks_every_level_through_the_one_above_it() {
+        let tree = vector("drive-tree");
+        let mut ring = ProtonKeyring::new();
+
+        let address = unlock_address(&mut ring, &tree);
+        let share = ring
+            .unlock_child(
+                address,
+                text(&tree, &["share", "lockedKey"]).as_bytes(),
+                text(&tree, &["share", "encryptedPassphrase"]).as_bytes(),
+                text(&tree, &["share", "passphraseSignature"]).as_bytes(),
+                address,
+            )
+            .expect("the share key must unlock through the address key");
+        assert_eq!(
+            text(&tree, &["share", "fingerprintHex"]),
+            ring.fingerprint(share).unwrap()
+        );
+
+        let root = &tree["nodes"][0];
+        let node = ring
+            .unlock_child(
+                share,
+                text(root, &["nodeKey"]).as_bytes(),
+                text(root, &["nodePassphrase"]).as_bytes(),
+                text(root, &["nodePassphraseSignature"]).as_bytes(),
+                address,
+            )
+            .expect("the node key must unlock through the share key");
+
+        assert_eq!(
+            text(root, &["fingerprintHex"]),
+            ring.fingerprint(node).unwrap()
+        );
+        assert_eq!(3, ring.len(), "every level that was unlocked is still held");
+    }
+
+    #[test]
+    fn a_name_decrypts_through_its_parents_handle() {
+        let name = vector("name");
+        let mut ring = ProtonKeyring::new();
+
+        let signer = unlock_address(&mut ring, &name);
+        let parent = ring
+            .unlock(
+                text(&name, &["parent", "lockedKey"]).as_bytes(),
+                text(&name, &["parent", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+
+        for case in name["cases"].as_array().unwrap() {
+            assert_eq!(
+                text(case, &["plaintext"]),
+                ring.decrypt_name(parent, text(case, &["encryptedName"]).as_bytes(), signer)
+                    .expect("the name must decrypt")
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_whose_signature_does_not_verify_is_refused() {
+        let name = vector("name");
+        let xattr = vector("xattr");
+        let mut ring = ProtonKeyring::new();
+
+        let parent = ring
+            .unlock(
+                text(&name, &["parent", "lockedKey"]).as_bytes(),
+                text(&name, &["parent", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+        let other = unlock_address(&mut ring, &xattr);
+
+        let error = ring
+            .decrypt_name(
+                parent,
+                text(&name["cases"][0], &["encryptedName"]).as_bytes(),
+                other,
+            )
+            .expect_err("a name signed by another key must be refused");
+        assert!(
+            error.to_string().contains("not signed by the address key"),
+            "the failure must name the signature: {error}"
+        );
+    }
+
+    #[test]
+    fn a_content_key_unwraps_through_the_node_handle() {
+        let content_key = vector("content-key");
+        let mut ring = ProtonKeyring::new();
+
+        let node = ring
+            .unlock(
+                text(&content_key, &["node", "lockedKey"]).as_bytes(),
+                text(&content_key, &["node", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+        let unwrapped = ring
+            .unwrap_content_key(node, text(&content_key, &["contentKeyPacket"]))
+            .expect("the content key must unwrap");
+
+        assert_eq!(
+            text(&content_key, &["sessionKeyAlgorithm"]),
+            unwrapped.algorithm
+        );
+        let hex: String = unwrapped
+            .data
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(text(&content_key, &["sessionKeyHex"]), hex);
+    }
+
+    #[test]
+    fn extended_attributes_decrypt_through_the_node_and_signer_handles() {
+        let xattr = vector("xattr");
+        let mut ring = ProtonKeyring::new();
+
+        let signer = unlock_address(&mut ring, &xattr);
+        let node = ring
+            .unlock(
+                text(&xattr, &["node", "lockedKey"]).as_bytes(),
+                text(&xattr, &["node", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+
+        let attributes = ring
+            .decrypt_xattr(
+                node,
+                text(&xattr, &["matching", "encryptedXattr"]).as_bytes(),
+                signer,
+            )
+            .expect("the attributes must decrypt");
+        assert_eq!(
+            xattr["matching"]["sizeBytes"].as_i64().unwrap(),
+            attributes.common.size_bytes
+        );
+        assert_eq!(
+            text(&xattr, &["matching", "modificationTime"]),
+            attributes.common.modification_time
+        );
+    }
+
+    #[test]
+    fn a_closed_handle_is_unknown_rather_than_reused() {
+        let name = vector("name");
+        let mut ring = ProtonKeyring::new();
+
+        let signer = unlock_address(&mut ring, &name);
+        let parent = ring
+            .unlock(
+                text(&name, &["parent", "lockedKey"]).as_bytes(),
+                text(&name, &["parent", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+        let issued = signer.value();
+
+        assert!(ring.close(signer), "closing a known handle answers true");
+        assert!(!ring.close(signer), "closing it again has nothing to wipe");
+        assert_eq!(1, ring.len());
+
+        let error = ring
+            .decrypt_name(
+                parent,
+                text(&name["cases"][0], &["encryptedName"]).as_bytes(),
+                signer,
+            )
+            .expect_err("a closed handle must not decrypt anything");
+        assert!(
+            matches!(error, CryptoError::UnknownHandle(handle) if handle == issued),
+            "the refusal must name the handle: {error}"
+        );
+
+        let fresh = ring
+            .unlock(
+                text(&name, &["address", "lockedKey"]).as_bytes(),
+                text(&name, &["address", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+        assert_ne!(
+            issued,
+            fresh.value(),
+            "a handle that was issued once must never name another key"
+        );
+    }
+
+    #[test]
+    fn a_handle_that_was_never_issued_is_unknown() {
+        let ring = ProtonKeyring::new();
+
+        let error = ring
+            .fingerprint(KeyHandle::from_value(7))
+            .expect_err("an unknown handle must be a refusal");
+        assert!(matches!(error, CryptoError::UnknownHandle(7)), "{error}");
+    }
+
+    #[test]
+    fn the_public_half_of_a_held_key_is_the_one_a_check_takes() {
+        let name = vector("name");
+        let mut ring = ProtonKeyring::new();
+
+        let signer = unlock_address(&mut ring, &name);
+        let armor = ring.public_key_armor(signer).unwrap();
+
+        assert!(String::from_utf8(armor)
+            .unwrap()
+            .starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+    }
+}

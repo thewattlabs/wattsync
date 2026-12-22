@@ -51,8 +51,13 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     /** Sends this `Retry-After` with [failNextStatus], as a server that knows when to come back does. */
     var failNextRetryAfterSeconds: Long? = null
 
-    /** Answers the next request `401`, as an expired session does, and then behaves again. */
-    var expireSessionOnce: Boolean = false
+    /**
+     * Answers this many requests `401`, as an expired session does, before behaving again.
+     *
+     * A count rather than a flag because the client renews once: one expired answer measures the replay, two measure
+     * that the second refusal is the answer rather than the start of a loop.
+     */
+    var expireSessionTimes: Int = 0
 
     /** Serves block bytes that do not match the digest the fixture declares. */
     var corruptBlock: Boolean = false
@@ -105,8 +110,8 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
             return
         }
 
-        if (expireSessionOnce) {
-            expireSessionOnce = false
+        if (expireSessionTimes > 0) {
+            expireSessionTimes -= 1
             json(exchange, 401, error(10013, "Invalid refresh token"))
             return
         }

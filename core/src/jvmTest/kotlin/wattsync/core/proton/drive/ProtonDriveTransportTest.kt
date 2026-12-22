@@ -58,6 +58,23 @@ class ProtonDriveTransportTest {
         sleep = { millis -> waits += millis },
     )
 
+    /** A session source whose renewal is scripted, and counted. */
+    private class RenewingSessionSource(
+        initial: ProtonSession,
+        private val onRefresh: () -> ProtonSession?,
+    ) : ProtonSessionSource {
+        private var session = initial
+        var refreshCalls = 0
+            private set
+
+        override suspend fun current(): ProtonSession = session
+
+        override suspend fun refresh(): ProtonSession? {
+            refreshCalls += 1
+            return onRefresh()?.also { session = it }
+        }
+    }
+
     private fun fixedSession(): ProtonSessionSource = object : ProtonSessionSource {
         override suspend fun current(): ProtonSession = session
 
@@ -69,6 +86,14 @@ class ProtonDriveTransportTest {
         uid = "uid-1",
         accessToken = "access-1",
         refreshToken = "refresh-1",
+        scope = "drive",
+    )
+
+    private fun renewedSession() = ProtonSession(
+        userId = "user-1",
+        uid = "uid-1",
+        accessToken = "access-renewed",
+        refreshToken = "refresh-renewed",
         scope = "drive",
     )
 
@@ -165,15 +190,54 @@ class ProtonDriveTransportTest {
     }
 
     @Test
-    fun anExpiredSessionIsRefusedRatherThanRetried() = runTest {
-        val transport = transport()
-        server.expireSessionOnce = true
+    fun anExpiredSessionIsRenewedOnceAndTheRequestIsSentAgain() = runTest {
+        val sessions = RenewingSessionSource(session) { renewedSession() }
+        val transport = transport(sessions = sessions)
+        server.expireSessionTimes = 1
+
+        val share = transport.share("share-1")
+
+        assertEquals("share-1", share.shareId)
+        assertEquals(1, sessions.refreshCalls, "one expiry is one renewal")
+        assertEquals(
+            "Bearer access-renewed",
+            server.requests.last().header("authorization"),
+            "the replay must carry the session that was just issued",
+        )
+        assertTrue(waits.isEmpty(), "a refused session is renewed, not waited out")
+    }
+
+    @Test
+    fun aSessionThatCannotBeRenewedIsRefusedWithoutASecondRequest() = runTest {
+        val sessions = RenewingSessionSource(session) { null }
+        val transport = transport(sessions = sessions)
+        server.expireSessionTimes = 1
 
         assertFailsWith<ProtonDriveError.InvalidSession> {
             transport.share("share-1")
         }
+
+        assertEquals(1, sessions.refreshCalls)
+        assertEquals(1, server.requests.size, "a session that cannot be renewed is not replayed")
         assertTrue(waits.isEmpty(), "a refusal is not waited out")
-        assertEquals(1, server.requests.size, "a refused session must not be retried by the transport")
+    }
+
+    @Test
+    fun aSecondRefusalIsTheAnswerRatherThanTheStartOfALoop() = runTest {
+        val sessions = RenewingSessionSource(session) { renewedSession() }
+        val transport = transport(sessions = sessions)
+        server.expireSessionTimes = 2
+
+        assertFailsWith<ProtonDriveError.InvalidSession> {
+            transport.share("share-1")
+        }
+
+        assertEquals(
+            1,
+            sessions.refreshCalls,
+            "a token Proton has just issued and refused again is not worth another exchange",
+        )
+        assertEquals(2, server.requests.size, "one request, one replay, and no third attempt")
     }
 
     @Test

@@ -172,7 +172,7 @@ class MockProtonDriveServerTest {
 
     @Test
     fun anExpiredSessionIsAnsweredOnceAndThenNotAgain() = runTest {
-        server.expireSessionOnce = true
+        server.expireSessionTimes = 1
 
         val first = get("/drive/shares")
         val second = get("/drive/shares")

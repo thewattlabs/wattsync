@@ -27,6 +27,14 @@ object ProtonEndpoints {
      */
     const val DRIVE: String = "https://drive-api.proton.me/"
 
+    /**
+     * Drive's API root: the host above, with the API segment every Drive path hangs off.
+     *
+     * [DRIVE] is a host and this is an address, and a client that appends `drive/shares` to a host gets a 404 from
+     * Proton's web front end rather than from the API. Kept beside the host so both are named in one place.
+     */
+    const val DRIVE_API: String = "https://drive-api.proton.me/api"
+
     /** Both official base URLs, for a test that has to enumerate them. */
     val ALL: List<String> = listOf(MAIL, DRIVE)
 

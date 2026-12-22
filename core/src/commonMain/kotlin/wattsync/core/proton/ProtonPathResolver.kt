@@ -4,6 +4,16 @@ import wattsync.core.paths.Paths
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.NotFoundException
 
+/**
+ * A key could not be read in a way that makes the tree unsafe to list.
+ *
+ * Distinct from [ProtonKeyException] only in where it happened — the error names the node, because a caller has to be
+ * able to say which link could not be read — and it extends [BackendException] so a sync run treats it as the backend
+ * failure it is.
+ */
+class ProtonDriveSourceException(message: String, cause: Throwable? = null) :
+    BackendException(message, cause)
+
 /** One child of a Proton Drive folder, as the SDK names it: a name, and an opaque uid. */
 class ProtonNodeEntry(
     val name: String,

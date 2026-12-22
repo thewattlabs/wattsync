@@ -484,6 +484,17 @@ impl WasmKeyring {
             .map_err(to_js_error)
     }
 
+    pub fn lookup_hash(
+        &self,
+        folder: u64,
+        encrypted_hash_key: &[u8],
+        name: &str,
+    ) -> Result<String, JsError> {
+        self.inner
+            .lookup_hash(KeyHandle::from_value(folder), encrypted_hash_key, name)
+            .map_err(to_js_error)
+    }
+
     pub fn public_key_armor(&self, handle: u64) -> Result<Vec<u8>, JsError> {
         self.inner
             .public_key_armor(KeyHandle::from_value(handle))

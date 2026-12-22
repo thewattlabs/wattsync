@@ -137,6 +137,22 @@ impl ProtonKeyring {
         ExtendedAttributes::decrypt_with(&node_key, encrypted_xattr, &signer_key)
     }
 
+    /// The hash Proton indexes a name by, computed with the folder's own hash key, which never crosses this boundary.
+    ///
+    /// `encrypted_hash_key` is the folder's `NodeHashKey` — a message the folder's key encrypts — and the answer is the
+    /// hex digest the service stores. A hash key is a symmetric secret no caller has any use for on its own, so it is
+    /// decrypted, used and dropped here rather than handed out.
+    pub fn lookup_hash(
+        &self,
+        folder: KeyHandle,
+        encrypted_hash_key: &[u8],
+        name: &str,
+    ) -> Result<String, CryptoError> {
+        let key = self.key(folder)?;
+        let hash_key = proton::decrypt_node_secret_with(&key, encrypted_hash_key)?;
+        Ok(proton::lookup_hash(name, &hash_key))
+    }
+
     /// The armored public half of a key that is held, which is what a signature check takes.
     pub fn public_key_armor(&self, handle: KeyHandle) -> Result<Vec<u8>, CryptoError> {
         let key = self.key(handle)?;
@@ -463,6 +479,37 @@ mod tests {
             fresh.value(),
             "a handle that was issued once must never name another key"
         );
+    }
+
+    #[test]
+    fn a_name_is_hashed_with_the_folders_own_key_without_it_leaving() {
+        let tree = vector("drive-tree");
+        let mut ring = ProtonKeyring::new();
+
+        let address = unlock_address(&mut ring, &tree);
+        let root = &tree["nodes"][0];
+        let folder = ring
+            .unlock(
+                text(root, &["nodeKey"]).as_bytes(),
+                text(root, &["passphrase"]).as_bytes(),
+            )
+            .unwrap();
+
+        let hash = ring
+            .lookup_hash(
+                folder,
+                text(root, &["encryptedHashKey"]).as_bytes(),
+                text(&tree["nodes"][1], &["name"]),
+            )
+            .expect("the hash key must decrypt through the folder's handle");
+
+        assert_eq!(
+            text(&tree["nodes"][1], &["hash"]),
+            hash,
+            "a name is indexed under its parent folder's hash key"
+        );
+        assert_eq!(2, ring.len());
+        assert_ne!(address.value(), folder.value());
     }
 
     #[test]

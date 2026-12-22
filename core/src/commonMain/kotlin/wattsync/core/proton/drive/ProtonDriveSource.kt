@@ -1,0 +1,150 @@
+package wattsync.core.proton.drive
+
+import wattsync.core.proton.ProtonDriveSourceException
+import wattsync.core.proton.ProtonKeyException
+import wattsync.core.proton.ProtonKeyHandle
+import wattsync.core.proton.ProtonKeyring
+import wattsync.core.proton.ProtonNodeEntry
+import wattsync.core.proton.ProtonNodeSource
+
+/**
+ * A Drive tree as a [ProtonNodeSource]: the bodies from [transport], the names and keys from [keyring].
+ *
+ * This is the join the path language needs and the only place the two halves meet. The key hierarchy is walked once, in
+ * Proton's order: the share's split key comes out of the address key, the root folder's key out of the split key, and
+ * each child's key out of its *parent folder's* key — so listing a folder unlocks the keys of the folders in it, and a
+ * folder deeper in the tree can only be listed after its parent has been. [open] does the first two steps; [children]
+ * does the third.
+ *
+ * Four properties are kept deliberately, and each is a way a tree walk goes wrong:
+ *
+ * - A name that cannot be decrypted or verified throws. Skipping it would leave a file that exists looking deleted, and
+ *   the next backup run would delete its copy on the other side.
+ * - A folder that cannot be read throws. Proton's own rule is that a refused listing is not an empty one, and
+ *   `ProtonPathResolver` depends on that distinction.
+ * - Nothing is cached beyond the run's key handles and the folders it has reached: a listing is one request per page,
+ *   never a recursive walk, because walking the tree for every call is the traversal Proton forbids.
+ * - The split key is closed as soon as the root is unlocked, so nothing above the tree in use stays readable.
+ *
+ * What a listing does **not** answer yet is the real modification time and the plaintext size, both of which live in a
+ * revision's extended attributes rather than on the link: the API's `ModifyTime` is the upload time, which is why
+ * [ProtonNodeEntry.modifiedAtEpochMillis] is `null` here rather than a number that would be lie. Reading them means one
+ * revision request per file, so it belongs with the download path that already has to fetch the revision — the keyring
+ * can read those attributes today (`xattr.json` measures it) and nothing else here has to change when it does.
+ */
+class ProtonDriveSource(
+    private val transport: ProtonDriveTransport,
+    private val keyring: ProtonKeyring,
+    private val signer: ProtonKeyHandle,
+    private val shareId: String,
+    private val rootLinkId: String,
+    private val pageSize: Int = ProtonDriveTransport.DEFAULT_PAGE_SIZE,
+) : ProtonNodeSource {
+
+    private val folders = mutableMapOf<String, Folder>()
+
+    /**
+     * A folder whose key is held: its link id, the key itself, and the `NodeHashKey` its children's names are hashed
+     * under.
+     *
+     * The hash key is kept *encrypted*, exactly as the link carried it: what a name hash needs is the key's use, not the
+     * key, and the keyring decrypts it for the length of one hash. Nothing here can read it, which is the point.
+     */
+    private class Folder(val linkId: String, val key: ProtonKeyHandle, val encryptedHashKey: String)
+
+    /**
+     * Unlock the share and the root folder, and answer the root's uid.
+     *
+     * A locked share is refused rather than mounted empty: its split key needs the address password, and a mount that
+     * answered "this account is empty" would be the most destructive possible reading of "I cannot read it".
+     */
+    suspend fun open(): String {
+        val share = transport.share(shareId)
+        if (share.locked) {
+            throw ProtonDriveError.Locked(
+                shareId,
+                "the share $shareId is locked: its key needs the address password, which this mount does not hold",
+            )
+        }
+        val split = keyring.unlockChild(
+            parent = signer,
+            lockedKey = share.key.encodeToByteArray(),
+            encryptedPassphrase = share.passphrase.encodeToByteArray(),
+            passphraseSignature = share.passphraseSignature.encodeToByteArray(),
+            signer = signer,
+        )
+        val root = transport.link(shareId, rootLinkId)
+        val key = unlockChild(split, root)
+        folders[root.linkId] = Folder(root.linkId, key, hashKeyOf(root))
+        keyring.close(split)
+        return root.linkId
+    }
+
+    /**
+     * The hash Proton indexes [name] by, under the folder [folderUid]'s own hash key.
+     *
+     * This is what a write sends and what a listing can be checked against: Proton stores a name's hash beside it, so a
+     * name that decrypts and hashes to the stored value is one the service itself agrees with.
+     */
+    fun nameHash(folderUid: String, name: String): String {
+        val folder = folders[folderUid] ?: throw notReached(folderUid)
+        return try {
+            keyring.lookupHash(folder.key, folder.encryptedHashKey.encodeToByteArray(), name)
+        } catch (e: ProtonKeyException) {
+            throw ProtonDriveSourceException("a name under $folderUid could not be hashed: ${e.message}", e)
+        }
+    }
+
+    override suspend fun children(folderUid: String): List<ProtonNodeEntry> {
+        val folder = folders[folderUid] ?: throw notReached(folderUid)
+        return transport.links(shareId, folderUid, pageSize).map { link ->
+            val name = decryptName(link, folder)
+            if (link.isDirectory) {
+                val key = unlockChild(folder.key, link)
+                folders[link.linkId] = Folder(link.linkId, key, hashKeyOf(link))
+            }
+            ProtonNodeEntry(
+                name = name,
+                uid = link.linkId,
+                isDirectory = link.isDirectory,
+                sizeBytes = link.size,
+                modifiedAtEpochMillis = null,
+            )
+        }
+    }
+
+    private fun decryptName(link: ProtonLinkDto, parent: Folder): String = try {
+        keyring.decryptName(
+            parent = parent.key,
+            encryptedName = link.encryptedName.encodeToByteArray(),
+            signer = signer,
+        )
+    } catch (e: ProtonKeyException) {
+        throw ProtonDriveSourceException(
+            "the name of ${link.linkId} could not be read, so this tree cannot be listed safely: ${e.message}",
+            e,
+        )
+    }
+
+    private fun unlockChild(parent: ProtonKeyHandle, link: ProtonLinkDto): ProtonKeyHandle = try {
+        keyring.unlockChild(
+            parent = parent,
+            lockedKey = link.nodeKey.encodeToByteArray(),
+            encryptedPassphrase = link.nodePassphrase.encodeToByteArray(),
+            passphraseSignature = link.nodePassphraseSignature.encodeToByteArray(),
+            signer = signer,
+        )
+    } catch (e: ProtonKeyException) {
+        throw ProtonDriveSourceException("the key of ${link.linkId} could not be unlocked: ${e.message}", e)
+    }
+
+    private fun hashKeyOf(link: ProtonLinkDto): String =
+        link.folderProperties?.nodeHashKey?.takeIf { it.isNotEmpty() }
+            ?: throw ProtonDriveSourceException(
+                "the folder ${link.linkId} carries no NodeHashKey, so nothing below it can be verified",
+            )
+
+    private fun notReached(folderUid: String) = ProtonDriveSourceException(
+        "the folder $folderUid has not been reached: list its parent first, which is what a path walk does",
+    )
+}

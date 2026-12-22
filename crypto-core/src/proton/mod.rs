@@ -365,6 +365,41 @@ pub(super) fn decrypt_name_with(
     Ok(name)
 }
 
+/// A message a node key encrypts, with nothing signed inside it.
+///
+/// A folder's `NodeHashKey` is the case: Proton encrypts the folder's own hash key to that folder's node key and signs
+/// nothing, because the hash key proves nothing on its own — it is only what makes two names in that folder hash the
+/// same way. So unlike a name or a passphrase there is nothing here to verify, and the check that matters is the one
+/// the decryption itself performs: only the folder's key can read it.
+pub fn decrypt_node_secret(
+    encrypted: &[u8],
+    node_locked_key: &[u8],
+    node_passphrase: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let node = unlocked_key(node_locked_key, node_passphrase)?;
+    decrypt_node_secret_with(&node, encrypted)
+}
+
+/// [`decrypt_node_secret`] with the node key already unlocked.
+pub(super) fn decrypt_node_secret_with(
+    node: &SignedSecretKey,
+    encrypted: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let armored = std::str::from_utf8(encrypted)
+        .map_err(|_| CryptoError::InvalidInput("the encrypted secret is not UTF-8".to_string()))?;
+    let (message, _headers) = Message::from_string(armored).map_err(|e| {
+        CryptoError::InvalidInput(format!("the encrypted secret is not a message: {e}"))
+    })?;
+    let mut decrypted = message.decrypt(&Password::empty(), node).map_err(|e| {
+        CryptoError::Decryption(format!(
+            "the secret was not encrypted to this node key: {e}"
+        ))
+    })?;
+    decrypted
+        .as_data_vec()
+        .map_err(|e| CryptoError::InvalidInput(format!("the secret holds no data: {e}")))
+}
+
 /// The armored public key of a private key block, which is what a signature check takes.
 ///
 /// It gets its own call because the checks beside it must not be handed key material: `decrypt_name` and
@@ -921,6 +956,7 @@ mod tests {
             "node-key" => include_str!("../../tests/vectors/proton/node-key.json"),
             "name" => include_str!("../../tests/vectors/proton/name.json"),
             "content-key" => include_str!("../../tests/vectors/proton/content-key.json"),
+            "drive-tree" => include_str!("../../tests/vectors/proton/drive-tree.json"),
             other => panic!("no such vector: {other}"),
         };
         serde_json::from_str(text).unwrap()
@@ -1151,6 +1187,42 @@ mod tests {
         key.to_public_key()
             .to_armored_string(Default::default())
             .expect("the public key must armor")
+    }
+
+    #[test]
+    fn a_folders_hash_key_decrypts_to_the_key_its_names_are_hashed_under() {
+        let vector = vector_from("drive-tree");
+        let root = &vector["nodes"][0];
+
+        let hash_key = decrypt_node_secret(
+            text(root, &["encryptedHashKey"]).as_bytes(),
+            text(root, &["nodeKey"]).as_bytes(),
+            text(root, &["passphrase"]).as_bytes(),
+        )
+        .expect("the hash key must decrypt through the folder's own key");
+
+        assert_eq!(
+            text(root, &["hashKey"]),
+            String::from_utf8(hash_key).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_secret_encrypted_to_another_folder_is_refused() {
+        let vector = vector_from("drive-tree");
+        let root = &vector["nodes"][0];
+        let other = &vector["nodes"][1];
+
+        let error = decrypt_node_secret(
+            text(root, &["encryptedHashKey"]).as_bytes(),
+            text(other, &["nodeKey"]).as_bytes(),
+            text(other, &["passphrase"]).as_bytes(),
+        )
+        .expect_err("only the folder it was encrypted to may read it");
+        assert!(
+            error.to_string().contains("not encrypted to this node key"),
+            "the failure must say why: {error}"
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ use crate::proton::{
     self, armor_unlocked, fingerprint, parse_unlocked, public_key_of, unlocked_key, ContentKey,
     ExtendedAttributes, SignedPublicKey, SignedSecretKey,
 };
+use crate::srp;
 
 /// A key the registry holds, as an opaque number.
 ///
@@ -77,6 +78,47 @@ impl ProtonKeyring {
     ) -> Result<KeyHandle, CryptoError> {
         let key = unlocked_key(locked_armor, passphrase)?;
         self.insert(&key)
+    }
+
+    /// Unlock the account key with the login password and its own salt, and keep it.
+    ///
+    /// The account key's passphrase is not one a caller ever holds: it is derived from the login password and the
+    /// per-key salt `/core/v4/keys/salts` returns. That derivation therefore lives beside the ring rather than being
+    /// repeated by every caller that wants the key, and it is the whole of what stands in front of the address keys
+    /// below it.
+    pub fn unlock_account(
+        &mut self,
+        locked_armor: &[u8],
+        password: &[u8],
+        key_salt: &[u8],
+    ) -> Result<KeyHandle, CryptoError> {
+        let key_password = srp::key_password(password, key_salt)?;
+        let key = unlocked_key(locked_armor, &key_password)?;
+        self.insert(&key)
+    }
+
+    /// Unlock an address key through the passphrase the server encrypted to the account key it belongs to.
+    ///
+    /// The passphrase is carried rather than derived: `encrypted_token` is the key's `Token` field, an OpenPGP
+    /// message encrypted *to* the account key, and `token_signature` is the detached signature over that passphrase.
+    /// The account key is the parent and the signer at once, and the signature is verified before the address key is
+    /// unlocked — a server that could hand over a passphrase it chose together with a key of its choosing would hold
+    /// the address.
+    pub fn unlock_address(
+        &mut self,
+        account: KeyHandle,
+        address_key_armor: &[u8],
+        encrypted_token: &[u8],
+        token_signature: &[u8],
+    ) -> Result<KeyHandle, CryptoError> {
+        let account_key = self.key(account)?;
+        let address = proton::unlock_address_with(
+            &account_key,
+            address_key_armor,
+            encrypted_token,
+            token_signature,
+        )?;
+        self.insert(&address)
     }
 
     /// Unlock a key one level below `parent`, through the passphrase that parent descends from.
@@ -262,11 +304,14 @@ pub mod registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
     use serde_json::Value;
 
     fn vector(name: &str) -> Value {
         let json = match name {
             "drive-tree" => include_str!("../../tests/vectors/proton/drive-tree.json"),
+            "user-key" => include_str!("../../tests/vectors/proton/user-key.json"),
+            "address-key" => include_str!("../../tests/vectors/proton/address-key.json"),
             "name" => include_str!("../../tests/vectors/proton/name.json"),
             "content-key" => include_str!("../../tests/vectors/proton/content-key.json"),
             "xattr" => include_str!("../../tests/vectors/proton/xattr.json"),
@@ -292,6 +337,198 @@ mod tests {
             text(tree, &["address", "passphrase"]).as_bytes(),
         )
         .expect("the address key must unlock")
+    }
+
+    fn key_salt(vector: &Value) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(text(vector, &["keySalt"]))
+            .expect("the recorded salt is base64")
+    }
+
+    #[test]
+    fn the_account_key_unlocks_into_the_ring_and_names_its_fingerprint() {
+        let vector = vector("user-key");
+        let mut ring = ProtonKeyring::new();
+
+        let account = ring
+            .unlock_account(
+                text(&vector, &["lockedPrivateKey"]).as_bytes(),
+                text(&vector, &["password"]).as_bytes(),
+                &key_salt(&vector),
+            )
+            .expect("the reference key must unlock");
+
+        assert_eq!(
+            text(&vector, &["fingerprintHex"]),
+            ring.fingerprint(account).unwrap()
+        );
+        assert_eq!(1, ring.len());
+    }
+
+    #[test]
+    fn a_wrong_password_keeps_nothing_and_says_which_step_failed() {
+        let vector = vector("user-key");
+        let mut ring = ProtonKeyring::new();
+
+        let error = ring
+            .unlock_account(
+                text(&vector, &["lockedPrivateKey"]).as_bytes(),
+                b"correct horse battery staple",
+                &key_salt(&vector),
+            )
+            .expect_err("a wrong password must not unlock the key");
+
+        assert!(
+            matches!(error, CryptoError::Decryption(_)),
+            "the failure must be a decryption failure: {error}"
+        );
+        assert!(
+            error.to_string().contains("passphrase"),
+            "the message must point at the passphrase: {error}"
+        );
+        assert!(ring.is_empty(), "a refused unlock must not be kept");
+    }
+
+    #[test]
+    fn a_salt_of_the_wrong_size_is_refused_before_anything_is_decrypted() {
+        let vector = vector("user-key");
+        let mut ring = ProtonKeyring::new();
+
+        let error = ring
+            .unlock_account(
+                text(&vector, &["lockedPrivateKey"]).as_bytes(),
+                text(&vector, &["password"]).as_bytes(),
+                &[0u8; 8],
+            )
+            .expect_err("a short key salt is not the shape Proton sends");
+
+        assert!(matches!(error, CryptoError::InvalidInput(_)), "{error}");
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn the_address_key_unlocks_through_the_token_the_account_key_holds() {
+        let vector = vector("address-key");
+        let mut ring = ProtonKeyring::new();
+
+        let account = ring
+            .unlock_account(
+                text(&vector, &["accountKey"]).as_bytes(),
+                text(&vector, &["password"]).as_bytes(),
+                &key_salt(&vector),
+            )
+            .expect("the recorded account key must unlock");
+        assert_eq!(
+            text(&vector, &["accountFingerprint"]),
+            ring.fingerprint(account).unwrap()
+        );
+
+        let address = ring
+            .unlock_address(
+                account,
+                text(&vector, &["addressKey"]).as_bytes(),
+                text(&vector, &["encryptedToken"]).as_bytes(),
+                text(&vector, &["tokenSignature"]).as_bytes(),
+            )
+            .expect("the recorded address key must unlock");
+
+        assert_eq!(
+            text(&vector, &["addressFingerprint"]),
+            ring.fingerprint(address).unwrap()
+        );
+        assert_eq!(2, ring.len(), "the account key and the address key");
+    }
+
+    /// The token decrypts and the address key would accept the passphrase it carries, so the only thing that can
+    /// refuse this is the signature check — which is the property worth pinning: verification comes before the unlock,
+    /// not after it.
+    #[test]
+    fn a_token_signed_over_something_else_never_becomes_a_key() {
+        let vector = vector("address-key");
+        let mut ring = ProtonKeyring::new();
+        let account = ring
+            .unlock_account(
+                text(&vector, &["accountKey"]).as_bytes(),
+                text(&vector, &["password"]).as_bytes(),
+                &key_salt(&vector),
+            )
+            .expect("the recorded account key must unlock");
+
+        let error = ring
+            .unlock_address(
+                account,
+                text(&vector, &["addressKey"]).as_bytes(),
+                text(&vector, &["encryptedToken"]).as_bytes(),
+                text(&vector, &["wrongSignature"]).as_bytes(),
+            )
+            .expect_err("a signature over other data must not vouch for the token");
+
+        assert!(
+            error.to_string().contains("not signed by the account key"),
+            "the failure must say the signature did not verify: {error}"
+        );
+        assert_eq!(1, ring.len(), "only the account key is held");
+    }
+
+    #[test]
+    fn a_token_that_is_not_a_message_is_refused() {
+        let vector = vector("address-key");
+        let mut ring = ProtonKeyring::new();
+        let account = ring
+            .unlock_account(
+                text(&vector, &["accountKey"]).as_bytes(),
+                text(&vector, &["password"]).as_bytes(),
+                &key_salt(&vector),
+            )
+            .expect("the recorded account key must unlock");
+
+        let error = ring
+            .unlock_address(
+                account,
+                text(&vector, &["addressKey"]).as_bytes(),
+                b"-----BEGIN NOT A MESSAGE-----",
+                text(&vector, &["tokenSignature"]).as_bytes(),
+            )
+            .expect_err("garbage is not a token");
+
+        assert!(matches!(error, CryptoError::InvalidInput(_)), "{error}");
+    }
+
+    #[test]
+    fn a_stale_account_handle_cannot_unlock_an_address() {
+        let vector = vector("address-key");
+        let mut ring = ProtonKeyring::new();
+        let account = ring
+            .unlock_account(
+                text(&vector, &["accountKey"]).as_bytes(),
+                text(&vector, &["password"]).as_bytes(),
+                &key_salt(&vector),
+            )
+            .expect("the recorded account key must unlock");
+        assert!(ring.close(account));
+
+        let error = ring
+            .unlock_address(
+                account,
+                text(&vector, &["addressKey"]).as_bytes(),
+                text(&vector, &["encryptedToken"]).as_bytes(),
+                text(&vector, &["tokenSignature"]).as_bytes(),
+            )
+            .expect_err("a closed handle names nothing");
+
+        assert!(
+            matches!(error, CryptoError::UnknownHandle(_)),
+            "the failure must be the handle, not the token: {error}"
+        );
+    }
+
+    #[test]
+    fn something_that_is_not_an_armored_key_is_refused() {
+        let mut ring = ProtonKeyring::new();
+        let error = ring
+            .unlock(b"-----BEGIN NOT A KEY-----", b"abc123")
+            .expect_err("garbage is not a key");
+        assert!(matches!(error, CryptoError::InvalidInput(_)), "{error}");
     }
 
     #[test]

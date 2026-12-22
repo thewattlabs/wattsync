@@ -9,6 +9,29 @@ class JniProtonKeyring : ProtonKeyring {
     override fun unlock(lockedKey: ByteArray, passphrase: ByteArray): ProtonKeyHandle =
         handle("the key") { ProtonKeyringNative.unlock(id, lockedKey, passphrase) }
 
+    override fun unlockAccount(
+        lockedKey: ByteArray,
+        password: ByteArray,
+        keySalt: ByteArray,
+    ): ProtonKeyHandle = handle("the account key") {
+        ProtonKeyringNative.unlockAccount(id, lockedKey, password, keySalt)
+    }
+
+    override fun unlockAddressKey(
+        account: ProtonKeyHandle,
+        lockedKey: ByteArray,
+        encryptedToken: ByteArray,
+        tokenSignature: ByteArray,
+    ): ProtonKeyHandle = handle("the address key") {
+        ProtonKeyringNative.unlockAddress(
+            id,
+            account.value,
+            lockedKey,
+            encryptedToken,
+            tokenSignature,
+        )
+    }
+
     override fun unlockChild(
         parent: ProtonKeyHandle,
         lockedKey: ByteArray,

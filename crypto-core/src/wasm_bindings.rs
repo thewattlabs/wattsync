@@ -249,58 +249,6 @@ pub fn proton_srp_modulus(armored: &[u8]) -> Result<Vec<u8>, JsError> {
 }
 
 #[wasm_bindgen]
-pub fn proton_unlock_account_key(
-    armored: &[u8],
-    password: &[u8],
-    key_salt: &[u8],
-) -> Result<Vec<u8>, JsError> {
-    proton::unlock_account_key(armored, password, key_salt)
-        .map(|fingerprint| fingerprint.into_bytes())
-        .map_err(to_js_error)
-}
-
-#[wasm_bindgen]
-pub fn proton_unlock_address_key(
-    address_key: &[u8],
-    encrypted_token: &[u8],
-    token_signature: &[u8],
-    account_key: &[u8],
-    password: &[u8],
-    key_salt: &[u8],
-) -> Result<Vec<u8>, JsError> {
-    proton::unlock_address_key(
-        address_key,
-        encrypted_token,
-        token_signature,
-        account_key,
-        password,
-        key_salt,
-    )
-    .map(|fingerprint| fingerprint.into_bytes())
-    .map_err(to_js_error)
-}
-
-#[wasm_bindgen]
-pub fn proton_unlock_address_key_armored(
-    address_key: &[u8],
-    encrypted_token: &[u8],
-    token_signature: &[u8],
-    account_key: &[u8],
-    password: &[u8],
-    key_salt: &[u8],
-) -> Result<Vec<u8>, JsError> {
-    proton::unlock_address_key_armored(
-        address_key,
-        encrypted_token,
-        token_signature,
-        account_key,
-        password,
-        key_salt,
-    )
-    .map_err(to_js_error)
-}
-
-#[wasm_bindgen]
 pub fn proton_unlock_child_key(
     locked_key: &[u8],
     encrypted_passphrase: &[u8],
@@ -411,6 +359,36 @@ impl WasmKeyring {
     pub fn unlock(&mut self, locked_key: &[u8], passphrase: &[u8]) -> Result<u64, JsError> {
         self.inner
             .unlock(locked_key, passphrase)
+            .map(|handle| handle.value())
+            .map_err(to_js_error)
+    }
+
+    pub fn unlock_account(
+        &mut self,
+        locked_key: &[u8],
+        password: &[u8],
+        key_salt: &[u8],
+    ) -> Result<u64, JsError> {
+        self.inner
+            .unlock_account(locked_key, password, key_salt)
+            .map(|handle| handle.value())
+            .map_err(to_js_error)
+    }
+
+    pub fn unlock_address(
+        &mut self,
+        account: u64,
+        address_key: &[u8],
+        encrypted_token: &[u8],
+        token_signature: &[u8],
+    ) -> Result<u64, JsError> {
+        self.inner
+            .unlock_address(
+                KeyHandle::from_value(account),
+                address_key,
+                encrypted_token,
+                token_signature,
+            )
             .map(|handle| handle.value())
             .map_err(to_js_error)
     }

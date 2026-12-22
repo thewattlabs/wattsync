@@ -125,6 +125,11 @@ wire format Proton's API defines, and this notice records where it was read.
 Proton, Proton Mail and Proton Drive are trademarks of Proton AG; wattsync is not affiliated with,
 sponsored by or endorsed by Proton.
 
+The Proton Drive client is implemented in this repository: the transport, the path language, the event
+feed and the block checks are Kotlin in `core`, and the key hierarchy and block digests are Rust in
+`crypto-core`. `go-proton-api` and `gopenpgp` (above) and `go-srp` were read for the wire and key
+formats; no Proton source is linked into the shipped binary, and no Proton SDK is a dependency of it.
+
 ================================================================================
 JSch (com.github.mwiede:jsch, SFTP backend, shipped) — BSD-style
 ================================================================================

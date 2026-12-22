@@ -82,8 +82,11 @@ android {
 
     defaultConfig {
         applicationId = "wattsync.app"
-        // 26 is ours again: 29 was only ever the Proton Drive SDK's own floor, and the SDK is gone.
-        minSdk = 26
+        // 28 is the highest floor anything we ship actually needs: libmega.so is compiled with
+        // -DANDROID_PLATFORM=28 (scripts/build-mega-sdk.sh), and claiming 26 would promise two OS
+        // releases the MEGA library was never built or exercised for. The Proton Drive SDK's 29 is
+        // gone with the SDK (#120); nothing else in the build has a floor above ours.
+        minSdk = 28
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"

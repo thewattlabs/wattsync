@@ -104,6 +104,18 @@ jobs:
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g
           -Pkotlin.compiler.execution.strategy=in-process --console=plain
           :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
+      - name: Record the packaged APK's size
+        run: |
+          set -euo pipefail
+          apk=androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          echo "APK: $(stat -c%s "$apk") bytes"
+          echo "lib/: $(unzip -Z1 "$apk" | grep -c '^lib/') entries, $(unzip -l "$apk" | awk '/lib\//{sum+=$1} END {print sum}') bytes uncompressed"
+      - name: Upload the debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: debug-apk
+          path: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          if-no-files-found: error
       - name: Verify packaged APK contents
         run: |
           set -euo pipefail
@@ -116,6 +128,25 @@ jobs:
             grep -qx "lib/$abi/libmega.so" <<< "$contents" \
               || { echo "libmega.so missing for $abi"; exit 1; }
           done
+          if grep -Eq '^lib/.*/libproton' <<< "$contents"; then
+            echo "a Proton SDK native library is packaged again:" >&2
+            grep -E '^lib/.*/libproton' <<< "$contents" >&2
+            exit 1
+          fi
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          packaged_sdk=$("$aapt2" dump badging "$apk" 2>/dev/null \
+            | sed -n "s/^sdkVersion:'\([0-9]*\)'.*/\1/p" | head -1 || true)
+          if [ -z "$packaged_sdk" ]; then
+            manifest=$(find androidApp/build/intermediates -name AndroidManifest.xml \
+              | grep -i merged | head -1 || true)
+            echo "badging answered no sdkVersion; reading ${manifest:-no merged manifest} instead" >&2
+            if [ -n "$manifest" ]; then
+              packaged_sdk=$(sed -n 's/.*android:minSdkVersion="\([0-9]*\)".*/\1/p' "$manifest" | head -1 || true)
+            fi
+          fi
+          echo "the APK declares minSdkVersion ${packaged_sdk:-unknown}"
+          [ "$packaged_sdk" = "28" ] \
+            || { echo "the APK's minSdkVersion is ${packaged_sdk:-unknown}, expected 28" >&2; exit 1; }
           dexes=$(grep -E '^classes[0-9]*\.dex$' <<< "$contents")
           for marker in com/jcraft/jsch/JSch wattsync/core/local/SafLocalBackend; do
             found=0

@@ -38,6 +38,10 @@ import wattsync.core.paths.Paths
  * own, so a rate limit is waited out the same way it is for every other backend in the tree. And every non-answer becomes
  * one of [ProtonDriveError], so a caller decides from a kind rather than from a status number.
  *
+ * One rule is answered here rather than left to callers, because every caller would have to remember it: a `401` is
+ * renewed once and the request is sent again, and a renewal that cannot happen (or a second refusal) is
+ * [ProtonDriveError.InvalidSession]. That used to live in the SDK's host half, which #117 deleted.
+ *
  * What is *not* here is as deliberate: no decryption (the keyring does that), no path bookkeeping (`ProtonPathResolver`
  * does that), no writes yet (they land with the gateway that needs them), and no state beyond the client it was given.
  */
@@ -199,6 +203,7 @@ class ProtonDriveTransport(
      */
     private suspend fun <T> call(
         path: String,
+        replayable: Boolean = true,
         read: suspend (HttpResponse) -> T,
         request: suspend (ProtonSession) -> HttpResponse,
     ): T = try {
@@ -209,7 +214,12 @@ class ProtonDriveTransport(
             classify = classifier,
             host = origin,
         ) {
-            val response = request(sessions.current())
+            val first = request(sessions.current())
+            val response = if (replayable && first.status.value == UNAUTHORIZED) {
+                afterRefusal(first, path, request)
+            } else {
+                first
+            }
             if (response.status.value in 200..299) {
                 read(response)
             } else {
@@ -221,6 +231,31 @@ class ProtonDriveTransport(
             failure.retryAfter?.inWholeMilliseconds,
             "$path did not succeed after ${policy.attempts} attempts: HTTP ${failure.code}",
         )
+    }
+
+    /**
+     * The answer to a `401`, sent once more with a renewed session — or not sent at all.
+     *
+     * This is the rule the host used to apply through the SDK, kept where the request is made rather than at the call
+     * site, because every caller would otherwise have to remember it. Exactly one renewal and one replay: a second
+     * `401` is Proton refusing the token it just issued, and repeating the exchange would spend the account's login
+     * attempts on a problem a retry cannot fix. When renewing is no longer possible ([ProtonSessionSource.refresh]
+     * answers `null`) the `401` stands as the answer, which is [ProtonDriveError.InvalidSession].
+     *
+     * The body of the refused answer is read here and thrown away, for the one reason Ktor cares about: a response that
+     * is abandoned half-read holds its connection, and the replay would then wait for a connection to a host that will
+     * not give it back. A caller whose request had a body passes `replayable = false` instead — the bytes are already
+     * on their way out, and replaying half of an upload would store a truncated file.
+     */
+    private suspend fun afterRefusal(
+        refused: HttpResponse,
+        path: String,
+        request: suspend (ProtonSession) -> HttpResponse,
+    ): HttpResponse {
+        val body = refused.bodyAsText()
+        val renewed = sessions.refresh()
+            ?: throw failureFor(refused.status.value, errorCode(body), path)
+        return request(renewed)
     }
 
     private suspend fun failWith(response: HttpResponse, path: String): Nothing {
@@ -280,6 +315,7 @@ class ProtonDriveTransport(
         const val BLOCK_TOKEN_HEADER: String = "pm-storage-token"
 
         private const val TOO_MANY_REQUESTS = 429
+        private const val UNAUTHORIZED = 401
 
         private val SERVER_ERRORS = setOf(500, 502, 503, 504)
 

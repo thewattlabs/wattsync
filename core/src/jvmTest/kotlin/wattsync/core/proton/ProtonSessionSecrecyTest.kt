@@ -68,7 +68,7 @@ class ProtonSessionSecrecyTest {
 
     @Test
     fun aRefusedRequestSaysNothingAboutTheTokenItSent() = runTest {
-        server.expireSessionOnce = true
+        server.expireSessionTimes = 2
         val transport = ProtonDriveTransport(
             http = http,
             identity = ProtonIdentity(semver = "0.1.0"),

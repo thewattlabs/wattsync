@@ -113,10 +113,7 @@ object BackendCoverageRegistry {
             backend = "wattsync.core.proton.ProtonDriveBackend",
             measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
-            changeFeed = ChangeFeedCoverage.None(
-                "Drive has an events feed and is the reason this contract exists; it is #116's work, and " +
-                    "until it lands the Proton backend is scanned like everything else",
-            ),
+            changeFeed = ChangeFeedCoverage.Has("wattsync.core.proton.drive.ProtonDriveFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",

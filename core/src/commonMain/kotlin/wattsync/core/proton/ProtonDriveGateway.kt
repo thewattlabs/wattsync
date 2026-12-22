@@ -1,5 +1,7 @@
 package wattsync.core.proton
 
+import wattsync.core.spi.ChangeFeed
+
 /**
  * One node in a Proton Drive account.
  *
@@ -51,6 +53,16 @@ interface ProtonDriveGateway {
 
     /** Moves [sourcePath] to [targetPath], replacing whatever is there. */
     suspend fun move(sourcePath: String, targetPath: String)
+
+    /**
+     * What changed under this mount, or `null` when the gateway cannot say — which is also its answer before [connect],
+     * because a cursor belongs to a session that has read the tree once.
+     *
+     * It is a member here rather than only on `ProtonDriveBackend` because the feed needs the same path index the
+     * resolver built: answering from somewhere with its own idea of the tree would be a second source of paths, which is
+     * how a deletion ends up applied to the wrong file.
+     */
+    val changeFeed: ChangeFeed? get() = null
 
     suspend fun close()
 }

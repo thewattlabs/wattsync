@@ -9,6 +9,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -24,6 +26,7 @@ import wattsync.core.proton.ProtonKeyHandle
 import wattsync.core.proton.ProtonSession
 import wattsync.core.proton.ProtonSessionSource
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.Change
 import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.exists
 import wattsync.core.spi.metadataOrNull
@@ -72,7 +75,7 @@ class DriveProtonDriveGatewayTest {
         server.close()
     }
 
-    private fun transport() = ProtonDriveTransport(
+    private fun transport(baseUrl: String = server.baseUrl) = ProtonDriveTransport(
         http = http,
         identity = identity,
         sessions = object : ProtonSessionSource {
@@ -80,7 +83,7 @@ class DriveProtonDriveGatewayTest {
 
             override suspend fun refresh(): ProtonSession? = session
         },
-        baseUrl = server.baseUrl,
+        baseUrl = baseUrl,
     )
 
     private val session = ProtonSession(
@@ -187,6 +190,90 @@ class DriveProtonDriveGatewayTest {
 
         assertFailsWith<ProtonDriveError.Unsupported> {
             backend.write("photos/new.txt", byteArrayOf(1))
+        }
+    }
+
+    @Test
+    fun theEventLogArrivesWithTheConnectionAndLeavesWithIt() = runTest {
+        val gateway = gateway()
+        val backend = ProtonDriveBackend(gateway)
+        assertNull(gateway.changeFeed, "a cursor means nothing before the tree has been read once")
+        assertNull(backend.changeFeed)
+
+        gateway.connect()
+
+        val feed = gateway.changeFeed
+        assertTrue(feed is ProtonDriveFeed, "the volume's log, over the index the resolver built: $feed")
+        assertSame(feed, backend.changeFeed, "the backend hands on the gateway's feed rather than its own copy")
+
+        gateway.close()
+        assertNull(gateway.changeFeed, "a closed connection has no cursor to keep")
+        assertNull(backend.changeFeed)
+    }
+
+    @Test
+    fun theLogIsAnsweredInThePathLanguageThePairSpeaks() = runTest {
+        val (gateway, backend) = connectedBackend()
+        backend.list("")
+
+        val feed = gateway.changeFeed!!
+        val page = feed.changes(cursor = "1")
+
+        assertEquals("3", page.cursor, "the cursor is Proton's own, after the last page it answered")
+        assertTrue(page.complete, "every event was placed, so the page speaks for the whole subtree")
+        assertEquals(
+            listOf("photos/wattsync-report.txt"),
+            page.changes.filterIsInstance<Change.Created>().map { it.path },
+            "an event's path is the tree's own: relative to the pair root, no leading slash",
+        )
+        assertEquals(
+            "photos/wattsync-report.txt",
+            page.changes.filterIsInstance<Change.Moved>().single().from,
+            "a rename starts where the index remembers the link",
+        )
+        assertEquals("3", feed.latestCursor(), "the newest cursor is where a first run starts")
+    }
+
+    @Test
+    fun aCursorProtonNoLongerHonoursIsRefusedRatherThanAnsweredEmpty() = runTest {
+        val (gateway, backend) = connectedBackend()
+        backend.list("")
+
+        assertFailsWith<ProtonDriveError.CursorInvalid> { gateway.changeFeed!!.changes(cursor = "0") }
+    }
+
+    @Test
+    fun aShareThatNamesNoVolumeIsRefusedRatherThanGivenAFeedItCannotAddress() = runTest {
+        val fixtures = MockProtonDriveServer.Fixtures.load()
+        val share = fixtures.shares.getValue("Share").jsonObject
+        val volumeLess = MockProtonDriveServer(
+            MockProtonDriveServer.Fixtures(
+                shares = JsonObject(
+                    fixtures.shares.toMutableMap().also {
+                        it["Share"] = JsonObject(share.toMutableMap().also { fields -> fields.remove("VolumeID") })
+                    },
+                ),
+                tree = fixtures.tree,
+                file = fixtures.file,
+                events = fixtures.events,
+            ),
+        )
+        try {
+            val broken = DriveProtonDriveGateway(
+                transport = transport(volumeLess.baseUrl),
+                keyring = ring,
+                signer = signer(),
+                shareId = "share-1",
+                rootLinkId = "root-link",
+            )
+
+            val failure = assertFailsWith<ProtonDriveError.Malformed> { broken.connect() }
+
+            assertTrue("volume id" in failure.message.orEmpty(), "the refusal must say what is missing: ${failure.message}")
+            assertFalse(broken.connected, "a share that cannot carry a cursor must not look connected")
+            assertNull(broken.changeFeed)
+        } finally {
+            volumeLess.close()
         }
     }
 

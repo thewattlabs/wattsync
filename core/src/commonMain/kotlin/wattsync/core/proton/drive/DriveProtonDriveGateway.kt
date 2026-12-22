@@ -7,6 +7,7 @@ import wattsync.core.proton.ProtonKeyring
 import wattsync.core.proton.ProtonNodeIndex
 import wattsync.core.proton.ProtonPathResolver
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ChangeFeed
 
 /**
  * [ProtonDriveGateway] over our own transport and keyring: the SDK's replacement on the read side.
@@ -32,16 +33,28 @@ class DriveProtonDriveGateway(
 ) : ProtonDriveGateway {
 
     private var resolver: ProtonPathResolver? = null
+    private var events: ChangeFeed? = null
 
     /** Whether [connect] has completed, which is also what every call below requires. */
     val connected: Boolean get() = resolver != null
 
+    /**
+     * The volume's event log, over the same source and the same path index [connect] built.
+     *
+     * Sharing the index is the whole point: an event carries a link id, and the only thing that can turn one into a path
+     * the engines recognise is the index the resolver is filling as it walks. A feed with an index of its own would
+     * answer paths nothing else agrees with.
+     */
+    override val changeFeed: ChangeFeed? get() = events
+
     override suspend fun connect() {
         val opened = ProtonDriveSource(transport, keyring, signer, shareId, rootLinkId, pageSize)
         val root = opened.open()
-        val paths = ProtonPathResolver(ProtonNodeIndex(), opened)
+        val index = ProtonNodeIndex()
+        val paths = ProtonPathResolver(index, opened)
         paths.root(root)
         resolver = paths
+        events = ProtonDriveFeed(transport, opened, index, volumeId = opened.volumeId)
     }
 
     override suspend fun node(path: String): ProtonDriveNode? = resolver().resolve(path)
@@ -61,6 +74,7 @@ class DriveProtonDriveGateway(
 
     override suspend fun close() {
         resolver = null
+        events = null
     }
 
     private fun resolver(): ProtonPathResolver =

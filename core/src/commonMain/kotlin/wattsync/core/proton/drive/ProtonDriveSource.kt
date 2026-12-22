@@ -43,6 +43,17 @@ class ProtonDriveSource(
 
     private val folders = mutableMapOf<String, Folder>()
 
+    private var shareVolumeId = ""
+
+    /**
+     * The volume [open] found for this share; empty until then.
+     *
+     * Drive's event log is addressed per volume rather than per share, so this is what a cursor belongs to and what an
+     * event page is asked for. It is read from the share's own answer rather than configured, because a second source of
+     * truth for it could only disagree.
+     */
+    val volumeId: String get() = shareVolumeId
+
     /**
      * A folder whose key is held: its link id, the key itself, and the `NodeHashKey` its children's names are hashed
      * under.
@@ -66,6 +77,12 @@ class ProtonDriveSource(
                 "the share $shareId is locked: its key needs the address password, which this mount does not hold",
             )
         }
+        if (share.volumeId.isEmpty()) {
+            throw ProtonDriveError.Malformed(
+                "the share $shareId came back without a volume id, so its event log cannot be addressed",
+            )
+        }
+        shareVolumeId = share.volumeId
         val split = keyring.unlockChild(
             parent = signer,
             lockedKey = share.key.encodeToByteArray(),

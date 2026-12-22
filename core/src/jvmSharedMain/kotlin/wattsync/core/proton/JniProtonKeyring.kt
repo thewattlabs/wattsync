@@ -1,0 +1,104 @@
+package wattsync.core.proton
+
+import wattsync.crypto.ProtonKeyringNative
+
+/** [ProtonKeyring] on the Rust core, through `ProtonKeyringNative`. */
+class JniProtonKeyring : ProtonKeyring {
+    private var id: Long = ProtonKeyringNative.newKeyring()
+
+    override fun unlock(lockedKey: ByteArray, passphrase: ByteArray): ProtonKeyHandle =
+        handle("the key") { ProtonKeyringNative.unlock(id, lockedKey, passphrase) }
+
+    override fun unlockChild(
+        parent: ProtonKeyHandle,
+        lockedKey: ByteArray,
+        encryptedPassphrase: ByteArray,
+        passphraseSignature: ByteArray,
+        signer: ProtonKeyHandle,
+    ): ProtonKeyHandle = handle("the child key") {
+        ProtonKeyringNative.unlockChild(
+            id,
+            parent.value,
+            lockedKey,
+            encryptedPassphrase,
+            passphraseSignature,
+            signer.value,
+        )
+    }
+
+    override fun decryptName(
+        parent: ProtonKeyHandle,
+        encryptedName: ByteArray,
+        signer: ProtonKeyHandle,
+    ): String = text("the name") {
+        ProtonKeyringNative.decryptName(id, parent.value, encryptedName, signer.value)
+    }
+
+    override fun unwrapContentKey(
+        node: ProtonKeyHandle,
+        contentKeyPacket: String,
+    ): ProtonContentKey = ProtonKeyJson.contentKey(
+        text("the content key") {
+            ProtonKeyringNative.unwrapContentKey(
+                id,
+                node.value,
+                contentKeyPacket.encodeToByteArray(),
+            )
+        },
+    )
+
+    override fun decryptXattr(
+        node: ProtonKeyHandle,
+        encryptedXattr: ByteArray,
+        signer: ProtonKeyHandle,
+    ): ProtonExtendedAttributes = ProtonKeyJson.attributes(
+        text("the extended attributes") {
+            ProtonKeyringNative.decryptXattr(id, node.value, encryptedXattr, signer.value)
+        },
+    )
+
+    override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray = try {
+        ProtonKeyringNative.publicKeyArmor(id, handle.value)
+            ?: throw ProtonKeyException("the public key of ${handle} returned nothing")
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "the public key of ${handle} could not be read", e)
+    }
+
+    override fun fingerprint(handle: ProtonKeyHandle): String = text("the fingerprint") {
+        ProtonKeyringNative.fingerprint(id, handle.value)
+    }
+
+    override fun close(handle: ProtonKeyHandle): Boolean = try {
+        ProtonKeyringNative.closeHandle(id, handle.value)
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "${handle} could not be closed", e)
+    }
+
+    override val handleCount: Int
+        get() = try {
+            ProtonKeyringNative.handleCount(id)
+        } catch (e: IllegalStateException) {
+            throw ProtonKeyException(e.message ?: "the keyring's keys could not be counted", e)
+        }
+
+    override fun close() {
+        val closing = id
+        if (closing == 0L) {
+            return
+        }
+        id = 0
+        ProtonKeyringNative.closeKeyring(closing)
+    }
+
+    private fun handle(what: String, call: () -> Long): ProtonKeyHandle = try {
+        ProtonKeyHandle(call())
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "$what could not be unlocked", e)
+    }
+
+    private fun text(what: String, call: () -> ByteArray?): String = try {
+        call()?.decodeToString() ?: throw ProtonKeyException("$what returned nothing")
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "$what could not be read", e)
+    }
+}

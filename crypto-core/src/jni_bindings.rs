@@ -1,7 +1,7 @@
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass};
 use jni::strings::JNIString;
-use jni::sys::{jboolean, jint, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::{jni_str, Env, EnvUnowned};
 
 use crate::filen;
@@ -68,10 +68,10 @@ fn respond_string<'local>(
 ///
 /// The pending exception is handed back as an error so the policy that finishes the native method
 /// sees it already thrown and does not replace it with its own `RuntimeException`.
-fn fail<'local>(
+fn fail<'local, T>(
     env: &mut Env<'local>,
     error: crate::error::CryptoError,
-) -> jni::errors::Result<JByteArray<'local>> {
+) -> jni::errors::Result<T> {
     let _ = env.throw_new(
         jni_str!("java/lang/IllegalStateException"),
         JNIString::new(error.to_string()),
@@ -1064,6 +1064,282 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_publicKeyArmor<'loca
             };
             match proton::public_key_armor(&locked_key, &passphrase) {
                 Ok(armor) => to_jbyte_array(env, &armor),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The keyring surface: keys are unlocked once, then named by handle.
+///
+/// Nothing here answers private key material. A keyring is an id, a key is a handle, and the keys themselves live in
+/// `proton::keyring`, so a caller cannot hold one, log one, or hand one back. A handle that was closed is refused with
+/// "no key is held under handle N" rather than silently naming whatever key came after it.
+fn handle_of(value: jlong) -> proton::KeyHandle {
+    proton::KeyHandle::from_value(value as u64)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_newKeyring<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jlong> {
+            match proton::registry::create() {
+                Ok(id) => Ok(id as jlong),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Drop a keyring, wiping every key it still holds.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_closeKeyring<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jboolean> {
+            match proton::registry::drop_keyring(keyring as u64) {
+                Ok(dropped) => Ok(if dropped { JNI_TRUE } else { JNI_FALSE }),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_unlock<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    locked_key: JByteArray<'local>,
+    passphrase: JByteArray<'local>,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jlong> {
+            let locked_key = match get_bytes(env, &locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let passphrase = match get_bytes(env, &passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.unlock(&locked_key, &passphrase)
+            }) {
+                Ok(handle) => Ok(handle.value() as jlong),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_unlockChild<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    parent: jlong,
+    locked_key: JByteArray<'local>,
+    encrypted_passphrase: JByteArray<'local>,
+    passphrase_signature: JByteArray<'local>,
+    signer: jlong,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jlong> {
+            let locked_key = match get_bytes(env, &locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let encrypted_passphrase = match get_bytes(env, &encrypted_passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let passphrase_signature = match get_bytes(env, &passphrase_signature) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.unlock_child(
+                    handle_of(parent),
+                    &locked_key,
+                    &encrypted_passphrase,
+                    &passphrase_signature,
+                    handle_of(signer),
+                )
+            }) {
+                Ok(handle) => Ok(handle.value() as jlong),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_decryptName<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    parent: jlong,
+    encrypted_name: JByteArray<'local>,
+    signer: jlong,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let encrypted_name = match get_bytes(env, &encrypted_name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.decrypt_name(handle_of(parent), &encrypted_name, handle_of(signer))
+            }) {
+                Ok(name) => to_jbyte_array(env, name.as_bytes()),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_unwrapContentKey<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    node: jlong,
+    content_key_packet: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let packet = match get_bytes(env, &content_key_packet) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let packet = match String::from_utf8(packet) {
+                Ok(value) => value,
+                Err(e) => {
+                    return fail(
+                        env,
+                        crate::error::CryptoError::InvalidInput(format!(
+                            "the content key packet is not text: {e}"
+                        )),
+                    )
+                }
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.unwrap_content_key(handle_of(node), &packet)
+            }) {
+                Ok(content_key) => {
+                    let json = proton::content_key_json(&content_key);
+                    to_jbyte_array(env, json.as_bytes())
+                }
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_decryptXattr<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    node: jlong,
+    encrypted_xattr: JByteArray<'local>,
+    signer: jlong,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let encrypted_xattr = match get_bytes(env, &encrypted_xattr) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.decrypt_xattr(handle_of(node), &encrypted_xattr, handle_of(signer))
+            }) {
+                Ok(attributes) => match serde_json::to_vec(&attributes) {
+                    Ok(json) => to_jbyte_array(env, &json),
+                    Err(e) => fail(
+                        env,
+                        crate::error::CryptoError::InvalidInput(format!(
+                            "the extension attributes could not be serialised: {e}"
+                        )),
+                    ),
+                },
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_publicKeyArmor<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    handle: jlong,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.public_key_armor(handle_of(handle))
+            }) {
+                Ok(armor) => to_jbyte_array(env, &armor),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_fingerprint<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    handle: jlong,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            match proton::registry::call(keyring as u64, |ring| ring.fingerprint(handle_of(handle)))
+            {
+                Ok(fingerprint) => to_jbyte_array(env, fingerprint.as_bytes()),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_closeHandle<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jboolean> {
+            match proton::registry::call(keyring as u64, |ring| Ok(ring.close(handle_of(handle)))) {
+                Ok(closed) => Ok(if closed { JNI_TRUE } else { JNI_FALSE }),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_handleCount<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+) -> jint {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jint> {
+            match proton::registry::call(keyring as u64, |ring| Ok(ring.len())) {
+                Ok(count) => Ok(count as jint),
                 Err(e) => fail(env, e),
             }
         })

@@ -33,11 +33,19 @@
 //! `wasm_bindings`, a feature each). The two halves of [`unlock_child_key`] deliberately do not: a binding for each would
 //! let a caller recover a passphrase without ever verifying it, which is the check that makes the unlock authentic.
 //!
+//! These functions take key material per call, which is right for one unlock and wrong for a tree walk. [`ProtonKeyring`] is
+//! the other shape: it keeps each unlocked key and names it by a [`KeyHandle`], so a parent is unlocked once and its
+//! children are reached through it without the key travelling anywhere.
+//!
 //! Unlocking is done by rPGP (`pgp`), not by a parser of our own: a secret-key packet is a format with
 //! twenty years of variants (checksum types, S2K flavours, AEAD for v6) and a hand-rolled reader would
 //! be a liability. What this module adds is Proton's passphrase derivation and the two rules that make
 //! an unlock a *verified* unlock rather than a hopeful one: the private material has to match the
 //! public key, and the key's own bindings have to verify.
+
+mod keyring;
+
+pub use keyring::{registry, KeyHandle, ProtonKeyring};
 
 use hmac::{Hmac, KeyInit, Mac};
 use pgp::composed::{
@@ -213,10 +221,29 @@ pub fn unlock_child_key(
     parent_passphrase: &[u8],
     signer_public_key: &[u8],
 ) -> Result<String, CryptoError> {
-    let passphrase =
-        decrypt_node_passphrase(encrypted_passphrase, parent_locked_armor, parent_passphrase)?;
-    verify_passphrase_signature(passphrase_signature, &passphrase, signer_public_key)?;
-    unlock_private_key(locked_armor, &passphrase)
+    let parent = unlocked_key(parent_locked_armor, parent_passphrase)?;
+    let signer = public_key(signer_public_key)?;
+    let child = unlock_child_with(
+        &parent,
+        locked_armor,
+        encrypted_passphrase,
+        passphrase_signature,
+        &signer,
+    )?;
+    Ok(fingerprint(&child))
+}
+
+/// [`unlock_child_key`] with the parent key and the signer already parsed.
+pub(super) fn unlock_child_with(
+    parent: &SignedSecretKey,
+    locked_armor: &[u8],
+    encrypted_passphrase: &[u8],
+    passphrase_signature: &[u8],
+    signer: &SignedPublicKey,
+) -> Result<SignedSecretKey, CryptoError> {
+    let passphrase = passphrase_from_parent(parent, encrypted_passphrase)?;
+    verify_signature_with(passphrase_signature, &passphrase, signer)?;
+    unlocked_key(locked_armor, &passphrase)
 }
 
 /// Decrypt a child key's passphrase with the key above it.
@@ -229,13 +256,21 @@ pub fn decrypt_node_passphrase(
     parent_passphrase: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let parent = unlocked_key(parent_locked_armor, parent_passphrase)?;
+    passphrase_from_parent(&parent, encrypted_passphrase)
+}
+
+/// [`decrypt_node_passphrase`] with the parent key already unlocked.
+pub(super) fn passphrase_from_parent(
+    parent: &SignedSecretKey,
+    encrypted_passphrase: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let armored = std::str::from_utf8(encrypted_passphrase).map_err(|_| {
         CryptoError::InvalidInput("the encrypted passphrase is not UTF-8".to_string())
     })?;
     let (message, _headers) = Message::from_string(armored).map_err(|e| {
         CryptoError::InvalidInput(format!("the encrypted passphrase is not a message: {e}"))
     })?;
-    let mut decrypted = message.decrypt(&Password::empty(), &parent).map_err(|e| {
+    let mut decrypted = message.decrypt(&Password::empty(), parent).map_err(|e| {
         CryptoError::Decryption(format!(
             "the passphrase was not encrypted to this key, which means this is the wrong key for \
                  this node rather than merely the wrong passphrase: {e}"
@@ -257,15 +292,24 @@ pub fn verify_passphrase_signature(
     passphrase: &[u8],
     signer_public_key: &[u8],
 ) -> Result<(), CryptoError> {
+    let signer = public_key(signer_public_key)?;
+    verify_signature_with(signature, passphrase, &signer)
+}
+
+/// [`verify_passphrase_signature`] with the signer already parsed.
+pub(super) fn verify_signature_with(
+    signature: &[u8],
+    passphrase: &[u8],
+    signer: &SignedPublicKey,
+) -> Result<(), CryptoError> {
     let armored_signature = std::str::from_utf8(signature).map_err(|_| {
         CryptoError::InvalidInput("the passphrase signature is not UTF-8".to_string())
     })?;
     let (detached, _headers) = DetachedSignature::from_string(armored_signature).map_err(|e| {
         CryptoError::InvalidInput(format!("the passphrase signature does not parse: {e}"))
     })?;
-    let signer = public_key(signer_public_key)?;
 
-    if detached.verify(&signer, passphrase).is_ok() {
+    if detached.verify(signer, passphrase).is_ok() {
         return Ok(());
     }
     for subkey in &signer.public_subkeys {
@@ -290,12 +334,22 @@ pub fn decrypt_name(
     signer_public_key: &[u8],
 ) -> Result<String, CryptoError> {
     let parent = unlocked_key(parent_locked_armor, parent_passphrase)?;
+    let signer = public_key(signer_public_key)?;
+    decrypt_name_with(&parent, encrypted_name, &signer)
+}
+
+/// [`decrypt_name`] with the parent key and the signer already parsed.
+pub(super) fn decrypt_name_with(
+    parent: &SignedSecretKey,
+    encrypted_name: &[u8],
+    signer: &SignedPublicKey,
+) -> Result<String, CryptoError> {
     let armored = std::str::from_utf8(encrypted_name)
         .map_err(|_| CryptoError::InvalidInput("the encrypted name is not UTF-8".to_string()))?;
     let (message, _headers) = Message::from_string(armored).map_err(|e| {
         CryptoError::InvalidInput(format!("the encrypted name is not a message: {e}"))
     })?;
-    let mut decrypted = message.decrypt(&Password::empty(), &parent).map_err(|e| {
+    let mut decrypted = message.decrypt(&Password::empty(), parent).map_err(|e| {
         CryptoError::Decryption(format!("the name was not encrypted to this key: {e}"))
     })?;
 
@@ -303,8 +357,7 @@ pub fn decrypt_name(
         .as_data_string()
         .map_err(|e| CryptoError::InvalidInput(format!("the name holds no text: {e}")))?;
 
-    let signer = public_key(signer_public_key)?;
-    decrypted.verify(&signer).map_err(|e| {
+    decrypted.verify(signer).map_err(|e| {
         CryptoError::InvalidInput(format!(
             "the name is not signed by the address key this node names: {e}"
         ))
@@ -382,9 +435,17 @@ pub fn unwrap_content_key(
     node_locked_key: &[u8],
     node_passphrase: &[u8],
 ) -> Result<ContentKey, CryptoError> {
+    let node = unlocked_key(node_locked_key, node_passphrase)?;
+    unwrap_content_key_with(&node, content_key_packet_base64)
+}
+
+/// [`unwrap_content_key`] with the node key already unlocked.
+pub(super) fn unwrap_content_key_with(
+    node: &SignedSecretKey,
+    content_key_packet_base64: &str,
+) -> Result<ContentKey, CryptoError> {
     let packet_bytes = decode_base64(content_key_packet_base64)?;
     let values = first_pkesk(&packet_bytes)?;
-    let node = unlocked_key(node_locked_key, node_passphrase)?;
 
     let mut failure: Option<CryptoError> = None;
     let primary: &dyn DecryptionKey = &node.primary_key;
@@ -517,13 +578,23 @@ impl ExtendedAttributes {
         signer_public_key: &[u8],
     ) -> Result<Self, CryptoError> {
         let node = unlocked_key(node_locked_key, node_passphrase)?;
+        let signer = public_key(signer_public_key)?;
+        Self::decrypt_with(&node, encrypted_xattr, &signer)
+    }
+
+    /// [`ExtendedAttributes::decrypt`] with the node key and the signer already parsed.
+    pub(super) fn decrypt_with(
+        node: &SignedSecretKey,
+        encrypted_xattr: &[u8],
+        signer: &SignedPublicKey,
+    ) -> Result<Self, CryptoError> {
         let armored = std::str::from_utf8(encrypted_xattr).map_err(|_| {
             CryptoError::InvalidInput("the extension attributes are not UTF-8".to_string())
         })?;
         let (message, _headers) = Message::from_string(armored).map_err(|e| {
             CryptoError::InvalidInput(format!("the extension attributes are not a message: {e}"))
         })?;
-        let mut decrypted = message.decrypt(&Password::empty(), &node).map_err(|e| {
+        let mut decrypted = message.decrypt(&Password::empty(), node).map_err(|e| {
             CryptoError::Decryption(format!(
                 "the extension attributes were not encrypted to this node key: {e}"
             ))
@@ -532,8 +603,7 @@ impl ExtendedAttributes {
             CryptoError::InvalidInput(format!("the extension attributes hold no text: {e}"))
         })?;
 
-        let signer = public_key(signer_public_key)?;
-        decrypted.verify(&signer).map_err(|e| {
+        decrypted.verify(signer).map_err(|e| {
             CryptoError::InvalidInput(format!(
                 "the extension attributes are not signed by the address key this node names: {e}"
             ))
@@ -560,7 +630,30 @@ fn public_key(armor: &[u8]) -> Result<SignedPublicKey, CryptoError> {
     Ok(public)
 }
 
-fn fingerprint(key: &SignedSecretKey) -> String {
+pub(super) fn public_key_of(key: &SignedSecretKey) -> SignedPublicKey {
+    key.to_public_key()
+}
+
+/// Parse a secret key that carries no passphrase — the form the keyring keeps.
+pub(super) fn parse_unlocked(armor: &[u8]) -> Result<SignedSecretKey, CryptoError> {
+    let text = std::str::from_utf8(armor)
+        .map_err(|_| CryptoError::InvalidInput("the armored key is not UTF-8".to_string()))?;
+    let (key, _headers) = SignedSecretKey::from_string(text)
+        .map_err(|e| CryptoError::InvalidInput(format!("armored key: {e}")))?;
+    key.verify_bindings().map_err(|e| {
+        CryptoError::InvalidInput(format!("the key's own bindings do not verify: {e}"))
+    })?;
+    Ok(key)
+}
+
+/// The armor a keyring entry holds: the private key with its passphrase removed.
+pub(super) fn armor_unlocked(key: &SignedSecretKey) -> Result<Vec<u8>, CryptoError> {
+    key.to_armored_bytes(None.into()).map_err(|e| {
+        CryptoError::InvalidInput(format!("the unlocked key could not be armored: {e}"))
+    })
+}
+
+pub(super) fn fingerprint(key: &SignedSecretKey) -> String {
     hex::encode(key.primary_key.fingerprint().as_bytes())
 }
 
@@ -568,7 +661,10 @@ fn fingerprint(key: &SignedSecretKey) -> String {
 ///
 /// The bindings are verified after the passphrase is removed, so a key whose subkeys do not really
 /// belong to it is refused rather than trusted.
-fn unlocked_key(locked_armor: &[u8], passphrase: &[u8]) -> Result<SignedSecretKey, CryptoError> {
+pub(super) fn unlocked_key(
+    locked_armor: &[u8],
+    passphrase: &[u8],
+) -> Result<SignedSecretKey, CryptoError> {
     let armored = std::str::from_utf8(locked_armor)
         .map_err(|_| CryptoError::InvalidInput("the armored key is not UTF-8".to_string()))?;
     let (mut key, _headers) = SignedSecretKey::from_string(armored)
@@ -605,7 +701,7 @@ mod tests {
     use serde_json::Value;
 
     fn vector() -> Value {
-        serde_json::from_str(include_str!("../tests/vectors/proton/user-key.json")).unwrap()
+        serde_json::from_str(include_str!("../../tests/vectors/proton/user-key.json")).unwrap()
     }
 
     fn field<'a>(vector: &'a Value, name: &str) -> &'a str {
@@ -696,7 +792,7 @@ mod tests {
     }
 
     fn address_vector() -> Value {
-        serde_json::from_str(include_str!("../tests/vectors/proton/address-key.json")).unwrap()
+        serde_json::from_str(include_str!("../../tests/vectors/proton/address-key.json")).unwrap()
     }
 
     #[test]
@@ -820,11 +916,11 @@ mod tests {
 
     fn vector_from(name: &str) -> Value {
         let text = match name {
-            "share-key" => include_str!("../tests/vectors/proton/share-key.json"),
-            "link-key" => include_str!("../tests/vectors/proton/link-key.json"),
-            "node-key" => include_str!("../tests/vectors/proton/node-key.json"),
-            "name" => include_str!("../tests/vectors/proton/name.json"),
-            "content-key" => include_str!("../tests/vectors/proton/content-key.json"),
+            "share-key" => include_str!("../../tests/vectors/proton/share-key.json"),
+            "link-key" => include_str!("../../tests/vectors/proton/link-key.json"),
+            "node-key" => include_str!("../../tests/vectors/proton/node-key.json"),
+            "name" => include_str!("../../tests/vectors/proton/name.json"),
+            "content-key" => include_str!("../../tests/vectors/proton/content-key.json"),
             other => panic!("no such vector: {other}"),
         };
         serde_json::from_str(text).unwrap()
@@ -1043,7 +1139,7 @@ mod tests {
     }
 
     fn xattr_vector() -> Value {
-        serde_json::from_str(include_str!("../tests/vectors/proton/xattr.json")).unwrap()
+        serde_json::from_str(include_str!("../../tests/vectors/proton/xattr.json")).unwrap()
     }
 
     fn signer_of(vector: &Value) -> String {

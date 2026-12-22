@@ -1,0 +1,187 @@
+package wattsync.core.proton
+
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+
+/**
+ * The keyring as the app reaches it: a whole tree unlocked through handles, with no key material crossing the boundary
+ * in either direction.
+ */
+class ProtonKeyringJniTest {
+    private val tree = vector("drive-tree")
+    private val name = vector("name")
+    private val contentKey = vector("content-key")
+    private val xattr = vector("xattr")
+
+    private fun vector(name: String) = Json.parseToJsonElement(
+        File(
+            System.getProperty("wattsync.projectRoot"),
+            "crypto-core/tests/vectors/proton/$name.json",
+        ).readText(),
+    ).jsonObject
+
+    private fun JsonObject.text(vararg path: String): String {
+        var node: JsonObject = this
+        for (step in path.dropLast(1)) {
+            node = node.getValue(step).jsonObject
+        }
+        return node.getValue(path.last()).jsonPrimitive.content
+    }
+
+    private fun ProtonKeyring.unlockAddress(vector: JsonObject): ProtonKeyHandle = unlock(
+        vector.text("address", "lockedKey").encodeToByteArray(),
+        vector.text("address", "passphrase").encodeToByteArray(),
+    )
+
+    @Test
+    fun aTreeWalksThroughHandlesFromTheAddressKeyDown() {
+        JniProtonKeyring().use { ring ->
+            val address = ring.unlockAddress(tree)
+            val share = ring.unlockChild(
+                address,
+                tree.text("share", "lockedKey").encodeToByteArray(),
+                tree.text("share", "encryptedPassphrase").encodeToByteArray(),
+                tree.text("share", "passphraseSignature").encodeToByteArray(),
+                address,
+            )
+            assertEquals(tree.text("share", "fingerprintHex"), ring.fingerprint(share))
+
+            val root = tree.getValue("nodes").jsonArray.first().jsonObject
+            val node = ring.unlockChild(
+                share,
+                root.text("nodeKey").encodeToByteArray(),
+                root.text("nodePassphrase").encodeToByteArray(),
+                root.text("nodePassphraseSignature").encodeToByteArray(),
+                address,
+            )
+
+            assertEquals(root.text("fingerprintHex"), ring.fingerprint(node))
+            assertEquals(3, ring.handleCount)
+            assertEquals(root.text("name"), ring.decryptName(share, root.text("nameEncrypted").encodeToByteArray(), address))
+        }
+    }
+
+    @Test
+    fun aNameDecryptsThroughItsParentsHandle() {
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(name)
+            val parent = ring.unlock(
+                name.text("parent", "lockedKey").encodeToByteArray(),
+                name.text("parent", "passphrase").encodeToByteArray(),
+            )
+
+            for (case in name.getValue("cases").jsonArray) {
+                assertEquals(
+                    case.jsonObject.text("plaintext"),
+                    ring.decryptName(
+                        parent,
+                        case.jsonObject.text("encryptedName").encodeToByteArray(),
+                        signer,
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun aContentKeyAndItsAttributesComeBackThroughHandles() {
+        JniProtonKeyring().use { ring ->
+            val node = ring.unlock(
+                contentKey.text("node", "lockedKey").encodeToByteArray(),
+                contentKey.text("node", "passphrase").encodeToByteArray(),
+            )
+            val unwrapped = ring.unwrapContentKey(node, contentKey.text("contentKeyPacket"))
+
+            assertEquals(contentKey.text("sessionKeyAlgorithm"), unwrapped.algorithm)
+            assertEquals(
+                contentKey.text("sessionKeyHex"),
+                unwrapped.data.joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') },
+            )
+        }
+
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(xattr)
+            val node = ring.unlock(
+                xattr.text("node", "lockedKey").encodeToByteArray(),
+                xattr.text("node", "passphrase").encodeToByteArray(),
+            )
+            val attributes = ring.decryptXattr(
+                node,
+                xattr.text("matching", "encryptedXattr").encodeToByteArray(),
+                signer,
+            )
+
+            assertEquals(xattr.getValue("matching").jsonObject.getValue("sizeBytes").jsonPrimitive.long, attributes.sizeBytes)
+            assertEquals(xattr.text("matching", "modificationTime"), attributes.modificationTime)
+        }
+    }
+
+    @Test
+    fun aClosedHandleIsRefusedRatherThanNamingAnotherKey() {
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(name)
+            val parent = ring.unlock(
+                name.text("parent", "lockedKey").encodeToByteArray(),
+                name.text("parent", "passphrase").encodeToByteArray(),
+            )
+            assertTrue(ring.close(signer), "closing a known handle answers true")
+            assertFalse(ring.close(signer), "closing it again has nothing to wipe")
+            assertEquals(1, ring.handleCount)
+
+            val failure = assertFailsWith<ProtonKeyException> {
+                ring.decryptName(
+                    parent,
+                    name.getValue("cases").jsonArray.first().jsonObject.text("encryptedName").encodeToByteArray(),
+                    signer,
+                )
+            }
+            assertTrue(
+                failure.message.orEmpty().contains("no key is held under handle"),
+                "the refusal must name the handle: ${failure.message}",
+            )
+
+            val fresh = ring.unlockAddress(name)
+            assertNotEquals(signer.value, fresh.value, "a handle must never name a second key")
+        }
+    }
+
+    @Test
+    fun aKeyringThatWasClosedRefusesEveryCall() {
+        val ring = JniProtonKeyring()
+        ring.unlockAddress(name)
+        ring.close()
+
+        assertFailsWith<ProtonKeyException> {
+            ring.unlock(
+                name.text("parent", "lockedKey").encodeToByteArray(),
+                name.text("parent", "passphrase").encodeToByteArray(),
+            )
+        }
+        ring.close()
+    }
+
+    @Test
+    fun noKeyringCallAnswersPrivateKeyMaterial() {
+        val material = ProtonKeyring::class.java.methods
+            .filter { it.returnType == ByteArray::class.java }
+            .map { it.name }
+            .toSet()
+
+        assertEquals(
+            setOf("publicKeyArmor"),
+            material,
+            "the only bytes a keyring may answer are a public key's: every other call names a handle",
+        )
+    }
+}

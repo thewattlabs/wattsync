@@ -2,12 +2,19 @@ use std::fmt;
 
 #[derive(Debug)]
 pub enum CryptoError {
-    InvalidKeyLength { expected: usize, actual: usize },
+    InvalidKeyLength {
+        expected: usize,
+        actual: usize,
+    },
     InvalidInput(String),
     Kdf(String),
     Encryption(String),
     Decryption(String),
     InvalidCiphertext(String),
+    /// No key is held under this handle: it was never issued by this registry, or it was closed.
+    UnknownHandle(u64),
+    /// No keyring is held under this id: it was never created, or it was dropped.
+    UnknownKeyring(u64),
 }
 
 impl fmt::Display for CryptoError {
@@ -24,6 +31,12 @@ impl fmt::Display for CryptoError {
             CryptoError::Encryption(msg) => write!(f, "encryption failed: {msg}"),
             CryptoError::Decryption(msg) => write!(f, "decryption failed: {msg}"),
             CryptoError::InvalidCiphertext(msg) => write!(f, "invalid ciphertext: {msg}"),
+            CryptoError::UnknownHandle(handle) => {
+                write!(f, "no key is held under handle {handle}")
+            }
+            CryptoError::UnknownKeyring(id) => {
+                write!(f, "no keyring is held under id {id}")
+            }
         }
     }
 }

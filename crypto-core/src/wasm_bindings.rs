@@ -3,6 +3,7 @@ use wasm_bindgen::prelude::*;
 use crate::error::CryptoError;
 use crate::filen;
 use crate::proton;
+use crate::proton::KeyHandle;
 use crate::srp;
 use crate::vault;
 use crate::vault::names;
@@ -381,4 +382,125 @@ pub fn proton_decrypt_xattr(
 #[wasm_bindgen]
 pub fn proton_public_key_armor(locked_key: &[u8], passphrase: &[u8]) -> Result<Vec<u8>, JsError> {
     proton::public_key_armor(locked_key, passphrase).map_err(to_js_error)
+}
+
+/// The keyring over the Wasm boundary: keys are unlocked once, then named by handle.
+///
+/// Nothing here answers private key material. A handle means nothing outside this object, and a closed handle is
+/// refused rather than naming whatever key came after it.
+#[wasm_bindgen]
+pub struct WasmKeyring {
+    inner: crate::proton::ProtonKeyring,
+}
+
+impl Default for WasmKeyring {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[wasm_bindgen]
+impl WasmKeyring {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            inner: crate::proton::ProtonKeyring::new(),
+        }
+    }
+
+    pub fn unlock(&mut self, locked_key: &[u8], passphrase: &[u8]) -> Result<u64, JsError> {
+        self.inner
+            .unlock(locked_key, passphrase)
+            .map(|handle| handle.value())
+            .map_err(to_js_error)
+    }
+
+    pub fn unlock_child(
+        &mut self,
+        parent: u64,
+        locked_key: &[u8],
+        encrypted_passphrase: &[u8],
+        passphrase_signature: &[u8],
+        signer: u64,
+    ) -> Result<u64, JsError> {
+        self.inner
+            .unlock_child(
+                KeyHandle::from_value(parent),
+                locked_key,
+                encrypted_passphrase,
+                passphrase_signature,
+                KeyHandle::from_value(signer),
+            )
+            .map(|handle| handle.value())
+            .map_err(to_js_error)
+    }
+
+    pub fn decrypt_name(
+        &self,
+        parent: u64,
+        encrypted_name: &[u8],
+        signer: u64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .decrypt_name(
+                KeyHandle::from_value(parent),
+                encrypted_name,
+                KeyHandle::from_value(signer),
+            )
+            .map_err(to_js_error)
+    }
+
+    pub fn unwrap_content_key(
+        &self,
+        node: u64,
+        content_key_packet: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
+        let packet = to_string(content_key_packet)?;
+        self.inner
+            .unwrap_content_key(KeyHandle::from_value(node), &packet)
+            .map(|content_key| proton::content_key_json(&content_key).into_bytes())
+            .map_err(to_js_error)
+    }
+
+    pub fn decrypt_xattr(
+        &self,
+        node: u64,
+        encrypted_xattr: &[u8],
+        signer: u64,
+    ) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .decrypt_xattr(
+                KeyHandle::from_value(node),
+                encrypted_xattr,
+                KeyHandle::from_value(signer),
+            )
+            .and_then(|attributes| {
+                serde_json::to_vec(&attributes).map_err(|e| {
+                    CryptoError::InvalidInput(format!(
+                        "the extension attributes could not be serialised: {e}"
+                    ))
+                })
+            })
+            .map_err(to_js_error)
+    }
+
+    pub fn public_key_armor(&self, handle: u64) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .public_key_armor(KeyHandle::from_value(handle))
+            .map_err(to_js_error)
+    }
+
+    pub fn fingerprint(&self, handle: u64) -> Result<String, JsError> {
+        self.inner
+            .fingerprint(KeyHandle::from_value(handle))
+            .map_err(to_js_error)
+    }
+
+    pub fn close_handle(&mut self, handle: u64) -> bool {
+        self.inner.close(KeyHandle::from_value(handle))
+    }
+
+    pub fn handle_count(&self) -> usize {
+        self.inner.len()
+    }
 }

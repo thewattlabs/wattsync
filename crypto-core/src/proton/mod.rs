@@ -43,8 +43,10 @@
 //! an unlock a *verified* unlock rather than a hopeful one: the private material has to match the
 //! public key, and the key's own bindings have to verify.
 
+pub mod block;
 mod keyring;
 
+pub use block::verify_block;
 pub use keyring::{registry, KeyHandle, ProtonKeyring};
 
 use hmac::{Hmac, KeyInit, Mac};

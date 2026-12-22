@@ -523,6 +523,70 @@ mod tests {
     }
 
     #[test]
+    fn a_node_key_belonging_to_another_link_is_refused() {
+        let tree = vector("drive-tree");
+        let mut ring = ProtonKeyring::new();
+        let address = unlock_address(&mut ring, &tree);
+        let share = ring
+            .unlock_child(
+                address,
+                text(&tree, &["share", "lockedKey"]).as_bytes(),
+                text(&tree, &["share", "encryptedPassphrase"]).as_bytes(),
+                text(&tree, &["share", "passphraseSignature"]).as_bytes(),
+                address,
+            )
+            .unwrap();
+        let root = &tree["nodes"][0];
+        let root_key = ring
+            .unlock_child(
+                share,
+                text(root, &["nodeKey"]).as_bytes(),
+                text(root, &["nodePassphrase"]).as_bytes(),
+                text(root, &["nodePassphraseSignature"]).as_bytes(),
+                address,
+            )
+            .unwrap();
+        let file = &tree["nodes"][2];
+
+        let failure = ring
+            .unlock_child(
+                root_key,
+                text(file, &["nodeKey"]).as_bytes(),
+                text(file, &["nodePassphrase"]).as_bytes(),
+                text(file, &["nodePassphraseSignature"]).as_bytes(),
+                address,
+            )
+            .expect_err("a passphrase encrypted to another link must not open this key");
+
+        assert!(
+            matches!(failure, CryptoError::Decryption(_)),
+            "the wrong parent is a decryption failure, not a signature one: {failure}"
+        );
+        assert_eq!(3, ring.len(), "a refused unlock keeps nothing");
+    }
+
+    #[test]
+    fn a_truncated_key_packet_is_refused_rather_than_panicking() {
+        let tree = vector("drive-tree");
+        let mut ring = ProtonKeyring::new();
+        let armor = text(&tree, &["share", "lockedKey"]).as_bytes();
+        let cut = &armor[..armor.len() / 2];
+
+        let failure = ring
+            .unlock(cut, text(&tree, &["share", "passphrase"]).as_bytes())
+            .expect_err("half a key is not a key");
+
+        assert!(
+            matches!(
+                failure,
+                CryptoError::Decryption(_) | CryptoError::InvalidInput(_)
+            ),
+            "a truncated packet is reported, not guessed at: {failure}"
+        );
+        assert!(ring.is_empty(), "nothing is held after a refused unlock");
+    }
+
+    #[test]
     fn the_public_half_of_a_held_key_is_the_one_a_check_takes() {
         let name = vector("name");
         let mut ring = ProtonKeyring::new();

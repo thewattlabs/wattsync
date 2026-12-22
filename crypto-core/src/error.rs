@@ -15,6 +15,8 @@ pub enum CryptoError {
     UnknownHandle(u64),
     /// No keyring is held under this id: it was never created, or it was dropped.
     UnknownKeyring(u64),
+    /// A downloaded block does not hash to the digest its revision declared.
+    BlockDigestMismatch,
 }
 
 impl fmt::Display for CryptoError {
@@ -37,6 +39,10 @@ impl fmt::Display for CryptoError {
             CryptoError::UnknownKeyring(id) => {
                 write!(f, "no keyring is held under id {id}")
             }
+            CryptoError::BlockDigestMismatch => write!(
+                f,
+                "the block does not match the digest its revision declared"
+            ),
         }
     }
 }

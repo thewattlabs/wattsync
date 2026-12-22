@@ -62,6 +62,16 @@ interface ProtonKeyring : AutoCloseable {
         name: String,
     ): String
 
+    /**
+     * Whether [encrypted] hashes to [declaredDigest], the base64 SHA-256 a revision declares beside a block.
+     *
+     * This is the one question here that needs no key: Proton records the digest over the block's *ciphertext*, so a
+     * transfer can be checked before anything is decrypted. It is answered in the library so that the digest and the
+     * comparison live next to the rest of the crypto, and so a block that arrived truncated is refused instead of being
+     * handed on to be decrypted into garbage.
+     */
+    fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean
+
     fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray
 
     fun fingerprint(handle: ProtonKeyHandle): String

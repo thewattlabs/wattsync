@@ -57,6 +57,17 @@ object ProtonKeyringNative {
      * The folder's `NodeHashKey` is a symmetric secret no caller has any use for on its own, so what crosses here is the
      * encrypted key and the name, and what comes back is the hex digest the service stores.
      */
+    /**
+     * Whether a block's bytes hash to the digest its revision declares.
+     *
+     * The one call here that needs no keyring: Proton's `Block.Hash` is the SHA-256 of the ciphertext, so verifying it
+     * takes no secret — and it belongs in the library with the rest of the crypto rather than in a Kotlin digest.
+     */
+    @JvmStatic external fun verifyBlock(
+        declaredDigest: ByteArray,
+        block: ByteArray,
+    ): Boolean
+
     @JvmStatic external fun lookupHash(
         keyring: Long,
         folder: Long,

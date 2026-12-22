@@ -1,0 +1,38 @@
+{
+  "Shares": [
+    {
+      "ShareID": "share-1",
+      "Type": 1,
+      "LinkID": "root-link",
+      "LinkType": 1,
+      "Locked": false,
+      "VolumeID": "volume-1",
+      "Creator": "wattsync@example.com",
+      "PermissionsMask": 0,
+      "Flags": 1,
+      "BlockSize": 4096
+    }
+  ],
+  "Share": {
+    "ShareID": "share-1",
+    "Type": 1,
+    "LinkID": "root-link",
+    "LinkType": 1,
+    "Locked": false,
+    "VolumeID": "volume-1",
+    "Creator": "wattsync@example.com",
+    "PermissionsMask": 0,
+    "Flags": 1,
+    "BlockSize": 4096,
+    "Key": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nxYYEaynqkhYJKwYBBAHaRw8BAQdAQsx8QXvphDmwWUxKANOmt91xtVV522l6\noW2mkXiPFSL+CQMI1ODuKGM0OyVgflpXKlLcdYdOhx39riruBYnFqvSqvLfC\nvl4DKiC9EWJ2jM/VMoK4qHczguWQh5tKzeyhqqUjv4lcRQvQofBWIhu97hec\nHM0LRHJpdmUgc2hhcmXCwBEEExYKAIMFgmsp6pIDCwkHCRDqFTTJmHPwQEUU\nAAAAAAAcACBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnbjO2lIUn6Lkv\nokeDd4Ps/wtkSR/NEWRtFIJLXBQIRdIDFQoIBBYAAgECGQECmwMCHgEWIQTN\nFytfklgm3Z96+XjqFTTJmHPwQAAAY5sA/AvgeLi6Pux45iQIy7p9IP5wDMhX\noRr88J4Zts0rSF9XAQDgwJf1S+driNGyV782lzgIpk4JHMmerdLoZGrbRi2B\nC8eLBGsp6pISCisGAQQBl1UBBQEBB0CV/UFI4XYyAUQc7UDoiFeXuX7DcHT+\nHLICXT/6blSCAgMBCAf+CQMIpeHttxdJ9v1gy+qmwkpLD5P6mwasTGy3vE/l\nPuseOZDHMg93phUCVhvBGfFdjVRJg7aflzS0wECmA83PcaHtMU52zcT386b5\nS7ivUz2eO8K+BBgWCgBwBYJrKeqSCRDqFTTJmHPwQEUUAAAAAAAcACBzYWx0\nQG5vdGF0aW9ucy5vcGVucGdwanMub3JnamPJQ2wmNsjoqDXXPht8Mnej+y0n\nfj8YtPUti4+uvyECmwwWIQTNFytfklgm3Z96+XjqFTTJmHPwQAAAs+oA/j3H\nAPuNdR2vGU/Xli0vStYjozBExb+BhJQApF18rf38APwPN3C+00PjRbLNHDJg\n7lfySsaiCXCzAck2fFUn4KO4BQ==\n=6DTO\n-----END PGP PRIVATE KEY BLOCK-----\n",
+    "Passphrase": "-----BEGIN PGP MESSAGE-----\n\nwV4DSrDuD4oCUE8SAQdA9y/YQrN+jn7dGUzPV8b/VHEHmNWh7zupJH909cWJ\n10MwheyebM5bXwbZWZVKUJhaS4MNwJ9xwIBh1XEo6sif3U/qFn+/qP5ArjXf\nJkaSEeA30koBkut05Wm7nRjAFe6kLQcElfrbL3dDu69VolaY5X302rKhAVg2\n2Yr2JNBTS8HIcsZBKwNkqvZTfkMNb8+7zGrIrlZXFi21yk2k1w==\n=uEwn\n-----END PGP MESSAGE-----\n",
+    "PassphraseSignature": "-----BEGIN PGP SIGNATURE-----\n\nwrsEARYKAG0Fgmsp6s4JEOTuav1qp3g7RRQAAAAAABwAIHNhbHRAbm90YXRp\nb25zLm9wZW5wZ3Bqcy5vcmdpqycM6lXxhCVdtuM8vIyN6UJHNgaFaTwfaIeW\nE1GsxBYhBExHSzYqT2uC18D4b+Tuav1qp3g7AACIHAEApZ66mwYTvz8KONDv\nogztzpoVDR7cEcnCojODh3mUYRIA/13WxhHHrUwXrVylRN39c/njOcAlU47G\n3fFna9pULo0F\n-----END PGP SIGNATURE-----\n",
+    "AddressID": "address-1"
+  },
+  "Volume": {
+    "VolumeID": "volume-1",
+    "ShareID": "share-1",
+    "LinkID": "root-link",
+    "State": 1
+  }
+}

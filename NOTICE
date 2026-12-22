@@ -250,6 +250,11 @@ Test-scope only — NOT distributed in the app
   generate `crypto-core/tests/vectors/proton/user-key.json` (v3 `LockKey`/`Unlock`: key locking,
   unlocking and the reported fingerprint) and `proton/address-key.json` (2.11.1, the same steps for
   an address key); no code taken and nothing packaged.
+- clayliddell/proton-drive-go-sdk — MIT, Copyright (c) 2025 Proton AG. Read, not run: an independent
+  client of the same Drive API used to cross-check the field names of the bodies in
+  `crypto-core/tests/vectors/proton/drive/` (`/drive/blocks`, `/drive/v2/volumes/{id}/files`, the
+  revision commit body and the `XAttr` envelope). No code taken and nothing packaged; `go-proton-api`
+  above remains the primary source for the same shapes, and the two agree where they overlap.
 - ProtonMail/WebClients (GPL-3.0) and @protontech/crypto 2.2.0 (GPL-3.0) — run to generate
   `crypto-core/tests/vectors/proton/{share-key,link-key,node-key,name,content-key}.json`: the
   node-key hierarchy of `packages/shared/lib/keys/driveKeys.ts` at

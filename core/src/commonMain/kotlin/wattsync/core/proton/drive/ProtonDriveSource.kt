@@ -113,15 +113,29 @@ class ProtonDriveSource(
         }
     }
 
-    private fun decryptName(link: ProtonLinkDto, parent: Folder): String = try {
+    /**
+     * A link's name, decrypted with the key of the folder that holds it.
+     *
+     * The feed needs this for an event about a link the index has not placed yet, and the folder is named rather than the
+     * link because a name is encrypted to its parent's key — the link id is only what an error message is worth.
+     */
+    fun nameOf(parentUid: String, encryptedName: String, linkId: String = ""): String {
+        val parent = folders[parentUid] ?: throw notReached(parentUid)
+        return decryptName(encryptedName, parent, linkId)
+    }
+
+    private fun decryptName(link: ProtonLinkDto, parent: Folder): String =
+        decryptName(link.encryptedName, parent, link.linkId)
+
+    private fun decryptName(encryptedName: String, parent: Folder, linkId: String): String = try {
         keyring.decryptName(
             parent = parent.key,
-            encryptedName = link.encryptedName.encodeToByteArray(),
+            encryptedName = encryptedName.encodeToByteArray(),
             signer = signer,
         )
     } catch (e: ProtonKeyException) {
         throw ProtonDriveSourceException(
-            "the name of ${link.linkId} could not be read, so this tree cannot be listed safely: ${e.message}",
+            "the name of ${linkId.ifEmpty { "a link" }} could not be read, so this tree cannot be listed safely: ${e.message}",
             e,
         )
     }

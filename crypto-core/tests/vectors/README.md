@@ -172,6 +172,12 @@ than merely parsed:
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.
 
+  Its two pages are a create and a rename: the create carries the link with its name encrypted to the *folder's* key,
+  and the rename carries `Data.Name`, encrypted the same way, to the folder the file is in — which is the rule Proton
+  follows for a name and the one a client gets wrong by default. The rename's payload was regenerated with the oracle
+  (`@protontech/crypto` 2.2.0, the same `encryptMessage` the rest of these files use) because the first one encrypted the
+  wrong folder's name, and a fixture that disagrees with the rule it is meant to demonstrate is worse than none.
+
 The shapes are not ours: they are the field names of `drive/shares/{shareID}/folders/{linkID}/children`,
 `drive/shares/{shareID}/links/{linkID}`, `drive/shares/{shareID}/files/{linkID}/revisions`,
 `drive/volumes/{volumeID}/events/{eventID}` and `drive/blocks` as Proton's own Go client

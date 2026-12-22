@@ -75,7 +75,7 @@ class ProtonDriveSourceTest {
         sessions = object : ProtonSessionSource {
             override suspend fun current(): ProtonSession = session
 
-            override suspend fun refresh(): ProtonSession? = session
+            override suspend fun refresh(expired: ProtonSession): ProtonSession? = session
         },
         baseUrl = baseUrl,
     )

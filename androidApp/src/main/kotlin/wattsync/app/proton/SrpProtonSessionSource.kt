@@ -1,5 +1,6 @@
 package wattsync.app.proton
 
+import wattsync.core.proton.ProtonAuthException
 import wattsync.core.proton.ProtonAuthenticator
 import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonLogin
@@ -30,7 +31,11 @@ class SrpProtonSessionSource(
 
     override suspend fun current(): ProtonSession = ProtonSession.of(source.current(), identity)
 
-    override suspend fun refresh(): ProtonSession? = source.refresh()?.let { ProtonSession.of(it, identity) }
+    override suspend fun refresh(): ProtonSession? = try {
+        source.refresh(source.current())?.let { ProtonSession.of(it, identity) }
+    } catch (e: ProtonAuthException) {
+        null
+    }
 
     override suspend fun coreSession(): ProtonAuthSession = source.current()
 }

@@ -17,10 +17,15 @@ interface ProtonSessionSource {
     suspend fun current(): ProtonSession
 
     /**
-     * The session to use after Proton refused the last one, or `null` when renewing is no longer possible.
+     * The session to use after Proton refused [expired], or `null` when renewing is no longer possible.
+     *
+     * [expired] is not decoration: it is how a caller that lost a race says so. Two requests can be refused within
+     * moments of each other, and Proton rotates a refresh token when it is used — so renewing twice with the same one
+     * does not merely waste a round trip, it can spend the token and force a login. A source that already holds a
+     * session newer than [expired] therefore answers with it and reaches for the network not at all.
      *
      * `null` is an answer, not a failure: it tells the caller to stop retrying and to let the next run sign in again,
      * rather than loop on a token Proton has already rejected.
      */
-    suspend fun refresh(): ProtonSession?
+    suspend fun refresh(expired: ProtonSession): ProtonSession?
 }

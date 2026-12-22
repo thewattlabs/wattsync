@@ -35,8 +35,9 @@ cannot sign in, and should say so rather than fail silently at 03:00.
 **P3 — Session renewal over a long session.** Leave the app open past the access token's life, then make a request.
 Pass: one renewal, the request is replayed once, and the transfer continues. A renewal Proton refuses falls back to
 one fresh login; when that fails too, the answer is `null`, the stored session is cleared, and the next run signs
-in from scratch. Two concurrent transfers hitting the same expiry must mint one login, not two —
-`SrpProtonSessionSourceTest` measures that without a server, and this is where it is measured with one.
+in from scratch. Two concurrent transfers hitting the same expiry must mint one login and **one** renewal, not two —
+Proton rotates a refresh token when it is used, so a second exchange with the same one can end the session
+outright. `SrpProtonSessionSourceTest` measures both without a server; this is where they are measured with one.
 
 **P4 — The key hierarchy against a real tree.** List a folder that Proton's own client shows as containing nested
 folders and files, some with non-ASCII names.

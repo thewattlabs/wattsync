@@ -18,6 +18,7 @@ import wattsync.core.net.RetryPolicy
 import wattsync.core.proton.MockProtonDriveServer
 import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonSession
+import wattsync.core.proton.ProtonSessionSource
 
 /**
  * The transport against the recorded Drive mock: the answers it has to read, the paging it has to walk, and the failures
@@ -47,7 +48,7 @@ class ProtonDriveTransportTest {
 
     private fun transport(
         policy: RetryPolicy = RetryPolicy(),
-        sessions: ProtonDriveSessions = fixedSession(),
+        sessions: ProtonSessionSource = fixedSession(),
     ) = ProtonDriveTransport(
         http = http,
         identity = identity,
@@ -57,10 +58,10 @@ class ProtonDriveTransportTest {
         sleep = { millis -> waits += millis },
     )
 
-    private fun fixedSession(): ProtonDriveSessions = object : ProtonDriveSessions {
+    private fun fixedSession(): ProtonSessionSource = object : ProtonSessionSource {
         override suspend fun current(): ProtonSession = session
 
-        override suspend fun renew(): ProtonSession? = session
+        override suspend fun refresh(): ProtonSession? = session
     }
 
     private val session = ProtonSession(

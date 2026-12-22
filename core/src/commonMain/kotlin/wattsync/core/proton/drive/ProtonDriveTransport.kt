@@ -26,21 +26,8 @@ import wattsync.core.proton.PROTON_APP_VERSION_HEADER
 import wattsync.core.proton.ProtonEndpoints
 import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonSession
+import wattsync.core.proton.ProtonSessionSource
 import wattsync.core.paths.Paths
-
-/**
- * The session every Drive request is made with.
- *
- * It is an interface rather than a token because a request that arrives after the token expired has to be answered with
- * a new one, and that decision belongs to whoever owns the login. The core session source (#118) will satisfy this; until
- * then a caller passes one in, which is also what lets a test run without a server.
- */
-interface ProtonDriveSessions {
-    suspend fun current(): ProtonSession
-
-    /** A renewed session, or `null` when renewing is no longer possible and a login is needed. */
-    suspend fun renew(): ProtonSession?
-}
 
 /**
  * Drive's REST surface over the app's own Ktor client.
@@ -57,7 +44,7 @@ interface ProtonDriveSessions {
 class ProtonDriveTransport(
     private val http: HttpClient,
     private val identity: ProtonIdentity,
-    private val sessions: ProtonDriveSessions,
+    private val sessions: ProtonSessionSource,
     internal val baseUrl: String = ProtonEndpoints.DRIVE_API,
     private val policy: RetryPolicy = RetryPolicy(),
     private val limiter: ConcurrencyLimiter = ConcurrencyLimiter(DEFAULT_CONCURRENCY),

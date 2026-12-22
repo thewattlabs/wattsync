@@ -22,6 +22,7 @@ import wattsync.core.proton.ProtonKeyHandle
 import wattsync.core.proton.ProtonNodeIndex
 import wattsync.core.proton.ProtonPathResolver
 import wattsync.core.proton.ProtonSession
+import wattsync.core.proton.ProtonSessionSource
 import wattsync.core.spi.Change
 
 /**
@@ -68,10 +69,10 @@ class ProtonDriveFeedTest {
     private fun transport() = ProtonDriveTransport(
         http = http,
         identity = identity,
-        sessions = object : ProtonDriveSessions {
+        sessions = object : ProtonSessionSource {
             override suspend fun current(): ProtonSession = session
 
-            override suspend fun renew(): ProtonSession? = session
+            override suspend fun refresh(): ProtonSession? = session
         },
         baseUrl = server.baseUrl,
     )

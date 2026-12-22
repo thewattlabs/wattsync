@@ -22,6 +22,7 @@ import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonKeyException
 import wattsync.core.proton.ProtonKeyHandle
 import wattsync.core.proton.ProtonSession
+import wattsync.core.proton.ProtonSessionSource
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.exists
@@ -74,10 +75,10 @@ class DriveProtonDriveGatewayTest {
     private fun transport() = ProtonDriveTransport(
         http = http,
         identity = identity,
-        sessions = object : ProtonDriveSessions {
+        sessions = object : ProtonSessionSource {
             override suspend fun current(): ProtonSession = session
 
-            override suspend fun renew(): ProtonSession? = session
+            override suspend fun refresh(): ProtonSession? = session
         },
         baseUrl = server.baseUrl,
     )

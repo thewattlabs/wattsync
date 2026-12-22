@@ -1,4 +1,4 @@
-package wattsync.app.proton
+package wattsync.core.proton
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -8,11 +8,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
-import wattsync.core.proton.ProtonAuthException
-import wattsync.core.proton.ProtonAuthFailure
-import wattsync.core.proton.ProtonAuthenticator
-import wattsync.core.proton.ProtonIdentity
-import wattsync.core.proton.ProtonSession as ProtonAuthSession
 import wattsync.core.secrets.InMemorySecretStore
 
 /**
@@ -22,8 +17,8 @@ import wattsync.core.secrets.InMemorySecretStore
 class SrpProtonSessionSourceTest {
 
     private class FakeAuthenticator(
-        private val onLogin: () -> ProtonAuthSession,
-        private val onRefresh: (ProtonAuthSession) -> ProtonAuthSession = { error("no renewal scripted") },
+        private val onLogin: () -> ProtonSession,
+        private val onRefresh: (ProtonSession) -> ProtonSession = { error("no renewal scripted") },
     ) : ProtonAuthenticator {
         var loginCalls = 0
             private set
@@ -36,19 +31,19 @@ class SrpProtonSessionSourceTest {
             username: String,
             password: String,
             twoFactorCode: String?,
-        ): ProtonAuthSession {
+        ): ProtonSession {
             loginCalls++
             lastTwoFactorCode = twoFactorCode
             return onLogin()
         }
 
-        override suspend fun refresh(session: ProtonAuthSession): ProtonAuthSession {
+        override suspend fun refresh(session: ProtonSession): ProtonSession {
             refreshCalls++
             return onRefresh(session)
         }
     }
 
-    private fun session(tag: String) = ProtonAuthSession(
+    private fun session(tag: String) = ProtonSession(
         userId = "user-$tag",
         uid = "uid-$tag",
         accessToken = "access-$tag",
@@ -58,14 +53,12 @@ class SrpProtonSessionSourceTest {
 
     private fun refused(what: String) = ProtonAuthException(what, ProtonAuthFailure.REJECTED)
 
-    private val IDENTITY = ProtonIdentity(semver = "1.2.3", buildSuffix = "abc123f")
-
     private val login = ProtonLogin(username = "user@example.com", password = "abc123", twoFactorCode = "123456")
 
     private fun source(
         auth: ProtonAuthenticator,
         store: ProtonSessionStore = SecretStoreProtonSessionStore(InMemorySecretStore()),
-    ) = SrpProtonSessionSource(auth, store, login, IDENTITY)
+    ) = SrpProtonSessionSource(auth, store, login)
 
     @Test
     fun theFirstRequestSignsInAndTheRestReuseIt() {
@@ -77,9 +70,9 @@ class SrpProtonSessionSourceTest {
 
         assertEquals(1, auth.loginCalls)
         assertEquals("user-first", first.userId)
-        assertEquals("uid-first", first.headers.getValue("x-pm-uid"))
-        assertEquals("Bearer access-first", first.headers.getValue("Authorization"))
-        assertEquals(first.headers, second.headers)
+        assertEquals("uid-first", first.uid)
+        assertEquals("access-first", first.accessToken)
+        assertEquals(first.uid, second.uid)
         assertEquals("123456", auth.lastTwoFactorCode)
     }
 
@@ -92,7 +85,7 @@ class SrpProtonSessionSourceTest {
         val current = runBlocking { source(auth, store).current() }
 
         assertEquals(0, auth.loginCalls)
-        assertEquals("uid-stored", current.headers.getValue("x-pm-uid"))
+        assertEquals("uid-stored", current.uid)
     }
 
     @Test
@@ -107,7 +100,7 @@ class SrpProtonSessionSourceTest {
         }
 
         assertEquals(1, auth.loginCalls)
-        assertEquals(1, sessions.map { it.headers.getValue("x-pm-uid") }.distinct().size)
+        assertEquals(1, sessions.map { it.uid }.distinct().size)
     }
 
     @Test
@@ -124,7 +117,7 @@ class SrpProtonSessionSourceTest {
 
         assertEquals(1, auth.refreshCalls)
         assertEquals(0, auth.loginCalls)
-        assertEquals("Bearer access-new", refreshed!!.headers.getValue("Authorization"))
+        assertEquals("access-new", refreshed!!.accessToken)
         assertEquals("uid-new", runBlocking { store.load() }!!.uid)
     }
 
@@ -141,7 +134,7 @@ class SrpProtonSessionSourceTest {
 
         assertEquals(1, auth.refreshCalls)
         assertEquals(1, auth.loginCalls)
-        assertEquals("uid-signed-in", refreshed!!.headers.getValue("x-pm-uid"))
+        assertEquals("uid-signed-in", refreshed!!.uid)
     }
 
     @Test
@@ -160,6 +153,30 @@ class SrpProtonSessionSourceTest {
     }
 
     @Test
+    fun afterARefusedRenewalTheNextRunSignsInFresh() {
+        val store = SecretStoreProtonSessionStore(InMemorySecretStore())
+        runBlocking { store.save(session("stale")) }
+        var passwordWorks = false
+        val auth = FakeAuthenticator(
+            onLogin = {
+                if (passwordWorks) session("signed-in") else throw refused("the password changed")
+            },
+            onRefresh = { throw refused("the refresh token was revoked") },
+        )
+        val source = source(auth, store)
+
+        assertNull(runBlocking { source.refresh() })
+        assertNull(runBlocking { store.load() })
+
+        passwordWorks = true
+        val signedIn = runBlocking { source.current() }
+
+        assertEquals("uid-signed-in", signedIn.uid)
+        assertEquals(2, auth.loginCalls)
+        assertEquals("uid-signed-in", runBlocking { store.load() }!!.uid)
+    }
+
+    @Test
     fun withoutAStoredSessionARefreshStillTriesToSignIn() {
         val auth = FakeAuthenticator(onLogin = { session("signed-in") })
 
@@ -167,7 +184,7 @@ class SrpProtonSessionSourceTest {
 
         assertEquals(1, auth.loginCalls)
         assertEquals(0, auth.refreshCalls)
-        assertEquals("uid-signed-in", refreshed!!.headers.getValue("x-pm-uid"))
+        assertEquals("uid-signed-in", refreshed!!.uid)
     }
 
     @Test

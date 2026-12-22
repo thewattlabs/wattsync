@@ -113,7 +113,7 @@ class SrpProtonSessionSourceTest {
         )
         val source = source(auth, store)
 
-        val refreshed = runBlocking { source.refresh() }
+        val refreshed = runBlocking { source.refresh(session("old")) }
 
         assertEquals(1, auth.refreshCalls)
         assertEquals(0, auth.loginCalls)
@@ -130,7 +130,7 @@ class SrpProtonSessionSourceTest {
             onRefresh = { throw refused("the refresh token was revoked") },
         )
 
-        val refreshed = runBlocking { source(auth, store).refresh() }
+        val refreshed = runBlocking { source(auth, store).refresh(session("stale")) }
 
         assertEquals(1, auth.refreshCalls)
         assertEquals(1, auth.loginCalls)
@@ -146,7 +146,7 @@ class SrpProtonSessionSourceTest {
             onRefresh = { throw refused("the refresh token was revoked") },
         )
 
-        val refreshed = runBlocking { source(auth, store).refresh() }
+        val refreshed = runBlocking { source(auth, store).refresh(session("stale")) }
 
         assertNull(refreshed)
         assertNull(runBlocking { store.load() })
@@ -165,7 +165,7 @@ class SrpProtonSessionSourceTest {
         )
         val source = source(auth, store)
 
-        assertNull(runBlocking { source.refresh() })
+        assertNull(runBlocking { source.refresh(session("stale")) })
         assertNull(runBlocking { store.load() })
 
         passwordWorks = true
@@ -177,14 +177,55 @@ class SrpProtonSessionSourceTest {
     }
 
     @Test
-    fun withoutAStoredSessionARefreshStillTriesToSignIn() {
-        val auth = FakeAuthenticator(onLogin = { session("signed-in") })
+    fun withoutAStoredSessionTheSessionTheCallerHoldsIsRenewed() {
+        val store = SecretStoreProtonSessionStore(InMemorySecretStore())
+        val auth = FakeAuthenticator(
+            onLogin = { error("a renewal should have been enough") },
+            onRefresh = { session("renewed") },
+        )
 
-        val refreshed = runBlocking { source(auth).refresh() }
+        val refreshed = runBlocking { source(auth, store).refresh(session("expired")) }
 
+        assertEquals(1, auth.refreshCalls, "the caller's own session is the one to renew")
+        assertEquals(0, auth.loginCalls)
+        assertEquals("uid-renewed", refreshed!!.uid)
+        assertEquals("uid-renewed", runBlocking { store.load() }!!.uid, "and the renewal is kept")
+    }
+
+    @Test
+    fun withoutAStoredSessionARefusedRenewalStillSignsIn() {
+        val auth = FakeAuthenticator(
+            onLogin = { session("signed-in") },
+            onRefresh = { throw refused("the refresh token was revoked") },
+        )
+
+        val refreshed = runBlocking { source(auth).refresh(session("expired")) }
+
+        assertEquals(1, auth.refreshCalls)
         assertEquals(1, auth.loginCalls)
-        assertEquals(0, auth.refreshCalls)
         assertEquals("uid-signed-in", refreshed!!.uid)
+    }
+
+    @Test
+    fun requestsRefusedTogetherRenewOnce() {
+        val store = SecretStoreProtonSessionStore(InMemorySecretStore())
+        runBlocking { store.save(session("old")) }
+        val auth = FakeAuthenticator(
+            onLogin = { error("a renewal should have been enough") },
+            onRefresh = { session("new") },
+        )
+        val source = source(auth, store)
+        val expired = session("old")
+
+        val renewed = runBlocking {
+            coroutineScope {
+                (1..4).map { async { source.refresh(expired) } }.awaitAll()
+            }
+        }
+
+        assertEquals(1, auth.refreshCalls, "one expired session is one renewal, however many requests saw it")
+        assertEquals(listOf("uid-new"), renewed.map { it!!.uid }.distinct())
+        assertEquals("uid-new", runBlocking { store.load() }!!.uid)
     }
 
     @Test

@@ -214,9 +214,10 @@ class ProtonDriveTransport(
             classify = classifier,
             host = origin,
         ) {
-            val first = request(sessions.current())
+            val session = sessions.current()
+            val first = request(session)
             val response = if (replayable && first.status.value == UNAUTHORIZED) {
-                afterRefusal(first, path, request)
+                afterRefusal(first, session, path, request)
             } else {
                 first
             }
@@ -249,11 +250,12 @@ class ProtonDriveTransport(
      */
     private suspend fun afterRefusal(
         refused: HttpResponse,
+        expired: ProtonSession,
         path: String,
         request: suspend (ProtonSession) -> HttpResponse,
     ): HttpResponse {
         val body = refused.bodyAsText()
-        val renewed = sessions.refresh()
+        val renewed = sessions.refresh(expired)
             ?: throw failureFor(refused.status.value, errorCode(body), path)
         return request(renewed)
     }

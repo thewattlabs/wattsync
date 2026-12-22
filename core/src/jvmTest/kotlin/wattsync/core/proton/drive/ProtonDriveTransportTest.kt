@@ -64,13 +64,17 @@ class ProtonDriveTransportTest {
         private val onRefresh: () -> ProtonSession?,
     ) : ProtonSessionSource {
         private var session = initial
+
+        /** Every session the transport asked to renew, in order, so the refusal it reported can be checked. */
+        val refused = mutableListOf<String>()
         var refreshCalls = 0
             private set
 
         override suspend fun current(): ProtonSession = session
 
-        override suspend fun refresh(): ProtonSession? {
+        override suspend fun refresh(expired: ProtonSession): ProtonSession? {
             refreshCalls += 1
+            refused += expired.accessToken
             return onRefresh()?.also { session = it }
         }
     }
@@ -78,7 +82,7 @@ class ProtonDriveTransportTest {
     private fun fixedSession(): ProtonSessionSource = object : ProtonSessionSource {
         override suspend fun current(): ProtonSession = session
 
-        override suspend fun refresh(): ProtonSession? = session
+        override suspend fun refresh(expired: ProtonSession): ProtonSession? = session
     }
 
     private val session = ProtonSession(
@@ -199,6 +203,11 @@ class ProtonDriveTransportTest {
 
         assertEquals("share-1", share.shareId)
         assertEquals(1, sessions.refreshCalls, "one expiry is one renewal")
+        assertEquals(
+            listOf("access-1"),
+            sessions.refused,
+            "the session that was refused is the one the source is asked to renew",
+        )
         assertEquals(
             "Bearer access-renewed",
             server.requests.last().header("authorization"),

@@ -65,6 +65,9 @@ class JniProtonKeyring : ProtonKeyring {
         ProtonKeyringNative.lookupHash(id, folder.value, encryptedHashKey, name.encodeToByteArray())
     }
 
+    override fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean =
+        ProtonKeyringNative.verifyBlock(declaredDigest.encodeToByteArray(), encrypted)
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray = try {
         ProtonKeyringNative.publicKeyArmor(id, handle.value)
             ?: throw ProtonKeyException("the public key of ${handle} returned nothing")

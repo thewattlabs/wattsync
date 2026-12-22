@@ -1277,6 +1277,32 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_decryptXattr<'lo
 }
 
 #[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_verifyBlock<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    declared: JByteArray<'local>,
+    block: JByteArray<'local>,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jboolean> {
+            let declared = match get_string(env, &declared) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let block = match get_bytes(env, &block) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            Ok(if proton::verify_block(&declared, &block).is_ok() {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
 pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_publicKeyArmor<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,

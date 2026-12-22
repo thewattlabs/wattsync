@@ -75,6 +75,11 @@ periodic request, a background traversal or a timer inside the feed is a gate fa
 Pass: each folder is enumerated once per run and the tree is not walked again for each call. Drive's cost is the
 recursive traversal, so more than one enumeration per folder per run is a finding even when the answers are right.
 
+**P12 — A block fetch and its digest.** Fetch a small file's revision and its single block from production.
+Pass: the SHA-256 of the bytes as they arrive is the `Hash` the revision declares, the block count matches the XAttr,
+and the sizes add up. This is what a broken proxy or a cut connection looks like before anything is decrypted, and it
+is the one part of a download that needs no cipher.
+
 **P11 — The announced crypto migration.** Proton has announced a crypto migration for end-2026/early-2027.
 Pass, after it lands: a key or packet shape this client cannot read is a typed refusal that names it — never a
 silent fallback, and never a file that decrypts to something that is not what the other client shows. Until then
@@ -88,7 +93,9 @@ the check is that an unexpected shape is *already* refused rather than guessed a
   tree can read — the published Android SDK ships it as a prebuilt `.so`. Inventing it would produce files that
   decrypt to garbage without saying so, so it waits for evidence. `verify_block` (the digest check) is already
   there and is what will catch a corrupted transfer once the cipher lands.
-- **Downloads.** Same reason, and the same digest check waits to be wired in.
+- **The rest of a download.** Fetching a revision's blocks and checking them exists (`ProtonDriveContent`: the block
+  digests, the block count and the size sum), but the cipher that turns verified ciphertext into a file does not — so
+  `download` still refuses. The fetch itself is checkable against production, and P12 is where.
 - **Trash before move.** The rule #109 settled — a move trashes the source before creating it elsewhere — is
   implemented in the SDK adapter that #117 deletes and is not yet in our own gateway.
 - **Sharing.** Sending and receiving shares, invitations and share links are not implemented. Reading another

@@ -47,6 +47,15 @@ sealed class ProtonDriveError(message: String, cause: Throwable? = null) : Backe
     /** Proton answered something this client cannot read: a body that is not the JSON it should be, or a code it refuses. */
     class Malformed(message: String, cause: Throwable? = null) : ProtonDriveError(message, cause)
 
+    /**
+     * A block arrived and does not hash to the digest its revision declared.
+     *
+     * Distinct from [Malformed] on purpose: a mismatch means the bytes are not the ones Proton meant to send — a cut
+     * transfer, a proxy, a service having a bad day — and the answer is to try that block again rather than to treat the
+     * body as unreadable. [index] is the block's own index, which is what a retry or a report needs.
+     */
+    class CorruptBlock(val index: Int, message: String) : ProtonDriveError(message)
+
     /** The event cursor is too old to resume from, so the tree has to be walked again. */
     class CursorInvalid(val cursor: String, message: String) : ProtonDriveError(message)
 

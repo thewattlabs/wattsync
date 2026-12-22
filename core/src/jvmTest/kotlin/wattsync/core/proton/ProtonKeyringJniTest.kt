@@ -1,6 +1,7 @@
 package wattsync.core.proton
 
 import java.io.File
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -169,6 +170,35 @@ class ProtonKeyringJniTest {
             )
         }
         ring.close()
+    }
+
+    @Test
+    fun aBlockDigestIsAnsweredByTheLibraryAndNeedsNoKey() {
+        val file = Json.parseToJsonElement(
+            File(
+                System.getProperty("wattsync.projectRoot"),
+                "crypto-core/tests/vectors/proton/drive/file.json",
+            ).readText(),
+        ).jsonObject
+        val block = file.getValue("Revision").jsonObject.getValue("Blocks").jsonArray.first().jsonObject
+        val bytes = Base64.getDecoder().decode(
+            file.getValue("BlockContent").jsonObject.getValue("0").jsonPrimitive.content,
+        )
+
+        JniProtonKeyring().use { ring ->
+            assertTrue(
+                ring.verifyBlock(block.getValue("Hash").jsonPrimitive.content, bytes),
+                "the recorded block must match the digest its revision declares",
+            )
+            assertFalse(
+                ring.verifyBlock(block.getValue("Hash").jsonPrimitive.content, bytes.reversedArray()),
+                "a block that arrived differently must not verify",
+            )
+            assertFalse(
+                ring.verifyBlock("not base64 at all!", bytes),
+                "a digest that is not base64 is a refusal, not an exception to catch",
+            )
+        }
     }
 
     @Test

@@ -15,8 +15,13 @@ import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
+import wattsync.core.spi.ChangePage
+import wattsync.core.spi.metadataOrNull
 import kotlin.coroutines.cancellation.CancellationException
+import wattsync.core.state.ChangeCursorStore
 import wattsync.core.state.FileState
+import wattsync.core.state.InMemoryChangeCursorStore
+import wattsync.core.state.PairSide
 import wattsync.core.state.SyncStateStore
 
 data class TwoWayRunSummary(
@@ -69,12 +74,26 @@ private data class Decision(
     val reason: String? = null,
 )
 
+/**
+ * Two-way sync, decided from what changed on either side.
+ *
+ * The engine asks each side's change feed first. With a cursor stored from the previous run, the union of the
+ * two pages is the set of paths worth looking at, and each of those paths is probed on both sides — metadata
+ * for the absence, a hash for the content — so the same decision table runs on a handful of paths instead of
+ * on the whole tree. A run that cannot trust both feeds (no feed, no cursor, a cursor the service refuses, or
+ * a page that does not cover its side) scans both sides exactly as it did before, and a run that failed to
+ * apply something forgets the cursors so the next one scans.
+ *
+ * What the feed does not change: a path neither side mentions is left alone, which is the whole saving, and
+ * every decision still goes through [decide] and the deletion guards.
+ */
 class TwoWaySyncEngine(
     private val hasher: Hasher,
     private val logStore: TransferLogStore,
     private val stateStore: SyncStateStore,
     private val clock: Clock = Clock.System,
     private val debugLog: DebugLog = NoOpDebugLog,
+    private val cursors: ChangeCursorStore = InMemoryChangeCursorStore(),
 ) {
 
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): TwoWayRunSummary {
@@ -85,6 +104,194 @@ class TwoWaySyncEngine(
         val run = Run(pair, source, target, startedAt.toEpochMilliseconds().toString(), startedAt)
         val previous = stateStore.allForPair(pair.id)
 
+        val pages = changesSince(pair, source, target)
+        if (pages != null) {
+            debugLog.info(
+                TWO_WAY_TAG,
+                "pair ${pair.id}: deciding ${pages.first.changes.size + pages.second.changes.size} changes " +
+                    "instead of scanning both sides",
+            )
+            val summary = runChanges(run, pair, source, target, previous, pages.first, pages.second)
+            finishCursors(pair, summary, pages)
+            return summary
+        }
+
+        val summary = runScan(run, pair, source, target, previous)
+        if (summary.failedFiles == 0) {
+            rememberCursors(pair, source, target)
+        } else {
+            forgetCursors(pair)
+        }
+        return summary
+    }
+
+    /**
+     * The changes on both sides since the last run, or `null` when this run has to scan.
+     *
+     * Both sides have to answer: a feed on one side and a scan on the other would compare a delta against a
+     * whole tree and read every unchanged path as a change. Each page is also checked for covering its own
+     * side, because a partial page would make the paths it omits look untouched.
+     */
+    private suspend fun changesSince(
+        pair: SyncPair,
+        source: Backend,
+        target: Backend,
+    ): Pair<ChangePage, ChangePage>? {
+        val sourcePage = pageSince(pair, source, PairSide.SOURCE) ?: return null
+        val targetPage = pageSince(pair, target, PairSide.TARGET) ?: return null
+        return sourcePage to targetPage
+    }
+
+    private suspend fun pageSince(pair: SyncPair, backend: Backend, side: PairSide): ChangePage? {
+        val feed = backend.changeFeed ?: return null
+        val cursor = cursors.cursor(pair.id, side) ?: return null
+        val page = try {
+            feed.changes(cursor)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugLog.warn(TWO_WAY_TAG, "pair ${pair.id}: the $side change feed refused the stored cursor", e)
+            cursors.forget(pair.id, side)
+            return null
+        }
+        return try {
+            DeletionSafety.requireCompleteChangeCoverage(side.name.lowercase(), page)
+            page
+        } catch (e: DeletionSafetyException) {
+            debugLog.warn(TWO_WAY_TAG, "pair ${pair.id}: falling back to a scan", e)
+            null
+        }
+    }
+
+    private suspend fun rememberCursors(pair: SyncPair, source: Backend, target: Backend) {
+        for ((backend, side) in listOf(source to PairSide.SOURCE, target to PairSide.TARGET)) {
+            val feed = backend.changeFeed ?: continue
+            try {
+                cursors.put(pair.id, side, feed.latestCursor())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debugLog.warn(TWO_WAY_TAG, "pair ${pair.id}: the $side feed cannot name its cursor", e)
+            }
+        }
+    }
+
+    private suspend fun forgetCursors(pair: SyncPair) {
+        cursors.forget(pair.id, PairSide.SOURCE)
+        cursors.forget(pair.id, PairSide.TARGET)
+    }
+
+    private suspend fun finishCursors(
+        pair: SyncPair,
+        summary: TwoWayRunSummary,
+        pages: Pair<ChangePage, ChangePage>,
+    ) {
+        if (summary.failedFiles == 0) {
+            cursors.put(pair.id, PairSide.SOURCE, pages.first.cursor)
+            cursors.put(pair.id, PairSide.TARGET, pages.second.cursor)
+        } else {
+            forgetCursors(pair)
+        }
+    }
+
+    /**
+     * Decides the paths the two pages mention, and nothing else.
+     *
+     * [previous] is the baseline, and a path the pages name is probed on both sides. A path that fails to read
+     * is treated like a failed scan: it is left alone rather than read as an absence.
+     *
+     * The deletion guards count survivors from the baseline rather than from the tree, because an incremental
+     * run does not know how many files there are — that is the cost of not scanning. The count only decides
+     * whether a plan looks like a mass deletion, and the baseline is the closest honest answer to it.
+     */
+    private suspend fun runChanges(
+        run: Run,
+        pair: SyncPair,
+        source: Backend,
+        target: Backend,
+        previous: Map<String, wattsync.core.state.SideStates>,
+        sourcePage: ChangePage,
+        targetPage: ChangePage,
+    ): TwoWayRunSummary {
+        val mentioned = linkedSetOf<String>()
+        for (page in listOf(sourcePage, targetPage)) {
+            for (change in page.changes) {
+                if (SyncPaths.isSystemPath(change.path)) continue
+                mentioned += change.path
+                if (change is wattsync.core.spi.Change.Moved && !SyncPaths.isSystemPath(change.from)) {
+                    mentioned += change.from
+                }
+            }
+        }
+        val paths = mentioned.filter { !SyncPaths.isSystemPath(it) }.sorted()
+
+        val sourceStates = mutableMapOf<String, FileState>()
+        val targetStates = mutableMapOf<String, FileState>()
+        val unknown = mutableSetOf<String>()
+        var failed = 0
+
+        for (path in paths) {
+            val base = previous[path]
+            val sourceNow = try {
+                run.snapshot(source, path, base?.source)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                run.logReadFailure(path, "source", e)
+                unknown += path
+                failed++
+                continue
+            }
+            val targetNow = try {
+                run.snapshot(target, path, base?.target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                run.logReadFailure(path, "target", e)
+                unknown += path
+                failed++
+                continue
+            }
+            sourceNow?.let { sourceStates[path] = it }
+            targetNow?.let { targetStates[path] = it }
+        }
+
+        val decisions = mutableMapOf<String, Decision>()
+        for (path in paths) {
+            if (path in unknown) continue
+            decisions[path] = decide(path, previous[path], sourceStates[path], targetStates[path], pair)
+        }
+
+        val deleteOnTarget = decisions.values.count { it.kind == DecisionKind.DELETE_ON_TARGET }
+        val deleteOnSource = decisions.values.count { it.kind == DecisionKind.DELETE_ON_SOURCE }
+        DeletionSafety.requirePlausiblePlan(
+            side = "target",
+            deleted = deleteOnTarget,
+            surviving = previous.size - deleteOnTarget,
+            allowMassDeletion = pair.allowMassDeletion,
+        )
+        DeletionSafety.requirePlausiblePlan(
+            side = "source",
+            deleted = deleteOnSource,
+            surviving = previous.size - deleteOnSource,
+            allowMassDeletion = pair.allowMassDeletion,
+        )
+
+        run.summary = run.summary.copy(scannedFiles = paths.size, failedFiles = failed)
+        for (path in paths) {
+            val decision = decisions[path] ?: continue
+            run.apply(path, decision)
+        }
+        return run.summary
+    }
+
+    private suspend fun runScan(
+        run: Run,
+        pair: SyncPair,
+        source: Backend,
+        target: Backend,
+        previous: Map<String, wattsync.core.state.SideStates>,
+    ): TwoWayRunSummary {
         val sourceScan = run.scan(source, previous.mapValues { it.value.source }, "source")
         val targetScan = run.scan(target, previous.mapValues { it.value.target }, "target")
 
@@ -371,6 +578,44 @@ class TwoWaySyncEngine(
                 files[entry.path] = FileState(true, hash, entry.sizeBytes ?: 0, entry.modifiedAtEpochMillis)
             }
             return ScanResult(files, unknown, failed)
+        }
+
+        /**
+         * What one path looks like right now, on one side, or `null` when it is not a file there.
+         *
+         * The baseline is reused when the size and modification time still match it, which is what keeps an
+         * incremental run from reading every changed file twice; otherwise the content is read and hashed.
+         * A directory is absent for this engine's purposes, exactly as it is for [scan].
+         */
+        suspend fun snapshot(backend: Backend, path: String, baseline: FileState?): FileState? {
+            val metadata = backend.metadataOrNull(path) ?: return null
+            if (metadata.isDirectory) return null
+            val hash = if (reusableHash(metadata.sizeBytes, metadata.modifiedAtEpochMillis, baseline)) {
+                baseline!!.sha256!!
+            } else {
+                hasher.sha256Hex(backend.read(path))
+            }
+            return FileState(true, hash, metadata.sizeBytes, metadata.modifiedAtEpochMillis)
+        }
+
+        private fun reusableHash(sizeBytes: Long, modifiedAt: Long?, baseline: FileState?): Boolean =
+            baseline != null &&
+                baseline.exists &&
+                baseline.sha256 != null &&
+                baseline.sizeBytes == sizeBytes &&
+                baseline.modifiedAtEpochMillis != null &&
+                baseline.modifiedAtEpochMillis == modifiedAt
+
+        suspend fun logReadFailure(path: String, side: String, error: Exception) {
+            log(
+                TransferDirection.SKIP,
+                path,
+                0,
+                null,
+                TransferResult.FAILED,
+                "$side read failed: ${error.describe()}",
+                startedAt,
+            )
         }
 
         suspend fun apply(path: String, decision: Decision) {

@@ -112,8 +112,9 @@ Until the checks above are walked, Proton stays **experimental and not selectabl
 `MockProtonAuthServer` and `MockProtonDriveServer` serve recorded bodies over a loopback socket, and the tests
 around them are the reason the checks above are only about what a fixture cannot say:
 
-- `ProtonAuthClientTest`, `ProtonCoreClientTest`, `ProtonAccountKeysTest` — the auth and core wire, including the
-  answers Proton gives for a bad password, a bad server proof and a token signed over something else.
+- `ProtonAuthClientTest`, `ProtonCoreClientTest`, `ProtonAccountKeysTest` and `ProtonAccountKeysJniTest` — the auth
+  and core wire, including the answers Proton gives for a bad password, a bad server proof and a token signed over
+  something else.
 - `ProtonDriveTransportTest` — identity and session on every request, paging with a repeated link, a `429` waited
   out for the server's own two seconds, an expired session refused rather than retried, and the answer-to-kind
   translation.

@@ -33,11 +33,42 @@ class ProtonKeySalt(
 )
 
 /**
+ * One key of an address, as `/core/v4/addresses` returns it.
+ *
+ * The private key is locked; [token] is the OpenPGP message carrying its passphrase, encrypted to the
+ * account key, and [signature] is the account key's detached signature over that passphrase.
+ */
+class ProtonAddressKey(
+    val keyId: String,
+    val active: Boolean,
+    val privateKey: ByteArray,
+    val token: ByteArray,
+    val signature: ByteArray,
+    val primary: Boolean = false,
+    val flags: Int = 0,
+) {
+    /**
+     * Proton's key-state bitmap, as `/core/v4/addresses` returns it: bit 0 means the key is not
+     * compromised, so signatures from it can be trusted; bit 1 means it is still in use, so material can
+     * be encrypted to it. Both names come from `go-proton-api`'s `KeyStateTrusted` / `KeyStateActive`,
+     * which is where the mapping was read.
+     */
+    val allowedForVerification: Boolean get() = flags and TRUSTED_FLAG != 0
+
+    val allowedForEncryption: Boolean get() = flags and ACTIVE_FLAG != 0
+
+    private companion object {
+        const val TRUSTED_FLAG = 1
+        const val ACTIVE_FLAG = 2
+    }
+}
+
+/**
  * One address with its keys, as `/core/v4/addresses` returns it.
  *
- * [keys] are the address's locked keys, which is exactly what [ProtonAddressKeyRing] unlocks, and
- * [order] is Proton's own ordering: the lowest-order address is the default one the Drive SDK asks for
- * when a caller wants "the" address.
+ * [keys] are the address's locked keys, which is exactly what [ProtonAccountKeys] unlocks through the
+ * keyring, and [order] is Proton's own ordering: the lowest-order address is the default one to use when a
+ * caller wants "the" address.
  */
 class ProtonAddress(
     val addressId: String,

@@ -685,140 +685,6 @@ pub extern "system" fn Java_wattsync_crypto_ProtonSrpNative_modulusFromClearSign
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAccountKey<'local>(
-    mut unowned_env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    armored: JByteArray<'local>,
-    password: JByteArray<'local>,
-    key_salt: JByteArray<'local>,
-) -> JByteArray<'local> {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
-            let armored = match get_bytes(env, &armored) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let password = match get_bytes(env, &password) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let key_salt = match get_bytes(env, &key_salt) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            match proton::unlock_account_key(&armored, &password, &key_salt) {
-                Ok(fingerprint) => to_jbyte_array(env, fingerprint.as_bytes()),
-                Err(e) => fail(env, e),
-            }
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKey<'local>(
-    mut unowned_env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    address_key: JByteArray<'local>,
-    encrypted_token: JByteArray<'local>,
-    token_signature: JByteArray<'local>,
-    account_key: JByteArray<'local>,
-    password: JByteArray<'local>,
-    key_salt: JByteArray<'local>,
-) -> JByteArray<'local> {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
-            let address_key = match get_bytes(env, &address_key) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let encrypted_token = match get_bytes(env, &encrypted_token) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let token_signature = match get_bytes(env, &token_signature) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let account_key = match get_bytes(env, &account_key) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let password = match get_bytes(env, &password) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let key_salt = match get_bytes(env, &key_salt) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            match proton::unlock_address_key(
-                &address_key,
-                &encrypted_token,
-                &token_signature,
-                &account_key,
-                &password,
-                &key_salt,
-            ) {
-                Ok(fingerprint) => to_jbyte_array(env, fingerprint.as_bytes()),
-                Err(e) => fail(env, e),
-            }
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-#[no_mangle]
-pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_unlockAddressKeyArmored<'local>(
-    mut unowned_env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    address_key: JByteArray<'local>,
-    encrypted_token: JByteArray<'local>,
-    token_signature: JByteArray<'local>,
-    account_key: JByteArray<'local>,
-    password: JByteArray<'local>,
-    key_salt: JByteArray<'local>,
-) -> JByteArray<'local> {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
-            let address_key = match get_bytes(env, &address_key) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let encrypted_token = match get_bytes(env, &encrypted_token) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let token_signature = match get_bytes(env, &token_signature) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let account_key = match get_bytes(env, &account_key) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let password = match get_bytes(env, &password) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            let key_salt = match get_bytes(env, &key_salt) {
-                Ok(value) => value,
-                Err(_) => return missing_argument(env),
-            };
-            match proton::unlock_address_key_armored(
-                &address_key,
-                &encrypted_token,
-                &token_signature,
-                &account_key,
-                &password,
-                &key_salt,
-            ) {
-                Ok(armored) => to_jbyte_array(env, &armored),
-                Err(e) => fail(env, e),
-            }
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
-}
-
 /// The unlock of a share, link or node key, through the passphrase the level above it holds.
 ///
 /// Answers the child's fingerprint, like every other unlock: the key itself stays native.
@@ -1131,6 +997,78 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_unlock<'local>(
             };
             match proton::registry::call(keyring as u64, |ring| {
                 ring.unlock(&locked_key, &passphrase)
+            }) {
+                Ok(handle) => Ok(handle.value() as jlong),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_unlockAccount<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    locked_key: JByteArray<'local>,
+    password: JByteArray<'local>,
+    key_salt: JByteArray<'local>,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jlong> {
+            let locked_key = match get_bytes(env, &locked_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let password = match get_bytes(env, &password) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let key_salt = match get_bytes(env, &key_salt) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.unlock_account(&locked_key, &password, &key_salt)
+            }) {
+                Ok(handle) => Ok(handle.value() as jlong),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_unlockAddress<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    account: jlong,
+    address_key: JByteArray<'local>,
+    encrypted_token: JByteArray<'local>,
+    token_signature: JByteArray<'local>,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jlong> {
+            let address_key = match get_bytes(env, &address_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let encrypted_token = match get_bytes(env, &encrypted_token) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let token_signature = match get_bytes(env, &token_signature) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.unlock_address(
+                    handle_of(account),
+                    &address_key,
+                    &encrypted_token,
+                    &token_signature,
+                )
             }) {
                 Ok(handle) => Ok(handle.value() as jlong),
                 Err(e) => fail(env, e),

@@ -27,6 +27,31 @@ class ProtonKeyHandle(val value: Long) {
 interface ProtonKeyring : AutoCloseable {
     fun unlock(lockedKey: ByteArray, passphrase: ByteArray): ProtonKeyHandle
 
+    /**
+     * Unlock the account key with the login password and its own salt, and keep it.
+     *
+     * The account key's passphrase is not one a caller ever holds: it is derived from the login password and the
+     * per-key salt `/core/v4/keys/salts` returns. That derivation therefore happens inside the library rather than
+     * beside every caller that wants the key, and the handle it answers is what the address keys below it are
+     * unlocked through.
+     */
+    fun unlockAccount(lockedKey: ByteArray, password: ByteArray, keySalt: ByteArray): ProtonKeyHandle
+
+    /**
+     * Unlock an address key through the passphrase the service encrypted to the account key it belongs to.
+     *
+     * The passphrase is carried rather than derived: [encryptedToken] is the key's `Token` field, an OpenPGP message
+     * encrypted to the account key, and [tokenSignature] the detached signature over that passphrase — verified
+     * before the address key is unlocked, because a service that could hand over a passphrase it chose together with
+     * a key of its own choosing would hold the address.
+     */
+    fun unlockAddressKey(
+        account: ProtonKeyHandle,
+        lockedKey: ByteArray,
+        encryptedToken: ByteArray,
+        tokenSignature: ByteArray,
+    ): ProtonKeyHandle
+
     fun unlockChild(
         parent: ProtonKeyHandle,
         lockedKey: ByteArray,

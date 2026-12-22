@@ -22,6 +22,26 @@ object ProtonKeyringNative {
         passphrase: ByteArray,
     ): Long
 
+    /**
+     * The account key, unlocked from the login password and its own salt — the derivation stays in the library, so the
+     * passphrase the key is locked with never crosses.
+     */
+    @JvmStatic external fun unlockAccount(
+        keyring: Long,
+        lockedKey: ByteArray,
+        password: ByteArray,
+        keySalt: ByteArray,
+    ): Long
+
+    /** An address key, unlocked through the token its account key holds. */
+    @JvmStatic external fun unlockAddress(
+        keyring: Long,
+        account: Long,
+        lockedKey: ByteArray,
+        encryptedToken: ByteArray,
+        tokenSignature: ByteArray,
+    ): Long
+
     @JvmStatic external fun unlockChild(
         keyring: Long,
         parent: Long,

@@ -7,47 +7,15 @@ package wattsync.crypto
  * is what a caller needs to know which key it now holds. The derived passphrase and the unlocked key
  * stay inside the native library, and a failure arrives as an [IllegalStateException] with the reason
  * — a wrong passphrase says so instead of surfacing as a malformed key.
+ *
+ * The account key and the address keys below it are not here: they are unlocked *into* a keyring, which
+ * names them by handle (`ProtonKeyringNative`). Everything left on this surface takes key material per
+ * call and answers a fingerprint, for the one unlock that needs no registry.
  */
 object ProtonKeyNative {
     init {
         System.loadLibrary("wattsync_crypto")
     }
-
-    @JvmStatic external fun unlockAccountKey(
-        armored: ByteArray,
-        password: ByteArray,
-        keySalt: ByteArray,
-    ): ByteArray?
-
-    /**
-     * The address key behind a `Token`/`Signature` pair, unlocked on the native side.
-     *
-     * The signature is verified there before the address key is unlocked, so a token the account key
-     * did not sign never becomes a passphrase.
-     */
-    @JvmStatic external fun unlockAddressKey(
-        addressKey: ByteArray,
-        encryptedToken: ByteArray,
-        tokenSignature: ByteArray,
-        accountKey: ByteArray,
-        password: ByteArray,
-        keySalt: ByteArray,
-    ): ByteArray?
-
-    /**
-     * The same unlock, answering with the armored private key.
-     *
-     * Proton's Drive SDK asks the host for a decrypted address private key, so this is the one call
-     * that returns key material; whoever holds the answer must zero it when done.
-     */
-    @JvmStatic external fun unlockAddressKeyArmored(
-        addressKey: ByteArray,
-        encryptedToken: ByteArray,
-        tokenSignature: ByteArray,
-        accountKey: ByteArray,
-        password: ByteArray,
-        keySalt: ByteArray,
-    ): ByteArray?
 
     /**
      * A share, link or node key, unlocked through the passphrase its parent holds.

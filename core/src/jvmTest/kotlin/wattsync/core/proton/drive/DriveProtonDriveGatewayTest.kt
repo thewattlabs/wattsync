@@ -1,0 +1,207 @@
+package wattsync.core.proton.drive
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import java.io.File
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import wattsync.core.proton.JniProtonKeyring
+import wattsync.core.proton.MockProtonDriveServer
+import wattsync.core.proton.ProtonDriveBackend
+import wattsync.core.proton.ProtonIdentity
+import wattsync.core.proton.ProtonKeyException
+import wattsync.core.proton.ProtonKeyHandle
+import wattsync.core.proton.ProtonSession
+import wattsync.core.spi.BackendException
+import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.exists
+import wattsync.core.spi.metadataOrNull
+
+/**
+ * The gateway over our own transport, driven through `ProtonDriveBackend` against the recorded server.
+ *
+ * This is the first time the whole stack is measured at once — backend, path resolver, index, source, transport, and the
+ * native keyring — with nothing but the service faked. What the suite covers is the read half: the write half refuses
+ * with an operation name until block encryption lands, and that refusal is itself tested.
+ */
+class DriveProtonDriveGatewayTest {
+
+    private lateinit var server: MockProtonDriveServer
+    private lateinit var http: HttpClient
+    private lateinit var ring: JniProtonKeyring
+
+    private val identity = ProtonIdentity(semver = "0.1.0")
+
+    private val tree = Json.parseToJsonElement(
+        File(
+            System.getProperty("wattsync.projectRoot"),
+            "crypto-core/tests/vectors/proton/drive-tree.json",
+        ).readText(),
+    ).jsonObject
+
+    private fun text(value: JsonObject, vararg path: String): String {
+        var node: JsonObject = value
+        for (step in path.dropLast(1)) {
+            node = node.getValue(step).jsonObject
+        }
+        return node.getValue(path.last()).jsonPrimitive.content
+    }
+
+    @BeforeTest
+    fun start() {
+        server = MockProtonDriveServer()
+        http = HttpClient(CIO)
+        ring = JniProtonKeyring()
+    }
+
+    @AfterTest
+    fun stop() {
+        ring.close()
+        http.close()
+        server.close()
+    }
+
+    private fun transport() = ProtonDriveTransport(
+        http = http,
+        identity = identity,
+        sessions = object : ProtonDriveSessions {
+            override suspend fun current(): ProtonSession = session
+
+            override suspend fun renew(): ProtonSession? = session
+        },
+        baseUrl = server.baseUrl,
+    )
+
+    private val session = ProtonSession(
+        userId = "user-1",
+        uid = "uid-1",
+        accessToken = "access-1",
+        refreshToken = "refresh-1",
+        scope = "drive",
+    )
+
+    private fun signer(): ProtonKeyHandle = ring.unlock(
+        text(tree, "address", "lockedKey").encodeToByteArray(),
+        text(tree, "address", "passphrase").encodeToByteArray(),
+    )
+
+    private fun gateway() = DriveProtonDriveGateway(
+        transport = transport(),
+        keyring = ring,
+        signer = signer(),
+        shareId = "share-1",
+        rootLinkId = "root-link",
+    )
+
+    private suspend fun connectedBackend(): Pair<DriveProtonDriveGateway, ProtonDriveBackend> {
+        val gateway = gateway()
+        gateway.connect()
+        return gateway to ProtonDriveBackend(gateway)
+    }
+
+    @Test
+    fun theTreeIsListedThroughTheBackendContract() = runTest {
+        val (_, backend) = connectedBackend()
+
+        val root = backend.list("")
+        assertEquals(
+            listOf("photos", "photos/wattsync-report.txt"),
+            root.map { it.path },
+            "the backend's list is recursive, and the resolver read each folder once",
+        )
+        assertTrue(root.first().isDirectory)
+        assertTrue(backend.exists("photos"))
+
+        val photos = backend.list("photos")
+        assertEquals(listOf("photos/wattsync-report.txt"), photos.map { it.path })
+        assertEquals(false, photos.single().isDirectory)
+        assertEquals(11L, photos.single().sizeBytes)
+    }
+
+    @Test
+    fun metadataAnswersTheNodeOrNothing() = runTest {
+        val (_, backend) = connectedBackend()
+
+        assertTrue(backend.metadataOrNull("photos")?.isDirectory == true)
+
+        val file = backend.metadataOrNull("photos/wattsync-report.txt")
+        assertEquals(false, file?.isDirectory)
+        assertEquals(11L, file?.sizeBytes)
+
+        assertFailsWith<NotFoundException> { backend.metadata("photos/nope.txt") }
+    }
+
+    @Test
+    fun aPathResolvesThroughTheFoldersAboveIt() = runTest {
+        val gateway = gateway()
+        gateway.connect()
+
+        val file = gateway.node("photos/wattsync-report.txt")
+
+        assertEquals("report-link", file?.uid)
+        assertEquals(false, file?.isDirectory)
+        assertEquals(
+            1,
+            server.requests.count { it.path == "/drive/shares/share-1/folders/photos-link/children" },
+            "a folder is read once per run, which is what the index is for",
+        )
+    }
+
+    @Test
+    fun aCallBeforeConnectIsRefusedRatherThanAnsweredEmpty() = runTest {
+        val gateway = gateway()
+        assertFalse(gateway.connected)
+
+        assertFailsWith<BackendException> { gateway.children("") }
+        assertFailsWith<BackendException> { gateway.node("") }
+    }
+
+    @Test
+    fun theWriteHalfRefusesWithTheOperationItWasAskedFor() = runTest {
+        val (gateway, backend) = connectedBackend()
+
+        for (refusal in listOf<suspend () -> Unit>(
+            { gateway.upload("photos/a.txt", byteArrayOf(1)) },
+            { gateway.createFolder("photos/new") },
+            { gateway.remove("photos/wattsync-report.txt") },
+            { gateway.move("photos/wattsync-report.txt", "photos/b.txt") },
+            { gateway.download("photos/wattsync-report.txt") },
+        )) {
+            val failure = assertFailsWith<ProtonDriveError.Unsupported> { refusal() }
+            assertTrue(
+                failure.operation in setOf("upload", "createFolder", "remove", "move", "download"),
+                "the refusal must name what was asked for: ${failure.operation}",
+            )
+        }
+
+        assertFailsWith<ProtonDriveError.Unsupported> {
+            backend.write("photos/new.txt", byteArrayOf(1))
+        }
+    }
+
+    @Test
+    fun aConnectThatCannotUnlockLeavesTheGatewayDisconnected() = runTest {
+        val signer = signer()
+        ring.close(signer)
+        val broken = DriveProtonDriveGateway(
+            transport = transport(),
+            keyring = ring,
+            signer = signer,
+            shareId = "share-1",
+            rootLinkId = "root-link",
+        )
+
+        assertFailsWith<ProtonKeyException> { broken.connect() }
+        assertFalse(broken.connected, "a failed connect must leave nothing half-open")
+    }
+}

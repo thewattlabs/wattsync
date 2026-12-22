@@ -18,6 +18,26 @@ object ProtonKeyNative {
     }
 
     /**
+     * One content block, decrypted with the revision's content key.
+     *
+     * The algorithm travels beside the key because the same bytes under another cipher are not a key: the content-key
+     * packet names it and `ProtonContentKey.algorithm` carries it here. Both packet generations Proton's clients write
+     * are read, and a block that was tampered with is refused rather than decrypted into something plausible.
+     */
+    @JvmStatic external fun decryptBlock(
+        algorithm: ByteArray,
+        key: ByteArray,
+        encrypted: ByteArray,
+    ): ByteArray?
+
+    /** One content block, encrypted with the revision's content key, as an upload writes it. */
+    @JvmStatic external fun encryptBlock(
+        algorithm: ByteArray,
+        key: ByteArray,
+        plaintext: ByteArray,
+    ): ByteArray?
+
+    /**
      * A share, link or node key, unlocked through the passphrase its parent holds.
      *
      * Answers the child's fingerprint. The passphrase signature is verified before the passphrase is used, so a

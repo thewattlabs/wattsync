@@ -11,7 +11,18 @@
 //! Both release and debug profiles use `panic = "abort"`, so the process stops instead of
 //! unwinding with a half-filled key.
 
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use rand::TryRng;
+
+/// The OS generator in the infallible shape `rand_core`-based APIs ask for.
+///
+/// A library that takes a `CryptoRng` (rPGP's packet encryption does) cannot accept a fallible generator, because
+/// `CryptoRng` is by definition infallible. [`UnwrapErr`] is that adapter: it panics exactly where
+/// [`fill_os_random`] does, for the same reason.
+pub fn os_rng() -> UnwrapErr<SysRng> {
+    UnwrapErr(SysRng)
+}
 
 /// Fills `dest` with entropy from the operating system, or aborts the process if it cannot.
 pub fn fill_os_random(dest: &mut [u8]) {

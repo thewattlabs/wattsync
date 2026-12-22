@@ -332,6 +332,38 @@ pub fn proton_public_key_armor(locked_key: &[u8], passphrase: &[u8]) -> Result<V
     proton::public_key_armor(locked_key, passphrase).map_err(to_js_error)
 }
 
+/// One content block, decrypted with the revision's content key.
+///
+/// The algorithm travels beside the key for the same reason it does over JNI: the same bytes under another cipher are
+/// not a key. Both packet generations Proton's clients write are accepted.
+#[wasm_bindgen]
+pub fn proton_decrypt_block(
+    algorithm: &[u8],
+    key: &[u8],
+    encrypted: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let algorithm = to_string(algorithm)?;
+    proton::decrypt_block(&content_key(algorithm, key.to_vec()), encrypted).map_err(to_js_error)
+}
+
+/// One content block, encrypted with the revision's content key.
+#[wasm_bindgen]
+pub fn proton_encrypt_block(
+    algorithm: &[u8],
+    key: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let algorithm = to_string(algorithm)?;
+    proton::encrypt_block(&content_key(algorithm, key.to_vec()), plaintext).map_err(to_js_error)
+}
+
+fn content_key(algorithm: String, key: Vec<u8>) -> proton::ContentKey {
+    proton::ContentKey {
+        algorithm,
+        data: zeroize::Zeroizing::new(key),
+    }
+}
+
 /// The keyring over the Wasm boundary: keys are unlocked once, then named by handle.
 ///
 /// Nothing here answers private key material. A handle means nothing outside this object, and a closed handle is

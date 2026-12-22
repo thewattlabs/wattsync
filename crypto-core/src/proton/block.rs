@@ -1,20 +1,37 @@
-//! A downloaded block, checked against the digest its revision declares.
+//! A content block: encrypted or decrypted with the revision's content key, and checked against the digest its
+//! revision declares.
 //!
-//! This is the one part of Proton's block format that can be implemented from public evidence alone, and it is the
-//! part that matters first: a transfer that is cut short, or a service that answers with something other than the
-//! block it named, produces a file that decrypts to garbage. Proton's own client (`go-proton-api`,
-//! `block_types.go`) records `Block.Hash` as "Encrypted block's sha256 hash, in base64", so the check is over the
-//! bytes as they arrive, before any content key is involved.
+//! Every fact here comes from clients that can be read, not from a guess. Proton splits a file into blocks of at
+//! most 4 MiB of *plaintext* and encrypts each one as an OpenPGP message whose session key is the revision's content
+//! key: `go-proton-api`'s `block_types.go` records `Block.Hash` as "Encrypted block's sha256 hash, in base64" and the
+//! reference clients call, in so many words, `SessionKey.Encrypt(block)` on upload and `SessionKey.Decrypt(block)` on
+//! download (`ProtonMail/gopenpgp`, and the third-party Go client that reads the same service). The newer Drive SDK
+//! (`@protontech/drive-sdk`) does the same thing one generation later — `driveCrypto.encryptBlock`/`decryptBlock`
+//! encrypt "the session key so we do not send encryption key" — and asks for SEIPD v2 with GCM when the session key
+//! can carry AEAD, so a reader has to accept both packet versions. rPGP reads both, and `content-block.json` in the
+//! vectors holds one of each, produced by `gopenpgp` v3 with a fixed session key.
 //!
-//! What is deliberately absent is the block cipher itself: the nonce and associated-data layout Proton's uploader
-//! uses is not published in any client this tree could read, so it is not guessed here. A block that passes this
-//! check is intact; it is not yet decrypted.
+//! Two things this deliberately does not do. It does not verify the detached signature a block may carry: Proton's own
+//! client stopped trusting those ("we do not verify signatures on blocks... we plan to drop signatures of individual
+//! blocks completely"), because the integrity root is the revision's manifest signature and the per-block ciphertext
+//! digest. And it does not compress: a block this tree writes is a literal packet inside a v1 SEIPD, which is what
+//! every client in the field reads, including the ones that predate AEAD.
+
+use std::io::Cursor;
 
 use base64::Engine;
+use pgp::composed::{Message, PlainSessionKey};
+use pgp::crypto::sym::SymmetricKeyAlgorithm;
+use pgp::packet::{
+    LiteralData, Packet, PacketParser, SymEncryptedProtectedData, SymEncryptedProtectedDataConfig,
+};
+use pgp::ser::Serialize as _;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::error::CryptoError;
+use crate::proton::ContentKey;
+use crate::random::os_rng;
 
 /// The base64 SHA-256 Proton stores beside a block, over the bytes it served.
 ///
@@ -33,6 +50,106 @@ pub fn verify_block(declared_base64: &str, encrypted: &[u8]) -> Result<(), Crypt
     }
 }
 
+/// Decrypt one content block with the revision's content key.
+///
+/// Both packet generations Proton's clients write are accepted, and which one a block is comes from the packet itself
+/// rather than from a caller's guess: a v1 SEIPD carries the cipher in the content key (`PKESK` v3), a v2 SEIPD
+/// carries it in its own header together with the AEAD mode and salt, which is why the same 32 bytes are handed to
+/// rPGP in two different shapes.
+///
+/// A block that was tampered with fails here rather than decrypting to something plausible: SEIPD v1 carries a
+/// modification-detection code over the plaintext and SEIPD v2 an authenticating tag per chunk, so the failure is the
+/// packet's own, not one this function invents.
+pub fn decrypt_block(content_key: &ContentKey, encrypted: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let algorithm = symmetric_algorithm(&content_key.algorithm)?;
+    let session_key = match seipd_version(encrypted)? {
+        SeipdVersion::V1 => PlainSessionKey::V3_4 {
+            sym_alg: algorithm,
+            key: content_key.data.as_slice().into(),
+        },
+        SeipdVersion::V2 => PlainSessionKey::V6 {
+            key: content_key.data.as_slice().into(),
+        },
+    };
+
+    let mut plain = Message::from_bytes(Cursor::new(encrypted))
+        .map_err(|e| {
+            CryptoError::Decryption(format!("a content block is not an OpenPGP message: {e}"))
+        })?
+        .decrypt_with_session_key(session_key)
+        .map_err(|e| {
+            CryptoError::Decryption(format!(
+                "the block was not encrypted with this content key: {e}"
+            ))
+        })?;
+
+    plain
+        .as_data_vec()
+        .map_err(|e| CryptoError::InvalidInput(format!("the block holds no data: {e}")))
+}
+
+/// Encrypt one content block with the revision's content key.
+///
+/// The answer is a literal data packet inside a v1 SEIPD, which is what `gopenpgp` writes and what every client in
+/// the field reads. A v2 packet would be readable by the current clients too, but not by the older ones, and nothing
+/// about a session key says whether the reader is one or the other — so the conservative generation is the one to
+/// write, and `decrypt_block` keeps reading both.
+pub fn encrypt_block(content_key: &ContentKey, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let algorithm = symmetric_algorithm(&content_key.algorithm)?;
+    let literal = LiteralData::from_bytes(Vec::new(), plaintext.to_vec().into())
+        .map_err(|e| CryptoError::InvalidInput(format!("a block's literal packet: {e}")))?;
+    let inner = Packet::from(literal)
+        .to_bytes()
+        .map_err(|e| CryptoError::InvalidInput(format!("a block's literal packet: {e}")))?;
+
+    let packet = SymEncryptedProtectedData::encrypt_seipdv1(
+        &mut os_rng(),
+        algorithm,
+        content_key.data.as_slice(),
+        &inner,
+    )
+    .map_err(|e| CryptoError::Encryption(format!("the block could not be encrypted: {e}")))?;
+
+    Packet::from(packet)
+        .to_bytes()
+        .map_err(|e| CryptoError::Encryption(format!("the block could not be written: {e}")))
+}
+
+/// Which SEIPD generation a block is, read from the packet Proton wrote.
+enum SeipdVersion {
+    V1,
+    V2,
+}
+
+/// The version of the block's protected-data packet, which decides how the session key is handed to rPGP.
+fn seipd_version(encrypted: &[u8]) -> Result<SeipdVersion, CryptoError> {
+    for packet in PacketParser::new(encrypted) {
+        let packet = packet.map_err(|e| {
+            CryptoError::InvalidInput(format!("a content block does not parse: {e}"))
+        })?;
+        if let Packet::SymEncryptedProtectedData(data) = packet {
+            return Ok(match data.config() {
+                SymEncryptedProtectedDataConfig::V1 => SeipdVersion::V1,
+                SymEncryptedProtectedDataConfig::V2 { .. } => SeipdVersion::V2,
+            });
+        }
+    }
+    Err(CryptoError::InvalidInput(
+        "a content block is not a protected-data packet".to_string(),
+    ))
+}
+
+fn symmetric_algorithm(name: &str) -> Result<SymmetricKeyAlgorithm, CryptoError> {
+    match name {
+        "aes128" => Ok(SymmetricKeyAlgorithm::AES128),
+        "aes192" => Ok(SymmetricKeyAlgorithm::AES192),
+        "aes256" => Ok(SymmetricKeyAlgorithm::AES256),
+        other => Err(CryptoError::InvalidInput(format!(
+            "a content key names a cipher this tree does not read: {other}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,6 +157,33 @@ mod tests {
 
     fn file() -> Value {
         serde_json::from_str(include_str!("../../tests/vectors/proton/drive/file.json")).unwrap()
+    }
+
+    fn content_block() -> Value {
+        serde_json::from_str(include_str!(
+            "../../tests/vectors/proton/content-block.json"
+        ))
+        .unwrap()
+    }
+
+    fn content_key() -> ContentKey {
+        let vector = content_block();
+        ContentKey {
+            data: zeroize::Zeroizing::new(
+                hex::decode(vector["sessionKeyHex"].as_str().unwrap()).unwrap(),
+            ),
+            algorithm: vector["sessionKeyAlgorithm"].as_str().unwrap().to_string(),
+        }
+    }
+
+    fn field(vector: &Value, name: &str) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(vector[name].as_str().unwrap())
+            .unwrap()
+    }
+
+    fn plaintext(vector: &Value) -> Vec<u8> {
+        field(vector, "plaintextBase64")
     }
 
     fn declared(value: &Value) -> &str {
@@ -50,6 +194,139 @@ mod tests {
         base64::engine::general_purpose::STANDARD
             .decode(value["BlockContent"]["0"].as_str().unwrap())
             .unwrap()
+    }
+
+    #[test]
+    fn the_recorded_ciphertexts_hash_to_the_digests_the_vector_records() {
+        let vector = content_block();
+
+        verify_block(
+            vector["encryptedSha256Base64"].as_str().unwrap(),
+            &field(&vector, "encryptedBase64"),
+        )
+        .expect("the recorded v1 digest must match its own ciphertext");
+        verify_block(
+            vector["aeadEncryptedSha256Base64"].as_str().unwrap(),
+            &field(&vector, "aeadEncryptedBase64"),
+        )
+        .expect("the recorded v2 digest must match its own ciphertext");
+    }
+
+    #[test]
+    fn a_block_protons_own_library_encrypted_decrypts() {
+        let vector = content_block();
+
+        let decrypted = decrypt_block(&content_key(), &field(&vector, "encryptedBase64"))
+            .expect("the recorded block must decrypt");
+
+        assert_eq!(plaintext(&vector), decrypted);
+    }
+
+    #[test]
+    fn a_block_in_the_aead_packet_generation_decrypts_too() {
+        let vector = content_block();
+        let block = field(&vector, "aeadEncryptedBase64");
+
+        assert!(
+            matches!(seipd_version(&block), Ok(SeipdVersion::V2)),
+            "the newer generation is the AEAD packet Proton's current SDK asks for"
+        );
+        assert_eq!(
+            plaintext(&vector),
+            decrypt_block(&content_key(), &block).expect("the AEAD block must decrypt")
+        );
+    }
+
+    #[test]
+    fn the_two_generations_are_different_packets_of_the_same_plaintext() {
+        let vector = content_block();
+        let v1 = field(&vector, "encryptedBase64");
+        let v2 = field(&vector, "aeadEncryptedBase64");
+
+        assert!(matches!(seipd_version(&v1), Ok(SeipdVersion::V1)));
+        assert_ne!(v1, v2);
+        assert_eq!(
+            decrypt_block(&content_key(), &v1).unwrap(),
+            decrypt_block(&content_key(), &v2).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_block_that_was_tampered_with_is_refused_rather_than_decrypting_to_nonsense() {
+        let vector = content_block();
+        for name in ["encryptedBase64", "aeadEncryptedBase64"] {
+            let mut block = field(&vector, name);
+            let at = block.len() - 6;
+            block[at] ^= 0x01;
+
+            let failure =
+                decrypt_block(&content_key(), &block).expect_err("a flipped byte must not decrypt");
+            assert!(
+                matches!(failure, CryptoError::Decryption(_)),
+                "{name}: the failure must be a decryption failure: {failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_content_key_does_not_decrypt_the_block() {
+        let vector = content_block();
+        let mut key = content_key();
+        key.data = zeroize::Zeroizing::new(vec![0xAA; 32]);
+
+        let failure = decrypt_block(&key, &field(&vector, "encryptedBase64"))
+            .expect_err("a different content key must not decrypt");
+        assert!(matches!(failure, CryptoError::Decryption(_)), "{failure}");
+    }
+
+    #[test]
+    fn a_block_we_write_reads_back_and_carries_the_digest_its_revision_would_declare() {
+        let vector = content_block();
+        let key = content_key();
+        let text = plaintext(&vector);
+
+        let block = encrypt_block(&key, &text).expect("a block must encrypt");
+
+        assert!(
+            matches!(seipd_version(&block), Ok(SeipdVersion::V1)),
+            "this tree writes the generation every client reads"
+        );
+        assert_eq!(text, decrypt_block(&key, &block).unwrap());
+        assert!(
+            verify_block(
+                &base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&block)),
+                &block
+            )
+            .is_ok(),
+            "the digest Proton records is the one over these bytes"
+        );
+    }
+
+    #[test]
+    fn an_empty_block_round_trips_rather_than_being_refused() {
+        let key = content_key();
+
+        let block = encrypt_block(&key, b"").expect("an empty block must encrypt");
+        assert_eq!(Vec::<u8>::new(), decrypt_block(&key, &block).unwrap());
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_block_is_malformed_rather_than_a_decryption_failure() {
+        let failure = decrypt_block(&content_key(), b"not a packet").unwrap_err();
+
+        assert!(
+            matches!(failure, CryptoError::InvalidInput(_)),
+            "a value that is not a packet is not an encrypted block: {failure}"
+        );
+    }
+
+    #[test]
+    fn a_content_key_naming_a_cipher_this_tree_does_not_read_is_refused() {
+        let mut key = content_key();
+        key.algorithm = "idea".to_string();
+
+        let failure = decrypt_block(&key, &field(&content_block(), "encryptedBase64")).unwrap_err();
+        assert!(matches!(failure, CryptoError::InvalidInput(_)), "{failure}");
     }
 
     #[test]

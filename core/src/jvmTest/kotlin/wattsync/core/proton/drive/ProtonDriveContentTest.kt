@@ -19,16 +19,22 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import wattsync.core.proton.JniProtonContentCipher
 import wattsync.core.proton.JniProtonKeyring
 import wattsync.core.proton.MockProtonDriveServer
+import wattsync.core.proton.ProtonContentKey
 import wattsync.core.proton.ProtonExtendedAttributes
 import wattsync.core.proton.ProtonIdentity
+import wattsync.core.proton.ProtonKeyException
 import wattsync.core.proton.ProtonSession
 import wattsync.core.proton.ProtonSessionSource
 
 /**
- * The block pipeline against the recorded server: what a revision's blocks are checked against before anything would
- * decrypt them, and the three ways a download can be wrong before the cipher is ever reached.
+ * A download from the recorded server: the blocks are checked against both of the revision's own descriptions, decrypted
+ * with the revision's content key, and refused wherever any of those disagree.
+ *
+ * The blocks are real ciphertext — `content-block.json` holds one produced by Proton's own `gopenpgp` in each packet
+ * generation — because the point of this class is that a block which does not decrypt is an error rather than a file.
  */
 class ProtonDriveContentTest {
 
@@ -37,12 +43,14 @@ class ProtonDriveContentTest {
     private lateinit var ring: JniProtonKeyring
 
     private val identity = ProtonIdentity(semver = "0.1.0")
+    private val cipher = JniProtonContentCipher()
 
-    private val xattr = Json.parseToJsonElement(
-        File(
-            System.getProperty("wattsync.projectRoot"),
-            "crypto-core/tests/vectors/proton/xattr.json",
-        ).readText(),
+    private val xattr = vector("xattr.json")
+    private val block = vector("content-block.json")
+
+    private fun vector(name: String) = Json.parseToJsonElement(
+        File(System.getProperty("wattsync.projectRoot"), "crypto-core/tests/vectors/proton/$name")
+            .readText(),
     ).jsonObject
 
     private fun text(value: JsonObject, vararg path: String): String {
@@ -52,6 +60,28 @@ class ProtonDriveContentTest {
         }
         return node.getValue(path.last()).jsonPrimitive.content
     }
+
+    private fun Base64Decoded(name: String): ByteArray =
+        Base64.getDecoder().decode(block.getValue(name).jsonPrimitive.content)
+
+    /** What the recorded block decrypts to. */
+    private fun plaintext(): ByteArray = Base64Decoded("plaintextBase64")
+
+    /** The revision's content key, as the content-key packet of a real file would name it. */
+    private fun contentKey(): ProtonContentKey = ProtonContentKey(
+        algorithm = block.getValue("sessionKeyAlgorithm").jsonPrimitive.content,
+        data = hex(block.getValue("sessionKeyHex").jsonPrimitive.content),
+    )
+
+    private fun hex(value: String): ByteArray = ByteArray(value.length / 2) { index ->
+        value.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+    }
+
+    /** The block Proton's older clients write. */
+    private fun blockV1(): ByteArray = Base64Decoded("encryptedBase64")
+
+    /** The same plaintext in the AEAD packet generation the current Drive SDK asks for. */
+    private fun blockV2(): ByteArray = Base64Decoded("aeadEncryptedBase64")
 
     @BeforeTest
     fun start() {
@@ -99,33 +129,97 @@ class ProtonDriveContentTest {
         return ring.decryptXattr(node, text(xattr, "matching", "encryptedXattr").encodeToByteArray(), signer)
     }
 
+    /** One block describing [size] plaintext bytes, which is what an XAttr says about a file. */
+    private fun describing(vararg sizes: Long): ProtonExtendedAttributes = ProtonExtendedAttributes(
+        modificationTime = attributes().modificationTime,
+        sizeBytes = sizes.sum(),
+        blockSizes = sizes.toList(),
+        digests = attributes().digests,
+    )
+
     @Test
-    fun theRecordedRevisionIsFetchedAndCheckedAgainstBothOfItsDescriptions() = runTest {
-        val content = ProtonDriveContent(transport(), ring)
+    fun theRecordingDecryptsToTheBytesItsBlockPromisesAndNothingElseIsFetched() = runTest {
+        val one = serverServing(listOf(blockV1()))
+        try {
+            val read = ProtonDriveContent(transport(one.baseUrl), ring, cipher)
+                .read("share-1", "report-link", "revision-1", contentKey(), describing(plaintext().size.toLong()))
 
-        val read = content.read("share-1", "report-link", "revision-1", attributes())
-
-        assertEquals(1, read.blocks.size, "the recorded revision is one block")
-        assertEquals(listOf(11L), read.blockSizes, "the XAttr describes the block layout, not the revision")
-        assertEquals(11L, read.sizeBytes)
-        assertEquals(11, read.encrypted.size)
-        assertEquals(
-            listOf("/drive/shares/share-1/files/report-link/revisions/revision-1", "/drive/blocks/block-0"),
-            server.requests.map { it.path },
-            "the revision first, then its block — and nothing else",
-        )
+            assertEquals(listOf(plaintext().size.toLong()), read.blockSizes)
+            assertEquals(plaintext().size.toLong(), read.sizeBytes)
+            assertEquals(plaintext().toList(), read.plaintext.toList())
+            assertEquals(listOf(plaintext().toList()), read.blocks.map { it.toList() })
+            assertEquals(
+                listOf("/drive/shares/share-1/files/report-link/revisions/revision-1", "/drive/blocks/block-0"),
+                one.requests.map { it.path },
+                "the revision first, then its block — and nothing else",
+            )
+        } finally {
+            one.close()
+        }
     }
 
     @Test
-    fun aBlockThatDoesNotHashToItsDigestIsRefusedRatherThanHandedOn() = runTest {
+    fun aBlockInTheAeadPacketGenerationDecryptsToTheSameBytes() = runTest {
+        val one = serverServing(listOf(blockV2()))
+        try {
+            val read = ProtonDriveContent(transport(one.baseUrl), ring, cipher)
+                .read("share-1", "report-link", "revision-1", contentKey(), describing(plaintext().size.toLong()))
+
+            assertEquals(plaintext().toList(), read.plaintext.toList())
+        } finally {
+            one.close()
+        }
+    }
+
+    @Test
+    fun twoBlocksAreDecryptedInIndexOrderAndJoined() = runTest {
+        val two = serverServing(listOf(blockV1(), blockV2()))
+        try {
+            val expected = describing(plaintext().size.toLong(), plaintext().size.toLong())
+
+            val read = ProtonDriveContent(transport(two.baseUrl), ring, cipher)
+                .read("share-1", "report-link", "revision-1", contentKey(), expected)
+
+            assertEquals(2, read.blocks.size)
+            assertEquals(plaintext().toList(), read.blocks[0].toList())
+            assertEquals(plaintext().toList(), read.blocks[1].toList())
+            assertEquals((plaintext() + plaintext()).toList(), read.plaintext.toList())
+        } finally {
+            two.close()
+        }
+    }
+
+    @Test
+    fun aBlockThatDoesNotHashToItsDigestIsRefusedRatherThanDecrypted() = runTest {
         server.corruptBlock = true
 
         val failure = assertFailsWith<ProtonDriveError.CorruptBlock> {
-            ProtonDriveContent(transport(), ring).read("share-1", "report-link", "revision-1", attributes())
+            ProtonDriveContent(transport(), ring, cipher)
+                .read("share-1", "report-link", "revision-1", contentKey(), describing(plaintext().size.toLong()))
         }
 
         assertEquals(0, failure.index)
         assertTrue("digest" in failure.message.orEmpty(), "the refusal says what was checked: ${failure.message}")
+    }
+
+    @Test
+    fun aBlockAnotherContentKeyEncryptedIsRefusedRatherThanReturnedAsGarbage() = runTest {
+        val one = serverServing(listOf(blockV1()))
+        try {
+            val wrong = ProtonContentKey(algorithm = "aes256", data = ByteArray(32) { 0x5A })
+
+            val failure = assertFailsWith<ProtonKeyException> {
+                ProtonDriveContent(transport(one.baseUrl), ring, cipher)
+                    .read("share-1", "report-link", "revision-1", wrong, describing(plaintext().size.toLong()))
+            }
+
+            assertTrue(
+                "content key" in failure.message.orEmpty(),
+                "the refusal names what did not match: ${failure.message}",
+            )
+        } finally {
+            one.close()
+        }
     }
 
     @Test
@@ -138,7 +232,8 @@ class ProtonDriveContentTest {
         )
 
         assertFailsWith<ProtonDriveError.Malformed> {
-            ProtonDriveContent(transport(), ring).read("share-1", "report-link", "revision-1", expected)
+            ProtonDriveContent(transport(), ring, cipher)
+                .read("share-1", "report-link", "revision-1", contentKey(), expected)
         }
 
         assertTrue(
@@ -157,37 +252,34 @@ class ProtonDriveContentTest {
         )
 
         val failure = assertFailsWith<ProtonDriveError.Malformed> {
-            ProtonDriveContent(transport(), ring).read("share-1", "report-link", "revision-1", expected)
+            ProtonDriveContent(transport(), ring, cipher)
+                .read("share-1", "report-link", "revision-1", contentKey(), expected)
         }
 
         assertTrue("2 blocks" in failure.message.orEmpty(), "the refusal names both counts: ${failure.message}")
     }
 
     @Test
-    fun twoBlocksAreJoinedInIndexOrder() = runTest {
-        val first = Base64.getDecoder().decode(
-            MockProtonDriveServer.Fixtures.load().file.getValue("BlockContent").jsonObject
-                .getValue("0").jsonPrimitive.content,
-        )
-        val second = "second block".encodeToByteArray()
-        val twoBlocks = serverServing(listOf(first, second))
+    fun plaintextThatIsShorterThanTheXAttrPromisesIsRefusedRatherThanTrimmed() = runTest {
+        val one = serverServing(listOf(blockV1()))
         try {
-            val expected = ProtonExtendedAttributes(
-                modificationTime = attributes().modificationTime,
-                sizeBytes = (first.size + second.size).toLong(),
-                blockSizes = listOf(first.size.toLong(), second.size.toLong()),
-                digests = attributes().digests,
+            val failure = assertFailsWith<ProtonDriveError.Malformed> {
+                ProtonDriveContent(transport(one.baseUrl), ring, cipher)
+                    .read(
+                        "share-1",
+                        "report-link",
+                        "revision-1",
+                        contentKey(),
+                        describing(plaintext().size.toLong() + 1),
+                    )
+            }
+
+            assertTrue(
+                "declares" in failure.message.orEmpty(),
+                "the refusal says what was promised: ${failure.message}",
             )
-
-            val read = ProtonDriveContent(transport(twoBlocks.baseUrl), ring)
-                .read("share-1", "report-link", "revision-1", expected)
-
-            assertEquals(2, read.blocks.size)
-            assertEquals(first.toList(), read.blocks[0].toList(), "block 0 is the recorded one, untouched")
-            assertEquals(second.toList(), read.blocks[1].toList())
-            assertEquals((first + second).toList(), read.encrypted.toList(), "the join is block after block")
         } finally {
-            twoBlocks.close()
+            one.close()
         }
     }
 
@@ -202,11 +294,11 @@ class ProtonDriveContentTest {
                 digests = emptyMap(),
             )
 
-            val read = ProtonDriveContent(transport(empty.baseUrl), ring)
-                .read("share-1", "report-link", "revision-1", expected)
+            val read = ProtonDriveContent(transport(empty.baseUrl), ring, cipher)
+                .read("share-1", "report-link", "revision-1", contentKey(), expected)
 
             assertTrue(read.blocks.isEmpty())
-            assertEquals(0, read.encrypted.size)
+            assertEquals(0, read.plaintext.size)
             assertTrue(
                 empty.requests.none { it.path.startsWith("/drive/blocks") },
                 "an empty file has no block to fetch: ${empty.requests.map { it.path }}",
@@ -220,8 +312,7 @@ class ProtonDriveContentTest {
      * The recorded server again, serving a revision made of [blocks].
      *
      * Each block keeps the recorded block's own shape — a `BareURL`, a token, an encrypted signature — and gets a digest
-     * computed over the bytes it will serve, which is what the client checks. Only the block *content* is the test's:
-     * the fixture's blocks are placeholders no cipher produced, and nothing here decrypts them.
+     * computed over the bytes it will serve, which is what the client checks before it decrypts anything.
      */
     private fun serverServing(blocks: List<ByteArray>): MockProtonDriveServer {
         val loaded = MockProtonDriveServer.Fixtures.load()

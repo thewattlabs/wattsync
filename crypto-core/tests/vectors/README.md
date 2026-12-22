@@ -148,6 +148,29 @@ are each measured against them — and `ProtonNodeKeysJniTest` reads the same fi
 through `wattsync.projectRoot`, so the native surface and the Rust port cannot
 drift apart.
 
+# Proton content-block vector
+
+`proton/content-block.json` holds one content block in each packet generation Proton's clients write, for the same
+fixed session key and the same plaintext, produced by Proton's own `gopenpgp` v3.5.2 (MIT License, Copyright (c)
+2019 Proton Technologies AG):
+
+- `sessionKeyHex` — the AES-256 session key, `00..1f`, which is the shape a revision's content-key packet unwraps to;
+- `plaintextBase64` — the 23 bytes of a block's plaintext;
+- `encryptedBase64` — `SessionKey.Encrypt`'s answer from `gopenpgp` v2.11.1, a v1 SEIPD packet carrying a literal
+  packet: the generation every client in the field writes;
+- `aeadEncryptedBase64` — the same plaintext from `gopenpgp` v3's `Encryption().SessionKey(...)` with
+  `NewSessionKeyFromTokenWithAead`, which is what the current Drive SDK asks for: a v2 SEIPD packet with AES-256-GCM
+  and a 32-byte salt;
+- `encryptedSha256Base64` and `aeadEncryptedSha256Base64` — the SHA-256 of each ciphertext, base64, which is the value
+  a revision records as a block's `Hash`.
+
+The session key is a throwaway and the plaintext is a literal string: what is committed is what Proton's library
+produces from those inputs, nothing account-specific. `crypto-core/src/proton/block.rs` reads this file through
+`include_str!`, so both generations are measured against Proton's output rather than against each other. The other
+direction was checked once, by hand, because a test cannot run Go here: the block `encrypt_block` writes is a 74-byte
+v1 SEIPD that `gopenpgp`'s `SessionKey.Decrypt` answers with exactly `plaintextBase64`. A block that decrypts under
+one library and not the other is the failure this file exists to catch.
+
 # Proton Drive API fixtures
 
 `proton/drive-tree.json` is the key material for a complete little tree — address key, share key, root

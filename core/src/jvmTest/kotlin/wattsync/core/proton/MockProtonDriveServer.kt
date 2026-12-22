@@ -57,6 +57,15 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     /** Serves block bytes that do not match the digest the fixture declares. */
     var corruptBlock: Boolean = false
 
+    /**
+     * Links the children endpoint serves after the fixture's own, whatever their parent.
+     *
+     * A folder in the recorded tree holds one child, so paging over more than one full page — and a server that repeats
+     * a link across two of them, which is what a tree that changed while it was being walked does — cannot be measured
+     * without more of them. They are the test's, not the fixture's.
+     */
+    val extraChildren: MutableList<JsonObject> = mutableListOf()
+
     val baseUrl: String get() = "http://127.0.0.1:${server.address.port}/api"
 
     init {
@@ -145,7 +154,8 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         val folderID = path.split('/')[5]
         val page = query["Page"]?.toIntOrNull() ?: 0
         val size = (query["PageSize"]?.toIntOrNull() ?: pageSize).coerceAtLeast(1)
-        val children = fixtures.tree.filter { it.string("ParentLinkID") == folderID }
+        val children = fixtures.tree.filter { it.string("ParentLinkID") == folderID } +
+            extraChildren.filter { it.string("ParentLinkID") == folderID }
         val from = (page * size).coerceAtMost(children.size)
         val to = (from + size).coerceAtMost(children.size)
         return buildJsonObject { put("Links", JsonArray(children.subList(from, to))) }

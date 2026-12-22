@@ -1,0 +1,55 @@
+package wattsync.core.proton.drive
+
+import wattsync.core.spi.BackendException
+
+/**
+ * What a Drive request can fail with, in the terms the caller acts on.
+ *
+ * The kinds are the decisions, not the statuses: [RateLimited] carries the wait Proton named, [InvalidSession] is the
+ * one a session source has to renew for, [CursorInvalid] is Proton saying "your cursor is too old, walk the tree again",
+ * and [Malformed] is a body this client could not read. A status that means none of those is a [ServerFailure], because
+ * inventing a meaning for it would be worse than reporting it.
+ *
+ * [RateLimited] is only ever raised after the shared retry policy's attempts are exhausted: the waiting itself is
+ * `HttpPolicy.retrying`'s job, and this type says what was left when it gave up.
+ */
+sealed class ProtonDriveError(message: String, cause: Throwable? = null) : BackendException(message, cause) {
+
+    /** Proton answered `429` (or a transient status) until the policy's attempts ran out. */
+    class RateLimited(val retryAfterMillis: Long?, message: String) : ProtonDriveError(message)
+
+    /** The session is not accepted: the token expired, or Proton refused it. */
+    class InvalidSession(message: String) : ProtonDriveError(message)
+
+    /** Proton wants a human check (captcha, email code) before it answers. */
+    class HumanVerification(val token: String?, message: String) : ProtonDriveError(message)
+
+    /**
+     * The account has no room for a write.
+     *
+     * Nothing raises this yet: neither `go-proton-api` nor the recorded fixtures declare the code Proton uses for a full
+     * account, and a guessed code would map somebody's successful upload onto a phantom refusal. It arrives with the
+     * write path (#117) once a fixture records the answer.
+     */
+    class InsufficientQuota(message: String) : ProtonDriveError(message)
+
+    /** The link or folder named is not there. */
+    class NotFound(val path: String, message: String) : ProtonDriveError(message)
+
+    /**
+     * The share is locked: its key cannot be unlocked without the address password.
+     *
+     * This is a property of the share (`Locked` in its own body), not a status the service answers, so it is raised by
+     * whoever reads the share rather than by the transport.
+     */
+    class Locked(val shareId: String, message: String) : ProtonDriveError(message)
+
+    /** Proton answered something this client cannot read: a body that is not the JSON it should be, or a code it refuses. */
+    class Malformed(message: String, cause: Throwable? = null) : ProtonDriveError(message, cause)
+
+    /** The event cursor is too old to resume from, so the tree has to be walked again. */
+    class CursorInvalid(val cursor: String, message: String) : ProtonDriveError(message)
+
+    /** The service answered, repeatedly, a status that is not about this request. */
+    class ServerFailure(val status: Int, message: String) : ProtonDriveError(message)
+}

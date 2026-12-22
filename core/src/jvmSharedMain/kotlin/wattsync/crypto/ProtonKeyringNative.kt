@@ -51,6 +51,19 @@ object ProtonKeyringNative {
         signer: Long,
     ): ByteArray?
 
+    /**
+     * The hash Proton indexes a name by, computed with the folder's own hash key inside the library.
+     *
+     * The folder's `NodeHashKey` is a symmetric secret no caller has any use for on its own, so what crosses here is the
+     * encrypted key and the name, and what comes back is the hex digest the service stores.
+     */
+    @JvmStatic external fun lookupHash(
+        keyring: Long,
+        folder: Long,
+        encryptedHashKey: ByteArray,
+        name: ByteArray,
+    ): ByteArray?
+
     @JvmStatic external fun publicKeyArmor(keyring: Long, handle: Long): ByteArray?
 
     @JvmStatic external fun fingerprint(keyring: Long, handle: Long): ByteArray?

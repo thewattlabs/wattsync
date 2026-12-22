@@ -1345,3 +1345,44 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_handleCount<'loc
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+/// The hash Proton indexes a name by, computed with the folder's own hash key inside the crate.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_lookupHash<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    folder: jlong,
+    encrypted_hash_key: JByteArray<'local>,
+    name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let encrypted_hash_key = match get_bytes(env, &encrypted_hash_key) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let name = match get_bytes(env, &name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let name = match String::from_utf8(name) {
+                Ok(value) => value,
+                Err(e) => {
+                    return fail(
+                        env,
+                        crate::error::CryptoError::InvalidInput(format!(
+                            "the name is not text: {e}"
+                        )),
+                    )
+                }
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.lookup_hash(handle_of(folder), &encrypted_hash_key, &name)
+            }) {
+                Ok(hash) => to_jbyte_array(env, hash.as_bytes()),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}

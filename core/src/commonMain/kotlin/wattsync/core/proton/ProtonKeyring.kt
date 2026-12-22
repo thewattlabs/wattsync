@@ -49,6 +49,19 @@ interface ProtonKeyring : AutoCloseable {
         signer: ProtonKeyHandle,
     ): ProtonExtendedAttributes
 
+    /**
+     * The hash Proton indexes a name by.
+     *
+     * A folder's `NodeHashKey` arrives as a message its own key encrypts — a symmetric secret that proves nothing and is
+     * useful only for making two names in that folder hash the same way — so it is decrypted and used inside the library
+     * and never handed out. The answer is the hex digest the service stores.
+     */
+    fun lookupHash(
+        folder: ProtonKeyHandle,
+        encryptedHashKey: ByteArray,
+        name: String,
+    ): String
+
     fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray
 
     fun fingerprint(handle: ProtonKeyHandle): String

@@ -1,10 +1,9 @@
-package wattsync.app.proton
+package wattsync.core.proton
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlinx.coroutines.runBlocking
-import wattsync.core.proton.ProtonSession as ProtonAuthSession
 import wattsync.core.secrets.InMemorySecretStore
 
 /** What the store keeps, and what it refuses to keep. */
@@ -13,7 +12,7 @@ class ProtonSessionStoreTest {
     private val secrets = InMemorySecretStore()
     private val store = SecretStoreProtonSessionStore(secrets)
 
-    private fun session(userId: String = "user-1", uid: String = "uid-1") = ProtonAuthSession(
+    private fun session(userId: String = "user-1", uid: String = "uid-1") = ProtonSession(
         userId = userId,
         uid = uid,
         accessToken = "access-$uid",

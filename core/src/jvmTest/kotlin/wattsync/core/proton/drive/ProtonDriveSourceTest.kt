@@ -24,6 +24,7 @@ import wattsync.core.proton.ProtonKeyHandle
 import wattsync.core.proton.ProtonNodeIndex
 import wattsync.core.proton.ProtonPathResolver
 import wattsync.core.proton.ProtonSession
+import wattsync.core.proton.ProtonSessionSource
 
 /**
  * The join of the transport and the keyring, driven end to end: the mock's recorded tree, and the keys Proton's own
@@ -71,10 +72,10 @@ class ProtonDriveSourceTest {
     private fun transport(baseUrl: String = server.baseUrl) = ProtonDriveTransport(
         http = http,
         identity = identity,
-        sessions = object : ProtonDriveSessions {
+        sessions = object : ProtonSessionSource {
             override suspend fun current(): ProtonSession = session
 
-            override suspend fun renew(): ProtonSession? = session
+            override suspend fun refresh(): ProtonSession? = session
         },
         baseUrl = baseUrl,
     )

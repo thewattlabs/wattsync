@@ -1,36 +1,35 @@
-package wattsync.app.proton
+package wattsync.core.proton
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import wattsync.core.proton.ProtonSession as ProtonAuthSession
 import wattsync.core.secrets.SecretStore
 
 /**
  * Where a Proton session is kept between runs.
  *
- * The SDK never stores a session, and re-signing in on every launch would mean keeping the password
- * around for that purpose alone — far worse than keeping the tokens it would otherwise mint. What is kept
- * is exactly the five values a renewal needs, never the password.
+ * A signed-in session does not outlive the process, so between launches it has to live somewhere. Re-signing in every
+ * time would mean keeping the password around for that purpose alone — far worse than keeping the tokens it would
+ * otherwise mint. What is kept is exactly the five values a renewal needs, never the password.
  */
 interface ProtonSessionStore {
-    suspend fun load(): ProtonAuthSession?
+    suspend fun load(): ProtonSession?
 
-    suspend fun save(session: ProtonAuthSession)
+    suspend fun save(session: ProtonSession)
 
     suspend fun clear()
 }
 
 /**
- * The session in the app's secret store, under one key.
+ * The session in [SecretStore], under one key.
  *
- * A stored session that cannot be read back is cleared rather than kept: an undecodable or half-written
- * blob would otherwise fail the same way on every launch, and the recovery is a fresh login, which is what
- * [clear] leaves the next call to do.
+ * A stored session that cannot be read back is cleared rather than kept: an undecodable or half-written blob would
+ * otherwise fail the same way on every launch, and the recovery is a fresh login, which is what [clear] leaves the next
+ * call to do.
  *
- * Note that nothing here decides whether a stored session is still *valid*. It cannot: Proton issues no
- * expiry with the tokens, and a wrong guess would either refresh needlessly or trust a dead token. The
- * first 401 is the answer, and [SrpProtonSessionSource] is what reacts to it.
+ * Note that nothing here decides whether a stored session is still *valid*. It cannot: Proton issues no expiry with the
+ * tokens, and a wrong guess would either refresh needlessly or trust a dead token. The first `401` is the answer, and
+ * [SrpProtonSessionSource] is what reacts to it.
  */
 class SecretStoreProtonSessionStore(
     private val secrets: SecretStore,
@@ -41,7 +40,7 @@ class SecretStoreProtonSessionStore(
         ignoreUnknownKeys = true
     }
 
-    override suspend fun load(): ProtonAuthSession? {
+    override suspend fun load(): ProtonSession? {
         val stored = secrets.get(key) ?: return null
         val decoded = try {
             json.decodeFromString(StoredSession.serializer(), stored)
@@ -53,7 +52,7 @@ class SecretStoreProtonSessionStore(
             secrets.remove(key)
             return null
         }
-        return ProtonAuthSession(
+        return ProtonSession(
             userId = decoded.userId,
             uid = decoded.uid,
             accessToken = decoded.accessToken,
@@ -62,7 +61,7 @@ class SecretStoreProtonSessionStore(
         )
     }
 
-    override suspend fun save(session: ProtonAuthSession) {
+    override suspend fun save(session: ProtonSession) {
         val stored = StoredSession(
             userId = session.userId,
             uid = session.uid,

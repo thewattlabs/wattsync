@@ -1,0 +1,116 @@
+# Proton Drive: the checks that need a real account
+
+`BackendType.PROTON_DRIVE` stays closed by the gate in #103, and part of that gate is this file: the list of
+things a recorded server cannot answer, so that "verified" and "verified live" stay different words. Each check
+below says what to do, what to look at, and what passing means.
+
+Nothing in this tree constructs the Proton backend yet — the gate is what would let it, and it is not satisfied —
+so this is a walk to take on the day it opens, not a script. The section at the end lists what cannot be checked
+at all yet because it is not built.
+
+## Before the walk
+
+- Use a real account, and a folder made for this. The checks create, rename and delete files.
+- Nothing from the walk belongs in a commit, a PR, an issue or a log: no password, no access or refresh token, no
+  address key, no share or node key, no passphrase. `ProtonSessionSecrecyTest` and `ProtonSessionStoreTest` exist
+  to keep that true in code, and they say nothing about a screenshot.
+- Have Proton's own client open on the same account. Most checks are "does our answer agree with theirs", and the
+  other client is the answer.
+- Watch the requests. Either client logs them, or a proxy in front of the app does; what matters is counting them,
+  because two of the checks are about how *few* we make.
+
+## The checks
+
+**P1 — SRP login against production.** Sign in with a real password.
+Pass: a session is issued, and the server proof is verified before any request is made with it. A server whose
+proof does not match must be refused with `INVALID_SERVER_PROOF` rather than accepted. The modulus arrives inside
+an OpenPGP clear-signed frame; a modulus that fails the group checks in `crypto-core/src/srp.rs` must be refused
+with `INVALID_GROUP` even though it decodes.
+
+**P2 — The second factor.** Sign in with an account that has 2FA.
+Pass: the login is prompted for a code, the code is accepted, and the code is *not* kept anywhere — the next run
+asks again. A wrong code is refused with `REJECTED` and one attempt, not a loop. Scheduled runs on such an account
+cannot sign in, and should say so rather than fail silently at 03:00.
+
+**P3 — Session renewal over a long session.** Leave the app open past the access token's life, then make a request.
+Pass: one renewal, the request is replayed once, and the transfer continues. A renewal Proton refuses falls back to
+one fresh login; when that fails too, the answer is `null`, the stored session is cleared, and the next run signs
+in from scratch. Two concurrent transfers hitting the same expiry must mint one login, not two —
+`SrpProtonSessionSourceTest` measures that without a server, and this is where it is measured with one.
+
+**P4 — The key hierarchy against a real tree.** List a folder that Proton's own client shows as containing nested
+folders and files, some with non-ASCII names.
+Pass: the names match the other client exactly, including extensions, and every level unlocks — account key,
+address key, share key, link key, node key. An undecryptable name must surface as an error naming the node, never
+as a file silently missing from the listing: a skipped node is a deletion waiting to happen on the other side.
+
+**P5 — Paging at real sizes.** List a folder with more children than one page holds. `ProtonDriveTransport` asks
+for 100 links a page (`DEFAULT_PAGE_SIZE`), which is a size we chose, not one Proton documents; this check is where
+a page size the service dislikes shows up.
+Pass: every child appears once, in page order, and the walk stops at the first page that is not full. A tree that
+changed during the walk can repeat a link across two pages; it must still appear once.
+
+**P6 — Drive events.** Bootstrap a pair, run once, change something in the other client, run again.
+Pass: the first run scans and keeps the cursor `latest` named; the second run makes **no listing request at all**
+and applies exactly the changes the other client made — a create as `Created`, a rename as `Moved` with both ends,
+an edit as `Updated`, a delete as `Deleted`. A cursor Proton has aged out must arrive as `CursorInvalid`, which
+turns into one reconciliation scan and a fresh cursor, never into "nothing changed".
+
+**P7 — Rate limits.** Run a pair with many small files.
+Pass: we stay off the limiter in ordinary use — the concurrency cap is what this check is really about. If a `429`
+does arrive, the request waits the `Retry-After` Proton named rather than our backoff, and the run continues.
+Repeated `429`s that exhaust the attempts must end as `RateLimited`, not as a silent gap in the sync.
+
+**P8 — Identification and endpoints.** Make one request without `x-pm-appversion`, and one with a made-up value.
+Pass: Proton answers `5001` (a required header is missing) for the first, and refuses the second. Every request the
+shipped build makes goes to a documented host — no third-party proxy, no alternative endpoint — because that is
+one of the operational rules the gate is about.
+
+**P9 — The rule against polling.** Leave the app idle, then check what went out over the wire.
+Pass: nothing at all while idle. Every Proton request must belong to a run a person or a schedule started. A
+periodic request, a background traversal or a timer inside the feed is a gate failure even if it "works".
+
+**P10 — One enumeration per run.** Count the requests of a single run over a tree of a few folders.
+Pass: each folder is enumerated once per run and the tree is not walked again for each call. Drive's cost is the
+recursive traversal, so more than one enumeration per folder per run is a finding even when the answers are right.
+
+**P11 — The announced crypto migration.** Proton has announced a crypto migration for end-2026/early-2027.
+Pass, after it lands: a key or packet shape this client cannot read is a typed refusal that names it — never a
+silent fallback, and never a file that decrypts to something that is not what the other client shows. Until then
+the check is that an unexpected shape is *already* refused rather than guessed at, which
+`something_that_is_not_an_armored_key_is_refused` and friends measure on fixtures.
+
+## What cannot be checked yet, because it is not built
+
+- **Uploads.** The write half of `DriveProtonDriveGateway` refuses with `ProtonDriveError.Unsupported` naming the
+  operation. It needs Proton's block encryption, whose nonce and associated-data layout appears in no client this
+  tree can read — the published Android SDK ships it as a prebuilt `.so`. Inventing it would produce files that
+  decrypt to garbage without saying so, so it waits for evidence. `verify_block` (the digest check) is already
+  there and is what will catch a corrupted transfer once the cipher lands.
+- **Downloads.** Same reason, and the same digest check waits to be wired in.
+- **Trash before move.** The rule #109 settled — a move trashes the source before creating it elsewhere — is
+  implemented in the SDK adapter that #117 deletes and is not yet in our own gateway.
+- **Sharing.** Sending and receiving shares, invitations and share links are not implemented. Reading another
+  address's public keys is (`/core/v4/keys?Email=`), and that is all.
+
+Until the checks above are walked, Proton stays **experimental and not selectable**, which is what the gate in
+#103 exists to enforce rather than to hope for.
+
+## What the recorded server already covers, so the walk does not repeat it
+
+`MockProtonAuthServer` and `MockProtonDriveServer` serve recorded bodies over a loopback socket, and the tests
+around them are the reason the checks above are only about what a fixture cannot say:
+
+- `ProtonAuthClientTest`, `ProtonCoreClientTest`, `ProtonAccountKeysTest` — the auth and core wire, including the
+  answers Proton gives for a bad password, a bad server proof and a token signed over something else.
+- `ProtonDriveTransportTest` — identity and session on every request, paging with a repeated link, a `429` waited
+  out for the server's own two seconds, an expired session refused rather than retried, and the answer-to-kind
+  translation.
+- `ProtonDriveSourceTest`, `ProtonDriveFeedTest` — the tree decrypted from the fixtures, and the event log turned
+  into `Change`s with a stale cursor thrown rather than answered empty.
+- `DriveProtonDriveGatewayTest` — the whole stack at once (backend, resolver, index, source, transport, native
+  keyring) with only the service faked, plus the write half's refusals.
+- `MockProtonDriveServerTest` — the server itself: `x-pm-appversion` insisted on, a block served with the digest it
+  declares, and the failure switches behaving.
+- `crypto-core`'s tests and the vectors under `crypto-core/tests/vectors/proton/` — every derivation against values
+  Proton's own code produced.

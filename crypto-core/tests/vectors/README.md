@@ -140,3 +140,36 @@ account. The generator was a throwaway program run once; the vectors are the rec
 side will read the same files through `wattsync.projectRoot` when the native
 surface for them lands, so the two cannot drift apart.
 
+# Proton Drive API fixtures
+
+`proton/drive-tree.json` is the key material for a complete little tree — address key, share key, root
+folder, one subfolder and one file — produced the same way as the vectors above, by running Proton's own
+`driveKeys.ts` and `@protontech/crypto`. Every level is real: a name is encrypted to its *parent's* key and
+hashed under the *parent folder's* hash key, a folder's own `NodeHashKey` is encrypted to that folder's key,
+and the file carries a content-key packet wrapped to its own node key. It was written only after the program
+had checked that each name decrypts back to its plaintext and verifies against the address key.
+
+`proton/drive/*.json` are the API's own bodies, built from that material so a fixture can be decrypted rather
+than merely parsed:
+
+- `shares.json` — the `Shares` list (`ShareMetaShort`), one `Share` (`ShareMeta`, which carries the share's
+  locked key and passphrase) and the `Volume` the share belongs to.
+- `tree.json` — one `{"Links": [...]}` body: the flat set of links the folder-children endpoint pages over,
+  each a Proton `Link` with its encrypted name, name hash, node key, encrypted passphrase and signature, plus
+  `FolderProperties.NodeHashKey` for folders and `FileProperties` for files.
+- `file.json` — a file's `Revisions` list, one `Revision` with its `Blocks`, and the bytes a block download
+  serves, keyed by block index. `BlockContent` is the one place a fixture holds content instead of a wire
+  object: the wire carries a URL and a digest, and something has to be served at that URL.
+- `events.json` — `latestEventID` (what `/events/latest` answers) and `responses`, keyed by the cursor a client
+  sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
+  again", so the `"0"` entry is that answer rather than an error status.
+
+The shapes are not ours: they are the field names of `drive/shares/{shareID}/folders/{linkID}/children`,
+`drive/shares/{shareID}/links/{linkID}`, `drive/shares/{shareID}/files/{linkID}/revisions`,
+`drive/volumes/{volumeID}/events/{eventID}` and `drive/blocks` as Proton's own Go client
+(`go-proton-api`) declares them, cross-checked against an independent MIT client of the same API,
+`clayliddell/proton-drive-go-sdk` at `b66c3f4`, for the endpoints that client uses (`/drive/blocks`,
+`/drive/v2/volumes/{id}/files`, the revision commit body and the `XAttr` envelope). Where the two describe the
+same thing they agree, which is the reason both are named here. `MockProtonDriveServer` in
+`core/src/jvmTest/kotlin/wattsync/core/proton/` is what serves these files, and `MockProtonDriveServerTest` is
+what proves it serves them.

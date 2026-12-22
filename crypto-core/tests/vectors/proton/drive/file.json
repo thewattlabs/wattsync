@@ -1,0 +1,37 @@
+{
+  "Revisions": [
+    {
+      "ID": "revision-1",
+      "CreateTime": 1700000000,
+      "Size": 11,
+      "ManifestSignature": "-----BEGIN PGP SIGNATURE-----\n\nwrsEARYKAG0Fgmsp6s4JEOTuav1qp3g7RRQAAAAAABwAIHNhbHRAbm90YXRp\nb25zLm9wZW5wZ3Bqcy5vcmdpqycM6lXxhCVdtuM8vIyN6UJHNgaFaTwfaIeW\nE1GsxBYhBExHSzYqT2uC18D4b+Tuav1qp3g7AACIHAEApZ66mwYTvz8KONDv\nogztzpoVDR7cEcnCojODh3mUYRIA/13WxhHHrUwXrVylRN39c/njOcAlU47G\n3fFna9pULo0F\n-----END PGP SIGNATURE-----\n",
+      "SignatureEmail": "wattsync@example.com",
+      "State": 1,
+      "Thumbnail": 0,
+      "ThumbnailHash": ""
+    }
+  ],
+  "Revision": {
+    "ID": "revision-1",
+    "CreateTime": 1700000000,
+    "Size": 11,
+    "ManifestSignature": "-----BEGIN PGP SIGNATURE-----\n\nwrsEARYKAG0Fgmsp6s4JEOTuav1qp3g7RRQAAAAAABwAIHNhbHRAbm90YXRp\nb25zLm9wZW5wZ3Bqcy5vcmdpqycM6lXxhCVdtuM8vIyN6UJHNgaFaTwfaIeW\nE1GsxBYhBExHSzYqT2uC18D4b+Tuav1qp3g7AACIHAEApZ66mwYTvz8KONDv\nogztzpoVDR7cEcnCojODh3mUYRIA/13WxhHHrUwXrVylRN39c/njOcAlU47G\n3fFna9pULo0F\n-----END PGP SIGNATURE-----\n",
+    "SignatureEmail": "wattsync@example.com",
+    "State": 1,
+    "Thumbnail": 0,
+    "ThumbnailHash": "",
+    "Blocks": [
+      {
+        "Index": 0,
+        "BareURL": "/api/drive/blocks/block-0",
+        "Token": "block-token-0",
+        "Hash": "drmY/NrYCzR+YyjZBGNzcMGN3+CInZFcJpEmTUUILGk=",
+        "EncSignature": "-----BEGIN PGP SIGNATURE-----\n\nwrsEABYKAG0Fgmsp6s4JEDdwm7kO7BiiRRQAAAAAABwAIHNhbHRAbm90YXRp\nb25zLm9wZW5wZ3Bqcy5vcmezD9idcUJP2QaBJPh+oTyjXNrH2XZILppLq67m\ndSwWmhYhBNe5mwOb2C34CUCBXTdwm7kO7BiiAAAXSQEAuihTOlE1cULZ9chS\nu/WjscRAHWcn7K6tOO/Lhh1edXkA/ilB5ktwXnIN8AeyVU/nZqy/Z0e9Um34\nW8jm3IEYzzsA\n=SFax\n-----END PGP SIGNATURE-----\n",
+        "SignatureEmail": "wattsync@example.com"
+      }
+    ]
+  },
+  "BlockContent": {
+    "0": "Y2lwaGVyYmxvY2s="
+  }
+}

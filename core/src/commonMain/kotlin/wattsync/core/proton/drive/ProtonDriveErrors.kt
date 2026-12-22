@@ -52,4 +52,12 @@ sealed class ProtonDriveError(message: String, cause: Throwable? = null) : Backe
 
     /** The service answered, repeatedly, a status that is not about this request. */
     class ServerFailure(val status: Int, message: String) : ProtonDriveError(message)
+
+    /**
+     * This client cannot do this yet, and says so instead of pretending.
+     *
+     * The read path is complete; the write path needs block encryption and Proton's revision/trash rules, so a caller
+     * that asked for a write gets an operation name rather than a call that appeared to work and changed nothing.
+     */
+    class Unsupported(val operation: String, message: String) : ProtonDriveError(message)
 }

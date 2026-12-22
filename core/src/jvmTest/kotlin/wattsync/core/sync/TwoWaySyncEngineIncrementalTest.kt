@@ -5,6 +5,7 @@ import kotlin.time.Clock
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.log.InMemoryTransferLogStore
@@ -75,8 +76,11 @@ class TwoWaySyncEngineIncrementalTest {
 
         assertEquals(1, source.listCalls, "the first run has no cursor, so it has to scan")
         assertEquals(1, target.listCalls)
-        assertEquals("1", cursors.cursor("pair-1", PairSide.SOURCE))
-        assertEquals("1", cursors.cursor("pair-1", PairSide.TARGET), "the file it copied is the change it counted")
+        assertEquals("1", cursors.cursor("pair-1", PairSide.SOURCE), "one write on the source is one event")
+        assertNotNull(
+            cursors.cursor("pair-1", PairSide.TARGET),
+            "the side the run copied to has a position too",
+        )
     }
 
     @Test

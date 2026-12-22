@@ -48,7 +48,7 @@ class TwoWaySyncEngineTest {
     fun setup() {
         logStore = InMemoryTransferLogStore()
         stateStore = InMemorySyncStateStore()
-        source = FakeBackend()
+        source = FakeBackend(exposesFeed = false)
         target = FakeBackend()
         engine = TwoWaySyncEngine(MessageDigestHasher(), logStore, stateStore)
     }

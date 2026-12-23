@@ -35,6 +35,7 @@ class PairRunner(
     private val logStore = services.transferLog
     private val runRecordStore = services.runRecords
     private val stateStore = services.syncState
+    private val cursors = services.changeCursors
     private val runLock = services.runLock
     private val hasher = MessageDigestHasher()
 
@@ -46,7 +47,7 @@ class PairRunner(
      * history deserves to know a run is using it, not to have the app block for ten minutes.
      */
     suspend fun clearHistory(pairId: String) =
-        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore)
+        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore, cursors)
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val startedAt = Clock.System.now()
@@ -76,14 +77,14 @@ class PairRunner(
             )
             return when (pair.mode) {
                 SyncMode.BACKUP -> {
-                    val summary = BackupEngine(hasher, logStore, debugLog = debugLog)
+                    val summary = BackupEngine(hasher, logStore, debugLog = debugLog, cursors = cursors)
                         .run(syncPair, source.backend, target.backend)
                     recordRun(pair, startedAt, backup = summary)
                     summary.describe()
                 }
                 SyncMode.TWO_WAY -> {
-                    val summary = TwoWaySyncEngine(hasher, logStore, stateStore, debugLog = debugLog)
-                        .run(syncPair, source.backend, target.backend)
+                    val engine = TwoWaySyncEngine(hasher, logStore, stateStore, debugLog = debugLog, cursors = cursors)
+                    val summary = engine.run(syncPair, source.backend, target.backend)
                     recordRun(pair, startedAt, twoWay = summary)
                     summary.describe()
                 }

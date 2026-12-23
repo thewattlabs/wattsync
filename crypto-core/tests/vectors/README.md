@@ -254,6 +254,12 @@ than merely parsed:
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.
 
+  A server that remembers the writes it was told to make reports them the same way, which is where the pages a sync run
+  is measured on come from: `MockProtonDriveServer`'s `remembersWrites` mode derives one `LinkEvent` per remembered write
+  — `EventType` from `go-proton-api`'s `LinkEventType` (0 delete, 1 create, 2 update, 3 metadata-update) — carrying the
+  link body the client itself sent, and for a rename the `Data.Name` its own move sealed. No event in either shape holds
+  a value this tree invented; what a live account can add is only that Proton reports the same four the same way.
+
   Its two pages are a create and a rename: the create carries the link with its name encrypted to the *folder's* key,
   and the rename carries `Data.Name`, encrypted the same way, to the folder the file is in — which is the rule Proton
   follows for a name and the one a client gets wrong by default. The rename's payload was regenerated with the oracle

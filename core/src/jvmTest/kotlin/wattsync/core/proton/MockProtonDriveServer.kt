@@ -6,7 +6,9 @@ import java.net.InetSocketAddress
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -115,6 +117,36 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
 
     /** The ciphertext of every block that arrived, by `<revisionID>/<index>`. */
     private val storedBlocks = mutableMapOf<String, ByteArray>()
+
+    /**
+     * The events this server made up from the writes it remembered, newest last.
+     *
+     * A create, a new revision, a trash and a move are the four things the service's log reports, so a server that
+     * remembers a write can report it the way `go-proton-api`'s `LinkEvent` does: the type, the link body, and for a
+     * rename the new `Data.Name`. Nothing here is recorded from an account and nothing is invented about the
+     * cryptography — a link body is the one the client sent and a name is the one its own move sealed.
+     */
+    private val recordedEvents = mutableListOf<JsonObject>()
+
+    /** The id the next derived event takes; the fixture's own newest event is where an account starts. */
+    private var lastEventId: Long =
+        fixtures.events["latestEventID"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+
+    /**
+     * Cursors this server no longer honours, answered `Refresh: 1` and no events.
+     *
+     * That is how Proton says "your cursor is too old, walk the tree again" — a body rather than a status — so it is a
+     * switch here rather than a second endpoint.
+     */
+    val staleCursors: MutableSet<String> = mutableSetOf()
+
+    /**
+     * Makes the next derived event about a link whose parent this run cannot have seen.
+     *
+     * The one shape a page cannot be read past: an event placed at a path nothing in the index can name makes the page
+     * a window, which is what keeps an incomplete page from being read as a set of deletions.
+     */
+    var unplaceableNextEvent: Boolean = false
 
     /**
      * Links the children endpoint serves after the fixture's own, whatever their parent.
@@ -254,7 +286,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
             val linkId = "$CREATED_FILE-$n"
             val revisionId = "$CREATED_REVISION-$n"
             if (remembersWrites) {
-                storedLinks[linkId] = createdLink(linkId, FILE_TYPE, request)
+                storedLinks[linkId] = createdLink(linkId, FILE_TYPE, request).also { recordEvent(CREATED, it) }
             }
             buildJsonObject {
                 put(
@@ -269,7 +301,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         method == "POST" && Regex("/drive/shares/[^/]+/folders").matches(path) -> {
             val linkId = "$CREATED_FOLDER-${++createdFolders}"
             if (remembersWrites) {
-                storedLinks[linkId] = createdLink(linkId, FOLDER_TYPE, request)
+                storedLinks[linkId] = createdLink(linkId, FOLDER_TYPE, request).also { recordEvent(CREATED, it) }
             }
             buildJsonObject { put("Folder", buildJsonObject { put("ID", linkId) }) }
         }
@@ -295,7 +327,11 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     private fun trashed(request: Request): JsonObject {
         val linkIds = request.jsonBody()["LinkIDs"]?.jsonArray ?: JsonArray(emptyList())
         if (remembersWrites) {
-            linkIds.forEach { element -> trashedLinks += element.jsonPrimitive.content.withDescendants() }
+            linkIds.forEach { element ->
+                val linkId = element.jsonPrimitive.content
+                storedLinks[linkId]?.let { recordEvent(DELETED, it) }
+                trashedLinks += linkId.withDescendants()
+            }
         }
         return buildJsonObject {
             put("Code", 1001)
@@ -330,7 +366,9 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
             for (name in listOf("ParentLinkID", "Name", "NodePassphrase", "Hash")) {
                 body[name]?.let { value -> fields[name] = value }
             }
-            storedLinks[linkId] = JsonObject(fields)
+            val moved = JsonObject(fields)
+            storedLinks[linkId] = moved
+            recordEvent(METADATA_UPDATED, moved, data = buildJsonObject { put("Name", moved.string("Name") ?: "") })
         }
         return buildJsonObject { put("Code", 1000) }
     }
@@ -447,7 +485,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         }
         committedRevisions[revisionId] = revision
         storedLinks[fileId]?.let { link ->
-            storedLinks[fileId] = withActiveRevision(link, revision)
+            storedLinks[fileId] = withActiveRevision(link, revision).also { recordEvent(UPDATED, it) }
         }
         return buildJsonObject { put("Code", 1000) }
     }
@@ -514,8 +552,14 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
                 put("Revision", committedRevisions[revisionId] ?: fixtures.file["Revision"]!!)
             }
         }
-        Regex("/drive/volumes/[^/]+/events/latest").matches(path) ->
-            buildJsonObject { put("EventID", fixtures.events["latestEventID"]!!) }
+        Regex("/drive/volumes/[^/]+/events/latest").matches(path) -> {
+            val latest: JsonElement = if (remembersWrites) {
+                JsonPrimitive("$lastEventId")
+            } else {
+                fixtures.events["latestEventID"]!!
+            }
+            buildJsonObject { put("EventID", latest) }
+        }
         Regex("/drive/volumes/[^/]+/events/[^/]+").matches(path) -> events(path.substringAfterLast('/'))
         else -> null
     }
@@ -539,15 +583,59 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * Proton does not reject a stale cursor with a status: it answers `Refresh: 1` and no events, which is what
      * tells a client to walk the tree again instead of believing it has missed nothing. A cursor the fixture
      * does not name is answered that way, which is what makes the case testable.
+     *
+     * A server that remembers answers from the events its writes produced instead: everything after [cursor] in one
+     * page, because the four kinds of change this client acts on are few and the paging of a live log is not what a test
+     * of the *run* is measuring. A cursor in [staleCursors] is answered the way an aged-out one is, which is the other
+     * case a run has to survive.
      */
     private fun events(cursor: String): JsonObject {
+        if (remembersWrites) {
+            if (cursor in staleCursors) return refresh()
+            val from = cursor.toLongOrNull() ?: return refresh()
+            val after = recordedEvents.filter { (it["EventID"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L) > from }
+            return buildJsonObject {
+                put("EventID", "$lastEventId")
+                put("Events", JsonArray(after))
+                put("Refresh", 0)
+                put("More", 0)
+            }
+        }
         val responses = fixtures.events["responses"]!!.jsonObject
         responses[cursor]?.let { return it.jsonObject }
-        return buildJsonObject {
-            put("EventID", fixtures.events["latestEventID"]!!)
-            put("Events", JsonArray(emptyList()))
-            put("Refresh", 1)
-            put("More", 0)
+        return refresh()
+    }
+
+    /** Proton's "your cursor is too old" answer: no events, and `Refresh: 1`. */
+    private fun refresh(): JsonObject = buildJsonObject {
+        put("EventID", "$lastEventId")
+        put("Events", JsonArray(emptyList()))
+        put("Refresh", 1)
+        put("More", 0)
+    }
+
+    /**
+     * Reports a remembered write the way the service's log does.
+     *
+     * The four types are `go-proton-api`'s `LinkEventType` values, and the body is a `LinkEvent`: the id the service
+     * gave the event, the type, when it happened and the link. `Data.Name` is only on a rename, because that is the one
+     * event whose meaning is a value the client sealed rather than a structural fact.
+     */
+    private fun recordEvent(type: Int, link: JsonObject, data: JsonObject? = null) {
+        if (!remembersWrites) return
+        val id = ++lastEventId
+        val reported = if (unplaceableNextEvent) {
+            unplaceableNextEvent = false
+            link.toMutableMap().apply { this["ParentLinkID"] = JsonPrimitive("unseen-parent") }.let { JsonObject(it) }
+        } else {
+            link
+        }
+        recordedEvents += buildJsonObject {
+            put("EventID", "$id")
+            put("EventType", type)
+            put("CreateTime", 1_700_000_000)
+            put("Link", reported)
+            if (data != null) put("Data", data)
         }
     }
 
@@ -577,6 +665,12 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
 
         /** `LinkType`/`Type` of a file, as the recorded tree writes it. */
         const val FILE_TYPE: Int = 2
+
+        /** `go-proton-api`'s `LinkEventType` values, which are what the event log reports. */
+        const val DELETED: Int = 0
+        const val CREATED: Int = 1
+        const val UPDATED: Int = 2
+        const val METADATA_UPDATED: Int = 3
     }
 
     private fun json(exchange: HttpExchange, status: Int, body: JsonObject, retryAfterSeconds: Long? = null) {

@@ -17,8 +17,10 @@ import wattsync.core.log.RunStatus
 import wattsync.core.log.TransferDirection
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.log.TransferResult
+import wattsync.core.state.FileChangeCursorStore
 import wattsync.core.state.FileState
 import wattsync.core.state.FileSyncStateStore
+import wattsync.core.state.PairSide
 
 class PairHistoryTest {
 
@@ -27,6 +29,7 @@ class PairHistoryTest {
     private lateinit var logStore: FileTransferLogStore
     private lateinit var runRecordStore: FileRunRecordStore
     private lateinit var runLock: PairRunLock
+    private lateinit var cursors: FileChangeCursorStore
 
     @BeforeTest
     fun setup() {
@@ -35,6 +38,7 @@ class PairHistoryTest {
         logStore = FileTransferLogStore(File(dir, "transfer-log.jsonl"))
         runRecordStore = FileRunRecordStore(File(dir, "run-records.json"))
         runLock = PairRunLock(File(dir, "locks"))
+        cursors = FileChangeCursorStore(File(dir, "change-cursors.json"))
     }
 
     @AfterTest
@@ -77,7 +81,27 @@ class PairHistoryTest {
     }
 
     private suspend fun clear(pairId: String) =
-        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore)
+        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore, cursors)
+
+    /**
+     * A cleared pair starts again from nothing, its change-log position included.
+     *
+     * Leaving a cursor behind would make the next run incremental against a baseline that no longer exists: it would
+     * decide from a handful of changes instead of reconciling the two trees, which is the one thing clearing history is
+     * for.
+     */
+    @Test
+    fun clearingAlsoForgetsWhereThePairStoodInEachChangeLog() = runTest {
+        cursors.put("pair-1", PairSide.SOURCE, "proton-3")
+        cursors.put("pair-1", PairSide.TARGET, "local-1")
+        cursors.put("pair-2", PairSide.SOURCE, "proton-9")
+
+        clear("pair-1")
+
+        assertEquals(null, cursors.cursor("pair-1", PairSide.SOURCE))
+        assertEquals(null, cursors.cursor("pair-1", PairSide.TARGET))
+        assertEquals("proton-9", cursors.cursor("pair-2", PairSide.SOURCE), "another pair keeps its position")
+    }
 
     @Test
     fun clearingForgetsAllThreeRecordsOfOnePairOnly() = runTest {

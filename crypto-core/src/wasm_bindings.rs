@@ -515,6 +515,29 @@ impl WasmKeyring {
             .map_err(to_js_error)
     }
 
+    /// The `XAttr` an upload commits, sealed from the attributes the caller describes.
+    pub fn encrypt_xattr(
+        &self,
+        node: u64,
+        signer: u64,
+        attributes_json: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
+        let json = to_string(attributes_json)?;
+        let attributes: proton::ExtendedAttributes = serde_json::from_str(&json).map_err(|e| {
+            CryptoError::InvalidInput(format!(
+                "the extension attributes are not the expected JSON: {e}"
+            ))
+        })?;
+        self.inner
+            .encrypt_xattr(
+                KeyHandle::from_value(node),
+                KeyHandle::from_value(signer),
+                &attributes,
+            )
+            .map(|armor| armor.into_bytes())
+            .map_err(to_js_error)
+    }
+
     pub fn lookup_hash(
         &self,
         folder: u64,

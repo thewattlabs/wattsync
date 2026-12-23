@@ -224,6 +224,14 @@ than merely parsed:
   byte of the digest is flipped; `gpg --verify` answers a good signature from `wattsync@example.com` over the same bytes.
   So neither direction of the manifest is measured against itself alone, and the test that cannot run either of them
   asserts what it can: that the value is armor of a binary detached signature which this tree's verifier accepts.
+
+  A revision's `XAttr` has the same pair of directions, and the write one is measured the same way. `ExtendedAttributes`
+  reads the recorded `matching` XAttr, and `encrypt` writes one; what it writes is read back by two implementations that do
+  not share this crate: `gopenpgp` v2.11.1 with `KeyRing.Decrypt(message, verificationKeyring, now)`, which answers the
+  plaintext JSON and a valid signature by the address key, and `gpg --decrypt`, which prints the same JSON and *Good
+  signature from "wattsync@example.com"*. The plaintext is the envelope `@protontech/drive-sdk`'s
+  `generateFileExtendedAttributes` produces, so what a Proton client parses is what this tree writes, and the recorded
+  fixture is what it reads.
 - `events.json` — `latestEventID` (what `/events/latest` answers) and `responses`, keyed by the cursor a client
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.

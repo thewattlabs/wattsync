@@ -80,6 +80,21 @@ class JniProtonKeyring : ProtonKeyring {
         },
     )
 
+    override fun encryptXattr(
+        node: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        attributes: ProtonExtendedAttributes,
+    ): ByteArray = try {
+        ProtonKeyringNative.encryptXattr(
+            id,
+            node.value,
+            signer.value,
+            ProtonKeyJson.attributesJson(attributes).encodeToByteArray(),
+        ) ?: throw ProtonKeyException("the sealed attributes of $node returned nothing")
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "the revision's attributes could not be sealed", e)
+    }
+
     override fun lookupHash(
         folder: ProtonKeyHandle,
         encryptedHashKey: ByteArray,

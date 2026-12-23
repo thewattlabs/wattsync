@@ -11,12 +11,14 @@
 
 use std::collections::BTreeMap;
 
-use pgp::composed::{Message, SignedPublicKey, SignedSecretKey};
-use pgp::types::Password;
+use pgp::composed::{Message, MessageBuilder, SignedPublicKey, SignedSecretKey};
+use pgp::crypto::sym::SymmetricKeyAlgorithm;
+use pgp::types::{EncryptionKey, KeyDetails, Password, SigningKey};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CryptoError;
 use crate::proton::hierarchy::{public_key, unlocked_key};
+use crate::random::os_rng;
 
 /// What a revision says about its ciphertext.
 ///
@@ -59,6 +61,59 @@ impl ExtendedAttributes {
         Self::decrypt_with(&node, encrypted_xattr, &signer)
     }
 
+    /// Sign and encrypt these attributes into the `XAttr` an upload commits.
+    ///
+    /// The mirror of [`ExtendedAttributes::decrypt`]: the same envelope, serialised, encrypted to the node key and signed
+    /// by the address key *inside* the same message, so a reader — Proton's own client or this one — decrypts it and
+    /// verifies the signature in one pass. The sizes and digests here are what a later download is validated against,
+    /// which is why they are signed rather than merely encrypted: the service can hold them, but only the address key can
+    /// say they are the file's.
+    ///
+    /// The plaintext is `@protontech/drive-sdk`'s `generateFileExtendedAttributes`: a `Common` object whose
+    /// `ModificationTime` is the ISO 8601 string `Date.toISOString()` answers, whose `Size` and `BlockSizes` are
+    /// *plaintext* sizes, and whose `Digests.SHA1` is over the plaintext. No field here is invented — this is the struct
+    /// the reader parses, which is why a value that reads also writes.
+    pub fn encrypt(
+        &self,
+        node_locked_key: &[u8],
+        node_passphrase: &[u8],
+        signer_locked_key: &[u8],
+        signer_passphrase: &[u8],
+    ) -> Result<String, CryptoError> {
+        let node = unlocked_key(node_locked_key, node_passphrase)?;
+        let signer = unlocked_key(signer_locked_key, signer_passphrase)?;
+        self.encrypt_with(&node, &signer)
+    }
+
+    /// [`ExtendedAttributes::encrypt`] with both keys already unlocked.
+    ///
+    /// The recipient is the first key of the node's block whose algorithm can encrypt and the signer the first whose
+    /// algorithm can sign, chosen rather than attempted: a Proton node key is a signing primary with an encryption subkey,
+    /// and which is which is public in the key's own algorithm — so this picks the one that can do the job instead of
+    /// discovering the same fact from a failure. A key block with neither is refused with that as the reason.
+    pub(crate) fn encrypt_with(
+        &self,
+        node: &SignedSecretKey,
+        signer: &SignedSecretKey,
+    ) -> Result<String, CryptoError> {
+        let plaintext = serde_json::to_vec(self).map_err(|e| {
+            CryptoError::InvalidInput(format!("the extension attributes do not serialise: {e}"))
+        })?;
+
+        if node.primary_key.algorithm().can_encrypt() {
+            return seal_signed(&plaintext, node.primary_key.public_key(), signer);
+        }
+        for subkey in &node.secret_subkeys {
+            if subkey.key.algorithm().can_encrypt() {
+                return seal_signed(&plaintext, subkey.key.public_key(), signer);
+            }
+        }
+        Err(CryptoError::InvalidInput(
+            "the node key has no key that can encrypt, so a revision's attributes cannot be sealed to it"
+                .to_string(),
+        ))
+    }
+
     /// [`ExtendedAttributes::decrypt`] with the node key and the signer already parsed.
     pub(super) fn decrypt_with(
         node: &SignedSecretKey,
@@ -92,6 +147,51 @@ impl ExtendedAttributes {
             ))
         })
     }
+}
+
+/// The same message, signed by whichever key of the address key's block can sign.
+fn seal_signed<E: EncryptionKey>(
+    plaintext: &[u8],
+    recipient: &E,
+    signer: &SignedSecretKey,
+) -> Result<String, CryptoError> {
+    if signer.primary_key.algorithm().can_sign() {
+        return seal(plaintext, recipient, &signer.primary_key);
+    }
+    for subkey in &signer.secret_subkeys {
+        if subkey.key.algorithm().can_sign() {
+            return seal(plaintext, recipient, &subkey.key);
+        }
+    }
+    Err(CryptoError::InvalidInput(
+        "the address key has no key that can sign, so a revision's attributes cannot be attributed to it"
+            .to_string(),
+    ))
+}
+
+/// One attempt at the message an `XAttr` is: signed inside, then encrypted, then armored.
+///
+/// A revision's attributes are small — a file's block layout, not its bytes — so the message is an uncompressed literal in
+/// a v1 SEIPD with AES-256: the generation every client in the field reads, and the one the recorded fixture is.
+fn seal<E: EncryptionKey, S: SigningKey>(
+    plaintext: &[u8],
+    recipient: &E,
+    signer: &S,
+) -> Result<String, CryptoError> {
+    let mut rng = os_rng();
+    let mut builder = MessageBuilder::from_bytes("", plaintext.to_vec())
+        .seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
+    builder.encrypt_to_key(&mut rng, recipient).map_err(|e| {
+        CryptoError::InvalidInput(format!(
+            "the extension attributes were not encrypted to this node key: {e}"
+        ))
+    })?;
+    builder.sign(signer, Password::empty(), signer.hash_alg());
+    builder
+        .to_armored_string(&mut rng, Default::default())
+        .map_err(|e| {
+            CryptoError::InvalidInput(format!("the extension attributes do not armor: {e}"))
+        })
 }
 
 #[cfg(test)]
@@ -170,6 +270,106 @@ mod tests {
         assert!(
             error.to_string().contains("not signed by the address key"),
             "the failure must name the signature: {error}"
+        );
+    }
+
+    /// The attributes a download is validated against, as the writer produces them.
+    fn attributes() -> ExtendedAttributes {
+        serde_json::from_str(
+            r#"{"Common":{"ModificationTime":"2026-01-02T03:04:05.000Z","Size":11,
+                "BlockSizes":[11],"Digests":{"SHA1":"2aae6c35c94fcfb415dbe95f408b9ce91ee846ed"}}}"#,
+        )
+        .expect("the attributes are the JSON Proton writes")
+    }
+
+    #[test]
+    fn attributes_this_tree_seals_are_attributes_this_tree_reads() {
+        let vector = fixtures::load("xattr");
+        let written = attributes();
+
+        let armor = written
+            .encrypt(
+                fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+                fixtures::text(&vector, &["address", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["address", "passphrase"]).as_bytes(),
+            )
+            .expect("a node key and an address key are all an upload needs");
+
+        assert!(armor.starts_with("-----BEGIN PGP MESSAGE-----"), "{armor}");
+
+        let read = ExtendedAttributes::decrypt(
+            armor.as_bytes(),
+            fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+            fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+            fixtures::signer_of(&vector).as_bytes(),
+        )
+        .expect("what this tree writes is what this tree reads");
+
+        assert_eq!(written, read);
+    }
+
+    #[test]
+    fn sealed_attributes_are_signed_inside_the_message_and_not_beside_it() {
+        let vector = fixtures::load("xattr");
+
+        let armor = attributes()
+            .encrypt(
+                fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+                fixtures::text(&vector, &["address", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["address", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+
+        assert!(
+            !armor.contains("BEGIN PGP SIGNATURE"),
+            "a detached signature would be a second value to carry; Proton signs inside the message: {armor}"
+        );
+
+        let other = fixtures::signer_of(&fixtures::load("name"));
+        let error = ExtendedAttributes::decrypt(
+            armor.as_bytes(),
+            fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+            fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+            other.as_bytes(),
+        )
+        .expect_err(
+            "the signature is the address key's, so another address cannot read it as its own",
+        );
+
+        assert!(
+            error.to_string().contains("not signed by the address key"),
+            "the refusal names the signature: {error}"
+        );
+    }
+
+    #[test]
+    fn attributes_sealed_to_another_node_key_are_refused() {
+        let vector = fixtures::load("xattr");
+        let tree = fixtures::load("drive-tree");
+        let other = &tree["nodes"].as_array().unwrap()[1];
+
+        let armor = attributes()
+            .encrypt(
+                fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+                fixtures::text(&vector, &["address", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["address", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+
+        let error = ExtendedAttributes::decrypt(
+            armor.as_bytes(),
+            fixtures::text(other, &["nodeKey"]).as_bytes(),
+            fixtures::text(other, &["passphrase"]).as_bytes(),
+            fixtures::signer_of(&vector).as_bytes(),
+        )
+        .expect_err("only the node key they were sealed to may read them");
+
+        assert!(
+            error.to_string().contains("not encrypted to this node key"),
+            "the refusal says which key was wrong: {error}"
         );
     }
 }

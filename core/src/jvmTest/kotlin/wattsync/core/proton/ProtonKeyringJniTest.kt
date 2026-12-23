@@ -249,6 +249,40 @@ class ProtonKeyringJniTest {
     }
 
     @Test
+    fun attributesThisTreeSealsAreAttributesThisTreeReads() {
+        JniProtonKeyring().use { ring ->
+            val address = ring.unlockAddress(xattr)
+            val node = ring.unlock(
+                xattr.text("node", "lockedKey").encodeToByteArray(),
+                xattr.text("node", "passphrase").encodeToByteArray(),
+            )
+            val written = ProtonExtendedAttributes(
+                modificationTime = "2026-01-02T03:04:05.000Z",
+                sizeBytes = 11,
+                blockSizes = listOf(11),
+                digests = mapOf("SHA1" to "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed"),
+            )
+
+            val armor = ring.encryptXattr(node, address, written)
+            assertTrue(
+                armor.decodeToString().startsWith("-----BEGIN PGP MESSAGE-----"),
+                "a revision carries an armored message, not a detached signature beside it",
+            )
+
+            val read = ring.decryptXattr(node, armor, address)
+            assertEquals(written.modificationTime, read.modificationTime)
+            assertEquals(written.sizeBytes, read.sizeBytes)
+            assertEquals(written.blockSizes, read.blockSizes)
+            assertEquals(written.digests, read.digests)
+
+            val another = ring.unlockAddress(vector("name"))
+            assertFailsWith<ProtonKeyException> {
+                ring.decryptXattr(node, armor, another)
+            }
+        }
+    }
+
+    @Test
     fun aManifestThisTreeSignsIsOneItVerifies() {
         val file = vector("drive/file")
         val revision = file.getValue("Revision").jsonObject
@@ -298,10 +332,10 @@ class ProtonKeyringJniTest {
             .toSet()
 
         assertEquals(
-            setOf("publicKeyArmor", "signManifest"),
+            setOf("publicKeyArmor", "signManifest", "encryptXattr"),
             bytes,
-            "a keyring answers two kinds of bytes and neither is a key: the public half of one it holds, and a " +
-                "signature it made with one. Every other call names a handle",
+            "a keyring answers three kinds of bytes and none of them is a key: the public half of one it holds, a " +
+                "signature it made with one, and a message it sealed to one. Every other call names a handle",
         )
     }
 }

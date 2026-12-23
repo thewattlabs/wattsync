@@ -47,6 +47,23 @@ internal object ProtonKeyJson {
         )
     }
 
+    /**
+     * The envelope those same field names make, which is what the writer seals.
+     *
+     * Encoding through the same classes the reader decodes keeps one description of Proton's envelope: a field renamed for
+     * one direction is renamed for both, and a body this cannot write is one it could not read either.
+     */
+    fun attributesJson(attributes: ProtonExtendedAttributes): String = format.encodeToString(
+        ExtendedAttributesJson(
+            ExtendedAttributesCommonJson(
+                modificationTime = attributes.modificationTime,
+                size = attributes.sizeBytes,
+                blockSizes = attributes.blockSizes,
+                digests = attributes.digests,
+            ),
+        ),
+    )
+
     private inline fun <reified T> decode(json: String, what: String): T = try {
         format.decodeFromString<T>(json)
     } catch (e: IllegalArgumentException) {

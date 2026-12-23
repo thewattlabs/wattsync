@@ -198,6 +198,15 @@ class ProtonDriveSource(
         folders[linkId] = Folder(linkId, newNodeKey(parentUid, folder.identity), folder.hashKey)
     }
 
+    /**
+     * The key of a folder this run has reached, which is the handle a write under it is made with.
+     *
+     * Handed out rather than closed, for [nameHash]'s reason: a folder's key is the run's, used again for every name
+     * hashed under it and every child made in it. A move is the one operation that needs two of them at once — the folder
+     * the node leaves, to open its passphrase, and the folder it enters, to seal it again.
+     */
+    fun folderKey(folderUid: String): ProtonKeyHandle = (folders[folderUid] ?: throw notReached(folderUid)).key
+
     override suspend fun children(folderUid: String): List<ProtonNodeEntry> {
         val folder = folders[folderUid] ?: throw notReached(folderUid)
         return transport.links(shareId, folderUid, pageSize).map { link ->

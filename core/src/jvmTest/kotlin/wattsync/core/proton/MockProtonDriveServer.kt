@@ -71,6 +71,14 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     /** Serves block bytes that do not match the digest the fixture declares. */
     var corruptBlock: Boolean = false
 
+    /**
+     * The code `trash_multiple` answers for every link it is given.
+     *
+     * A `200` with a per-link refusal is what the service does when a node is already gone or was renamed elsewhere, so a
+     * code rather than a status is what a test can set to measure a client that reads the answer.
+     */
+    var trashResponseCode: Int = 1000
+
     private var createdFiles: Int = 0
     private var createdFolders: Int = 0
     private var draftRevisions: Int = 0
@@ -206,7 +214,35 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         method == "PUT" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
             buildJsonObject { put("Code", 1000) }
         method == "POST" && path == "/drive/blocks" -> uploadLinks(request)
+        method == "POST" && Regex("/drive/v2/volumes/[^/]+/trash_multiple").matches(path) ->
+            trashed(request)
+        method == "PUT" && Regex("/drive/shares/[^/]+/links/[^/]+/move").matches(path) ->
+            buildJsonObject { put("Code", 1000) }
         else -> null
+    }
+
+    /**
+     * One answer per link the trash request named.
+     *
+     * The envelope's own code is `1001`, as Proton's `MultiResponsesPerLinkFactory` declares: the request went through,
+     * and each link has an answer of its own.
+     */
+    private fun trashed(request: Request): JsonObject {
+        val linkIds = request.jsonBody()["LinkIDs"]?.jsonArray ?: JsonArray(emptyList())
+        return buildJsonObject {
+            put("Code", 1001)
+            put(
+                "Responses",
+                JsonArray(
+                    linkIds.map { element ->
+                        buildJsonObject {
+                            put("LinkID", element.jsonPrimitive.content)
+                            put("Response", buildJsonObject { put("Code", trashResponseCode) })
+                        }
+                    },
+                ),
+            )
+        }
     }
 
     /**

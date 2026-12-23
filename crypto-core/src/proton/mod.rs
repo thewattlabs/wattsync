@@ -77,7 +77,7 @@ pub use hierarchy::{
 pub use keyring::{registry, KeyHandle, ProtonKeyring};
 pub use manifest::{manifest_bytes, sign_manifest, verify_manifest};
 pub use names::{decrypt_name, decrypt_node_secret, lookup_hash};
-pub use node::{new_file, new_folder, new_node, NewFile, NewFolder, NewNode};
+pub use node::{new_file, new_folder, new_node, MoveTarget, NewFile, NewFolder, NewNode};
 pub use xattr::{content_digest, ExtendedAttributes, ExtendedAttributesCommon};
 
 #[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
@@ -89,7 +89,7 @@ pub(crate) use hierarchy::{
 };
 pub(crate) use names::{decrypt_name_with, decrypt_node_secret_with};
 #[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
-pub(crate) use node::{new_file_json, new_folder_json, new_node_json};
+pub(crate) use node::{move_node_json, new_file_json, new_folder_json, new_node_json};
 
 pub(crate) use pgp::composed::{SignedPublicKey, SignedSecretKey};
 

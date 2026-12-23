@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 use crate::error::CryptoError;
 use crate::proton::{
     self, armor_unlocked, fingerprint, parse_unlocked, public_key_of, unlocked_key, ContentKey,
-    ExtendedAttributes, NewFile, NewFolder, NewNode, SignedPublicKey, SignedSecretKey,
+    ExtendedAttributes, MoveTarget, NewFile, NewFolder, NewNode, SignedPublicKey, SignedSecretKey,
 };
 use crate::srp;
 
@@ -280,6 +280,38 @@ impl ProtonKeyring {
         super::node::new_file_with(&parent_key, &signer_key, name)
     }
 
+    /// The name and passphrase of a node, re-encrypted to the folder it is moving into.
+    ///
+    /// Two values change when a node moves and this is both of them: a name is encrypted to the folder it sits in and so
+    /// is the passphrase its key is locked with, so a move is the one operation that has to open the second — with the
+    /// key of the folder the node is leaving — and seal it again. It happens inside this call, which is why a move needs
+    /// no passphrase from a caller and no key material either.
+    ///
+    /// [old_parent] and [new_parent] are folder keys the ring holds, [signer] is the address key that signs the new name
+    /// and is checked against the signature the link already carries over its passphrase. Nothing here re-signs the
+    /// passphrase: the signature is over the plaintext, so the one the service already has is still the right one.
+    pub fn move_node(
+        &self,
+        old_parent: KeyHandle,
+        new_parent: KeyHandle,
+        signer: KeyHandle,
+        encrypted_passphrase: &[u8],
+        passphrase_signature: &[u8],
+        name: &str,
+    ) -> Result<MoveTarget, CryptoError> {
+        let old_parent_key = self.key(old_parent)?;
+        let new_parent_key = self.key(new_parent)?;
+        let signer_key = self.key(signer)?;
+        super::node::move_node_with(
+            &old_parent_key,
+            &new_parent_key,
+            &signer_key,
+            encrypted_passphrase,
+            passphrase_signature,
+            name,
+        )
+    }
+
     /// Sign a revision's manifest with a key that is held: the detached signature an upload commits.
     ///
     /// The mirror of [`ProtonKeyring::verify_manifest`], over the same value — the digests a revision declares, decoded and
@@ -478,6 +510,72 @@ mod tests {
             ring.len(),
             "signing adds nothing to the ring: the key that signs is the key that is already held"
         );
+    }
+
+    /// One node of the recorded tree, by its position in it: the root first, the folder below it second.
+    fn tree_node(tree: &Value, index: usize) -> &Value {
+        &tree["nodes"].as_array().expect("the tree has nodes")[index]
+    }
+
+    #[test]
+    fn a_node_moved_through_handles_is_readable_through_the_folder_it_moved_into() {
+        let names = vector("name");
+        let tree = vector("drive-tree");
+        let mut ring = ProtonKeyring::new();
+        let address = unlock_address(&mut ring, &names);
+        let photos = ring
+            .unlock(
+                text(tree_node(&tree, 1), &["nodeKey"]).as_bytes(),
+                text(tree_node(&tree, 1), &["passphrase"]).as_bytes(),
+            )
+            .expect("the folder the node starts in must unlock");
+        let root = ring
+            .unlock(
+                text(tree_node(&tree, 0), &["nodeKey"]).as_bytes(),
+                text(tree_node(&tree, 0), &["passphrase"]).as_bytes(),
+            )
+            .expect("the folder the node moves into must unlock");
+
+        let created = ring
+            .new_node(photos, address, "moving.txt")
+            .expect("a node must be generated");
+        let moved = ring
+            .move_node(
+                photos,
+                root,
+                address,
+                created.node_passphrase.as_bytes(),
+                created.node_passphrase_signature.as_bytes(),
+                "renamed.txt",
+            )
+            .expect("a move re-encrypts the name and the passphrase");
+
+        assert_eq!(
+            3,
+            ring.len(),
+            "a move adds nothing to the ring: the passphrase it had to open never leaves the crate"
+        );
+
+        let signer = ring.public_key_armor(address).expect("the signer armors");
+        assert_eq!(
+            "renamed.txt",
+            super::super::decrypt_name(
+                moved.name.as_bytes(),
+                text(tree_node(&tree, 0), &["nodeKey"]).as_bytes(),
+                text(tree_node(&tree, 0), &["passphrase"]).as_bytes(),
+                &signer,
+            )
+            .expect("the folder the node moved into reads the name it was given")
+        );
+        super::super::unlock_child_key(
+            created.node_key.as_bytes(),
+            moved.node_passphrase.as_bytes(),
+            created.node_passphrase_signature.as_bytes(),
+            text(tree_node(&tree, 0), &["nodeKey"]).as_bytes(),
+            text(tree_node(&tree, 0), &["passphrase"]).as_bytes(),
+            &signer,
+        )
+        .expect("the node opens through the folder it moved into, with the signature the link already carries");
     }
 
     #[test]

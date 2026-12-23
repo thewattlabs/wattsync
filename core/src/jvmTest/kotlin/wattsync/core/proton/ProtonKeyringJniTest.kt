@@ -45,6 +45,20 @@ class ProtonKeyringJniTest {
         vector.text("address", "passphrase").encodeToByteArray(),
     )
 
+    /**
+     * One folder of the recorded tree, by its position in it: the root first, the folder below it second.
+     *
+     * A move needs two folders and the tree is the one fixture with two, so the test unlocks them the way the tree says
+     * to — with the passphrase each carries — rather than going through the parent chain the walk covers elsewhere.
+     */
+    private fun ProtonKeyring.unlockFolder(index: Int): ProtonKeyHandle {
+        val node = tree.getValue("nodes").jsonArray[index].jsonObject
+        return unlock(
+            node.text("nodeKey").encodeToByteArray(),
+            node.text("passphrase").encodeToByteArray(),
+        )
+    }
+
     @Test
     fun aTreeWalksThroughHandlesFromTheAddressKeyDown() {
         JniProtonKeyring().use { ring ->
@@ -361,6 +375,50 @@ class ProtonKeyringJniTest {
                 "wattsync-report.txt",
                 ring.decryptName(folder, node.encryptedName.encodeToByteArray(), signer),
                 "the name the upload sent is the name the download reads back",
+            )
+        }
+    }
+
+    @Test
+    fun aMoveThroughHandlesReEncryptsTheNameAndPassphraseWithoutHandingEitherOut() {
+        JniProtonKeyring().use { ring ->
+            val address = ring.unlockAddress(name)
+            val root = ring.unlockFolder(0)
+            val photos = ring.unlockFolder(1)
+            val created = ring.newNode(photos, address, "moving.txt")
+
+            val moved = ring.moveNode(
+                oldParent = photos,
+                newParent = root,
+                signer = address,
+                encryptedPassphrase = created.nodePassphrase.encodeToByteArray(),
+                passphraseSignature = created.nodePassphraseSignature.encodeToByteArray(),
+                name = "renamed.txt",
+            )
+
+            assertEquals(
+                "renamed.txt",
+                ring.decryptName(root, moved.encryptedName.encodeToByteArray(), address),
+                "the folder the node moved into reads the name it was given",
+            )
+            assertFailsWith<ProtonKeyException> {
+                ring.decryptName(photos, moved.encryptedName.encodeToByteArray(), address)
+            }
+            val node = ring.unlockChild(
+                root,
+                created.nodeKey.encodeToByteArray(),
+                moved.nodePassphrase.encodeToByteArray(),
+                created.nodePassphraseSignature.encodeToByteArray(),
+                address,
+            )
+            assertTrue(
+                ring.fingerprint(node).isNotEmpty(),
+                "the node opens through the folder it moved into, with the signature the link already carries",
+            )
+            assertEquals(
+                4,
+                ring.handleCount,
+                "a move unlocks nothing new: the passphrase it had to open never reaches this side",
             )
         }
     }

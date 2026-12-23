@@ -50,6 +50,19 @@ class ProtonNewFile(
 
 
 /**
+ * What changes about a node when it moves: the name the new folder will read, and the passphrase that opens it there.
+ *
+ * Two values and no third. A node's own key is unchanged by a move, and so is the detached signature over its passphrase —
+ * that signature is over the *plaintext*, so re-encrypting the passphrase to the new parent leaves it just as true, which
+ * is why a move sends no new one. Everything below the node travels with it untouched, because children are encrypted to
+ * the node rather than to its parent.
+ */
+class ProtonMoveTarget(
+    val encryptedName: String,
+    val nodePassphrase: String,
+)
+
+/**
  * What a revision says about its ciphertext.
  *
  * The modification time here is the real one — the API's own `ModifyTime` is the upload time — and the plaintext size,

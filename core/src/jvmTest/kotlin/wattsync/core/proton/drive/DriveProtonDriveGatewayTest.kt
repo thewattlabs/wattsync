@@ -208,21 +208,190 @@ class DriveProtonDriveGatewayTest {
     }
 
     @Test
-    fun theWriteHalfThatNeedsTheTrashAndMoveRulesStillRefusesByName() = runTest {
+    fun aRemovalMovesTheNodeToTheTrash() = runTest {
         val (gateway, backend) = connectedBackend()
 
-        for (refusal in listOf<suspend () -> Unit>(
-            { gateway.remove("photos/wattsync-report.txt") },
-            { gateway.move("photos/wattsync-report.txt", "photos/b.txt") },
-            { backend.delete("photos/wattsync-report.txt", recursive = false) },
-            { backend.move("photos/wattsync-report.txt", "photos/b.txt") },
-        )) {
-            val failure = assertFailsWith<ProtonDriveError.Unsupported> { refusal() }
-            assertTrue(
-                failure.operation in setOf("remove", "move"),
-                "the refusal must name what was asked for: ${failure.operation}",
-            )
+        backend.delete("photos/wattsync-report.txt", recursive = false)
+
+        val trash = server.requestsTo("/drive/v2/volumes/volume-1/trash_multiple").single()
+        assertEquals("POST", trash.method)
+        assertEquals(
+            listOf("report-link"),
+            trash.jsonBody().getValue("LinkIDs").jsonArray.map { it.jsonPrimitive.content },
+            "removal is the trash endpoint, and it names the link the path resolved to",
+        )
+        assertNull(gateway.node("photos/wattsync-report.txt"), "a node the service trashed is no longer at its path")
+        assertTrue(backend.exists("photos"), "removing a file leaves the folder it was in")
+    }
+
+    @Test
+    fun aTrashTheServiceRefusesRecordsNothing() = runTest {
+        val (gateway, backend) = connectedBackend()
+        server.trashResponseCode = 2501
+
+        val failure = assertFailsWith<ProtonDriveError.LinkRefused> {
+            backend.delete("photos/wattsync-report.txt", recursive = false)
         }
+
+        assertEquals("report-link", failure.linkId)
+        assertEquals(2501, failure.code)
+        assertEquals(
+            "report-link",
+            gateway.node("photos/wattsync-report.txt")?.uid,
+            "a per-link refusal in a 200 is a refusal: the node is still where the tree says it is",
+        )
+    }
+
+    @Test
+    fun aMoveReEncryptsTheNameAndThePassphraseForItsNewFolder() = runTest {
+        val (gateway, backend) = connectedBackend()
+
+        backend.move("photos/wattsync-report.txt", "moved.txt")
+
+        val move = server.requestsTo("/drive/shares/share-1/links/report-link/move").single()
+        assertEquals("PUT", move.method)
+        val body = move.jsonBody()
+        assertEquals("root-link", body.getValue("ParentLinkID").jsonPrimitive.content)
+        assertEquals(address, body.getValue("NameSignatureEmail").jsonPrimitive.content)
+        val link = server.fixtures.linkAt("report-link")!!
+        assertEquals(
+            link.getValue("Hash").jsonPrimitive.content,
+            body.getValue("OriginalHash").jsonPrimitive.content,
+            "the hash the node has now is what the service compares against, so a rename in between is a refusal",
+        )
+
+        val root = fixtureKey("root-link")
+        try {
+            assertEquals(
+                ring.lookupHash(
+                    root,
+                    server.fixtures.linkAt("root-link")!!.getValue("FolderProperties").jsonObject
+                        .getValue("NodeHashKey").jsonPrimitive.content.encodeToByteArray(),
+                    "moved.txt",
+                ),
+                body.getValue("Hash").jsonPrimitive.content,
+                "the name is indexed by the hash key of the folder the node moved into, not the one it left",
+            )
+            assertEquals(
+                "moved.txt",
+                ring.decryptName(
+                    parent = root,
+                    encryptedName = body.getValue("Name").jsonPrimitive.content.encodeToByteArray(),
+                    signer = signer(),
+                ),
+                "the new folder's key is what the name is encrypted to",
+            )
+
+            val nodeKey = ring.unlockChild(
+                parent = root,
+                lockedKey = link.getValue("NodeKey").jsonPrimitive.content.encodeToByteArray(),
+                encryptedPassphrase = body.getValue("NodePassphrase").jsonPrimitive.content.encodeToByteArray(),
+                passphraseSignature = link.getValue("NodePassphraseSignature").jsonPrimitive.content
+                    .encodeToByteArray(),
+                signer = signer(),
+            )
+            try {
+                val original = fixtureKey("report-link")
+                try {
+                    assertEquals(
+                        ring.fingerprint(original),
+                        ring.fingerprint(nodeKey),
+                        "the same key, reachable through the folder it moved into: that is what re-encrypting the " +
+                            "passphrase means",
+                    )
+                } finally {
+                    ring.close(original)
+                }
+            } finally {
+                ring.close(nodeKey)
+            }
+        } finally {
+            ring.close(root)
+        }
+
+        val photos = fixtureKey("photos-link")
+        try {
+            assertFailsWith<ProtonKeyException> {
+                ring.decryptName(
+                    parent = photos,
+                    encryptedName = body.getValue("Name").jsonPrimitive.content.encodeToByteArray(),
+                    signer = signer(),
+                )
+            }
+        } finally {
+            ring.close(photos)
+        }
+
+        assertEquals("report-link", gateway.node("moved.txt")?.uid, "the node is found where it went")
+        assertNull(gateway.node("photos/wattsync-report.txt"), "and not where it came from")
+    }
+
+    @Test
+    fun aMoveOntoAnOccupiedNameTrashesTheOccupantFirst() = runTest {
+        val (gateway, backend) = connectedBackend()
+        backend.createDirectory("photos/taken")
+
+        backend.move("photos/wattsync-report.txt", "photos/taken")
+
+        val trashed = server.requestsTo("/drive/v2/volumes/volume-1/trash_multiple").single()
+        assertEquals(
+            listOf(MockProtonDriveServer.CREATED_FOLDER_ID),
+            trashed.jsonBody().getValue("LinkIDs").jsonArray.map { it.jsonPrimitive.content },
+            "Proton's move renames into a folder rather than replacing what is named there, so the name is freed first",
+        )
+        assertTrue(
+            server.requests.indexOf(trashed) <
+                server.requests.indexOf(server.requestsTo("/drive/shares/share-1/links/report-link/move").single()),
+            "the trash comes before the move, which is the order the rule names",
+        )
+        assertEquals("report-link", gateway.node("photos/taken")?.uid, "the file is now where the folder was")
+        assertNull(gateway.node("photos/wattsync-report.txt"))
+    }
+
+    @Test
+    fun aMoveTheServiceRefusesRecordsNothing() = runTest {
+        val (gateway, backend) = connectedBackend()
+        server.failNextStatus = 404
+
+        assertFailsWith<ProtonDriveError.NotFound> {
+            backend.move("photos/wattsync-report.txt", "moved.txt")
+        }
+
+        assertEquals("report-link", gateway.node("photos/wattsync-report.txt")?.uid)
+        assertNull(gateway.node("moved.txt"), "nothing is recorded before the service has answered")
+    }
+
+    @Test
+    fun aMoveOrRemovalOfTheRootOrOfAnAbsentPathIsRefused() = runTest {
+        val (gateway, _) = connectedBackend()
+
+        assertFailsWith<ProtonDriveError.Malformed> { gateway.remove("") }
+        assertFailsWith<ProtonDriveError.Malformed> { gateway.move("", "moved.txt") }
+        assertFailsWith<ProtonDriveError.Malformed> { gateway.move("photos", "") }
+        assertFailsWith<ProtonDriveError.NotFound> { gateway.remove("absent.txt") }
+        assertFailsWith<ProtonDriveError.NotFound> { gateway.move("absent.txt", "photos/absent.txt") }
+        assertFailsWith<ProtonDriveError.NotFound> { gateway.move("photos/wattsync-report.txt", "absent/moved.txt") }
+        assertTrue(
+            server.requestsTo("/drive/v2/volumes/volume-1/trash_multiple").isEmpty(),
+            "a refused move or removal sends nothing at all",
+        )
+        assertTrue(
+            server.requests.filter { it.path.endsWith("/move") }.isEmpty(),
+            "and neither does it move something it refused",
+        )
+    }
+
+    @Test
+    fun aFolderCannotBeMovedIntoItself() = runTest {
+        val (gateway, _) = connectedBackend()
+        gateway.createFolder("photos/album")
+
+        assertFailsWith<ProtonDriveError.Malformed> { gateway.move("photos/album", "photos/album/inside") }
+
+        assertTrue(
+            server.requestsTo("/drive/shares/share-1/links/created-folder-1/move").isEmpty(),
+            "a folder moved under itself would be a tree with no root, so the request is never made",
+        )
     }
 
     @Test

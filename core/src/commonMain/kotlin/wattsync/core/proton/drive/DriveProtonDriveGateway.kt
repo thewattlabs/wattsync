@@ -24,11 +24,17 @@ import wattsync.core.spi.ChangeFeed
  * read and [ProtonDriveUpload]'s to write. What this class adds is the join and the connection state — so a change here
  * cannot quietly move a path rule.
  *
- * Three shapes of state are deliberate. The signer is a [ProtonKeyHandle], not key material, so nothing here can leak
- * the address key. A connection that fails leaves [connected] `false` and nothing half-open. And what is left of the
- * write half — [remove] and [move] — refuses with [ProtonDriveError.Unsupported] naming the operation rather than
- * failing later inside a call that looked like it worked: they need the trash and move rules #117 is about, and a silent
- * no-op would be worse than the refusal.
+ * Two shapes of state are deliberate. The signer is a [ProtonKeyHandle], not key material, so nothing here can leak the
+ * address key. And a connection that fails leaves [connected] `false` and nothing half-open.
+ *
+ * The write half keeps the three rules #109 settled, and each one is visible in where the work happens rather than in a
+ * comment about it. [upload] gives an existing file a **new revision** rather than a second link at the same name, and
+ * what it writes is [ProtonDriveUpload]'s, so the digests, the manifest and the attributes an upload commits are the ones
+ * a download will check. [move] trashes whatever already holds the name it is moving onto, because Proton's move renames
+ * into a folder rather than replacing what is named there, and re-encrypts the moved node's name and passphrase because
+ * both are sealed to the folder that holds it. And every write records its outcome in the path index only after the
+ * service has answered — a draft revision is not a file, a create that failed is not a node, and a link the service
+ * answered `2501` about is still where it was.
  *
  * [download] is the read half end to end: the path resolves to a node, the file's own key is unlocked through the key of
  * the folder it sits in, the content-key packet under it unwraps to the revision's session key, the revision's manifest
@@ -252,10 +258,138 @@ class DriveProtonDriveGateway(
         )
     }
 
-    override suspend fun remove(path: String) = unsupported("remove", path)
+    /**
+     * [path] and everything below it, moved to the trash.
+     *
+     * Trash rather than delete, because that is what Proton's removal is and what a sync run needs: a folder moved as a
+     * unit (`trash_multiple` trashes a subtree in one request) and recoverable by the user, which is what makes a wrong
+     * deletion recoverable rather than final.
+     *
+     * The per-link answer is read as the answer. The service replies `200` and then says, link by link, whether it acted
+     * — so a code that is not one of Proton's successes is a [ProtonDriveError.LinkRefused] and the path index keeps the
+     * node. An absent path is a refusal too, rather than a silent success: `ProtonDriveBackend.delete` already returns
+     * early for one, so reaching here with a path the tree does not have means the tree changed under this run.
+     */
+    override suspend fun remove(path: String) {
+        val resolver = resolver()
+        val source = requireSource()
+        val normalized = Paths.normalize(path)
+        if (normalized.isEmpty()) {
+            throw ProtonDriveError.Malformed("the root of the share cannot be removed: it is where everything else hangs")
+        }
+        val node = resolver.resolve(normalized)
+            ?: throw ProtonDriveError.NotFound(normalized, "no node at $normalized, so there is nothing to remove")
+        trash(source, node.uid, normalized)
+        resolver.recordRemoved(normalized)
+    }
 
-    override suspend fun move(sourcePath: String, targetPath: String) =
-        unsupported("move", "$sourcePath -> $targetPath")
+    /**
+     * [sourcePath] to [targetPath], under the name the new folder will read.
+     *
+     * Two things happen before the move itself and both are rules rather than choices.
+     *
+     * A move renames into a folder rather than replacing what is named there — Proton answers `2500` and the path
+     * language cannot express two nodes of one name — so whatever already sits at [targetPath] is trashed *first*, which
+     * is what #109 settled as trash-before-move. The order has a cost worth naming: a move that fails after the trash
+     * leaves the destination empty, and the alternative is a tree that cannot be read.
+     *
+     * And the node is re-encrypted before the request, because a name is encrypted to the folder that holds it and so is
+     * the passphrase its key is locked with: [ProtonKeyring.moveNode] opens the passphrase with the folder the node is
+     * leaving and seals it to the folder it is entering, which is the one step of a move that involves a secret. What the
+     * request carries beyond those two is the name hash under the *new* folder's hash key and the hash the node has now,
+     * which is how the service refuses a move that would race a rename.
+     *
+     * Nothing is recorded before the service answers, so a refused move leaves the index on the tree the service has.
+     */
+    override suspend fun move(sourcePath: String, targetPath: String) {
+        val resolver = resolver()
+        val source = requireSource()
+        val from = Paths.normalize(sourcePath)
+        val to = Paths.normalize(targetPath)
+        if (from.isEmpty() || to.isEmpty()) {
+            throw ProtonDriveError.Malformed("the root of the share cannot be moved: it is where everything else hangs")
+        }
+        if (from == to) return
+        if (to.startsWith("$from/")) {
+            throw ProtonDriveError.Malformed("$from cannot be moved into itself, at $to")
+        }
+        val node = resolver.resolve(from)
+            ?: throw ProtonDriveError.NotFound(from, "no node at $from, so there is nothing to move")
+        val oldParent = resolver.resolve(Paths.parent(from))
+            ?: throw ProtonDriveError.NotFound(Paths.parent(from), "the folder $from sits in is absent")
+        val newParentPath = Paths.parent(to)
+        val newParent = resolver.resolve(newParentPath)
+            ?: throw ProtonDriveError.NotFound(
+                newParentPath,
+                "the folder $newParentPath that would hold $to is absent",
+            )
+        if (!newParent.isDirectory) {
+            throw ProtonDriveError.Malformed("$newParentPath is a file, so nothing can be moved under it")
+        }
+
+        val occupant = resolver.resolve(to)
+        if (occupant != null) {
+            trash(source, occupant.uid, to)
+            resolver.recordRemoved(to)
+        }
+
+        val name = to.substringAfterLast('/')
+        val link = transport.link(shareId, node.uid)
+        val moved = try {
+            keyring.moveNode(
+                oldParent = source.folderKey(oldParent.uid),
+                newParent = source.folderKey(newParent.uid),
+                signer = signer,
+                encryptedPassphrase = link.nodePassphrase.encodeToByteArray(),
+                passphraseSignature = link.nodePassphraseSignature.encodeToByteArray(),
+                name = name,
+            )
+        } catch (e: ProtonKeyException) {
+            throw ProtonDriveError.Malformed(
+                "$from could not be re-encrypted for $newParentPath: ${e.message}",
+                e,
+            )
+        }
+        transport.moveLink(
+            shareId,
+            node.uid,
+            ProtonMoveLinkDto(
+                parentLinkId = newParent.uid,
+                encryptedName = moved.encryptedName,
+                nodePassphrase = moved.nodePassphrase,
+                nameHash = source.nameHash(newParent.uid, name),
+                originalHash = link.nameHash,
+                nameSignatureEmail = signatureAddress,
+            ),
+        )
+        resolver.recordMoved(from, node.copy(path = to))
+    }
+
+    /**
+     * One link's trip to the trash, with its per-link answer read as an answer.
+     *
+     * The service names every link it was asked about, so a link missing from the `Responses` array is a body this client
+     * cannot read rather than a link that was removed: nothing is recorded from an answer that does not mention the node.
+     */
+    private suspend fun trash(source: ProtonDriveSource, uid: String, path: String) {
+        val answered = transport.trash(source.volumeId, listOf(uid))
+        val answer = answered.firstOrNull { it.linkId == uid }
+            ?: throw ProtonDriveError.Malformed(
+                "the service answered about ${answered.size} links and none of them is $uid, so whether $path was " +
+                    "trashed is unknown",
+            )
+        val code = answer.response.code
+        if (!ProtonDriveTransport.isOkCode(code)) {
+            throw ProtonDriveError.LinkRefused(
+                uid,
+                code,
+                "the service refused to trash $path: code $code" +
+                    answer.response.error.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty(),
+            )
+        }
+    }
+
+
 
     override suspend fun close() {
         resolver = null
@@ -452,14 +586,6 @@ class DriveProtonDriveGateway(
 
     private fun requireSource(): ProtonDriveSource =
         source ?: throw BackendException("the Proton Drive gateway is not connected")
-
-    private fun unsupported(operation: String, path: String): Nothing =
-        throw ProtonDriveError.Unsupported(
-            operation,
-            "$operation of $path is not implemented yet: it needs Proton's trash and move rules: trash the node " +
-                "before a move, and re-encrypt a moved node's name and passphrase to its new parent. That is the rest " +
-                "of #117",
-        )
 
     private companion object {
         /**

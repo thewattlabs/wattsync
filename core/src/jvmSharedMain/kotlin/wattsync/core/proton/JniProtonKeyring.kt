@@ -126,6 +126,28 @@ class JniProtonKeyring : ProtonKeyring {
         }
     }
 
+    override fun moveNode(
+        oldParent: ProtonKeyHandle,
+        newParent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        encryptedPassphrase: ByteArray,
+        passphraseSignature: ByteArray,
+        name: String,
+    ): ProtonMoveTarget = try {
+        val json = ProtonKeyringNative.moveNode(
+            id,
+            oldParent.value,
+            newParent.value,
+            signer.value,
+            encryptedPassphrase,
+            passphraseSignature,
+            name.encodeToByteArray(),
+        ) ?: throw ProtonKeyException("the move of $name returned nothing")
+        ProtonKeyJson.moveTarget(json.decodeToString())
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "the node could not be re-encrypted for its new parent", e)
+    }
+
     override fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray = try {
         ProtonKeyringNative.signManifest(id, signer.value, digests.toTypedArray())
             ?: throw ProtonKeyException("the manifest signature of $signer returned nothing")

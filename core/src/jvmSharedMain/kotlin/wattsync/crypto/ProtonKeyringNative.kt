@@ -164,6 +164,22 @@ object ProtonKeyringNative {
         name: ByteArray,
     ): ByteArray?
 
+    /**
+     * A node's name and passphrase, re-encrypted to the folder it is moving into.
+     *
+     * The passphrase is opened with the folder the node leaves and sealed to the folder it enters, inside the library: what
+     * crosses here is armor for a request body and no key material at all.
+     */
+    @JvmStatic external fun moveNode(
+        keyring: Long,
+        oldParent: Long,
+        newParent: Long,
+        signer: Long,
+        encryptedPassphrase: ByteArray,
+        passphraseSignature: ByteArray,
+        name: ByteArray,
+    ): ByteArray?
+
     @JvmStatic external fun signManifest(
         keyring: Long,
         signer: Long,

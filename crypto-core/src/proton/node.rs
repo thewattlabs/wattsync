@@ -33,7 +33,9 @@ use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
 use crate::proton::contentkey::{new_content_key_with, ContentKey};
-use crate::proton::hierarchy::unlocked_key;
+use crate::proton::hierarchy::{
+    passphrase_from_parent, public_key_of, unlocked_key, verify_signature_with,
+};
 use crate::proton::names::new_hash_key_with;
 use crate::proton::sealed::{detached_signature, seal, seal_signed};
 use crate::random::{fill_os_random, os_rng};
@@ -50,6 +52,16 @@ pub(crate) fn new_node_json(node: &NewNode) -> String {
         "nodeKey": node.node_key,
         "nodePassphrase": node.node_passphrase,
         "nodePassphraseSignature": node.node_passphrase_signature,
+    })
+    .to_string()
+}
+
+/// The two values a move sends, in the same envelope the other node shapes use.
+#[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
+pub(crate) fn move_node_json(target: &MoveTarget) -> String {
+    serde_json::json!({
+        "name": target.name,
+        "nodePassphrase": target.node_passphrase,
     })
     .to_string()
 }
@@ -132,6 +144,44 @@ pub(crate) fn new_node_with(
     name: &str,
 ) -> Result<NewNode, CryptoError> {
     Ok(identity_with(parent, signer, name)?.0)
+}
+
+/// What changes about a node when it moves: its name, and the passphrase that opens it.
+///
+/// Two values and no third, because everything else about a node is addressed by something the move does not touch. Its
+/// own key is unchanged, and so is the detached signature over the passphrase — that signature is over the *plaintext*, so
+/// re-encrypting the passphrase to a new parent leaves it just as true. Which is also why a move sends no new
+/// `NodePassphraseSignature`: both clients Proton ships send one only for a node whose signatures are missing (an
+/// anonymous upload), and a node this tree created always has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveTarget {
+    /// `Name`: the node's name under its new parent, signed by the address key inside the message.
+    pub name: String,
+    /// `NodePassphrase`: the same passphrase, encrypted to the new parent's key.
+    pub node_passphrase: String,
+}
+
+/// The name and passphrase of a node, re-encrypted to the folder it is moving into.
+///
+/// Three keys and two values, which is why this takes handles rather than armor: the folders are the run's, and
+/// [`crate::proton::ProtonKeyring::move_node`] is the only caller. The passphrase is recovered from the *old* parent and
+/// re-sealed to the new one inside this call, so it is opened, checked against the signature the link already carries, and
+/// dropped without ever reaching a caller — a move is exactly the operation that would otherwise have to hand out the one
+/// value that opens a node's key.
+pub(crate) fn move_node_with(
+    old_parent: &SignedSecretKey,
+    new_parent: &SignedSecretKey,
+    signer: &SignedSecretKey,
+    encrypted_passphrase: &[u8],
+    passphrase_signature: &[u8],
+    name: &str,
+) -> Result<MoveTarget, CryptoError> {
+    let passphrase = passphrase_from_parent(old_parent, encrypted_passphrase)?;
+    verify_signature_with(passphrase_signature, &passphrase, &public_key_of(signer))?;
+    Ok(MoveTarget {
+        name: seal_signed(name.as_bytes(), new_parent, signer, "a node's name")?,
+        node_passphrase: seal(&passphrase, new_parent, "a node's passphrase")?,
+    })
 }
 
 /// A folder's identity together with the hash key its own children will be indexed under.
@@ -434,6 +484,182 @@ mod tests {
             )
             .is_err(),
             "a passphrase signed by a key this node does not name must refuse the unlock rather than be ignored"
+        );
+    }
+
+    /// One folder key from the recorded tree, as the armor and the passphrase that opens it.
+    ///
+    /// The tree is the one fixture with two folders in it, which is what a move needs: a node that is readable through the
+    /// folder it leaves is the thing a move has to change.
+    fn tree_folder(index: usize) -> (String, String) {
+        let tree = fixtures::load("drive-tree");
+        let node = &tree["nodes"].as_array().unwrap()[index];
+        (
+            fixtures::text(node, &["nodeKey"]).to_string(),
+            fixtures::text(node, &["passphrase"]).to_string(),
+        )
+    }
+
+    fn address() -> (String, String) {
+        let vector = fixtures::load("name");
+        (
+            fixtures::text(&vector, &["address", "lockedKey"]).to_string(),
+            fixtures::text(&vector, &["address", "passphrase"]).to_string(),
+        )
+    }
+
+    #[test]
+    fn a_moved_node_is_readable_through_the_folder_it_moved_into_and_not_the_one_it_left() {
+        let (photos_key, photos_passphrase) = tree_folder(1);
+        let (root_key, root_passphrase) = tree_folder(0);
+        let (address_key, address_passphrase) = address();
+        let created = new_node(
+            photos_key.as_bytes(),
+            photos_passphrase.as_bytes(),
+            address_key.as_bytes(),
+            address_passphrase.as_bytes(),
+            "moving.txt",
+        )
+        .expect("a node must be generated under the folder it starts in");
+
+        let old_parent = unlocked_key(photos_key.as_bytes(), photos_passphrase.as_bytes())
+            .expect("the folder unlocks");
+        let new_parent = unlocked_key(root_key.as_bytes(), root_passphrase.as_bytes())
+            .expect("the folder unlocks");
+        let signing = unlocked_key(address_key.as_bytes(), address_passphrase.as_bytes())
+            .expect("the address key unlocks");
+        let moved = move_node_with(
+            &old_parent,
+            &new_parent,
+            &signing,
+            created.node_passphrase.as_bytes(),
+            created.node_passphrase_signature.as_bytes(),
+            "renamed.txt",
+        )
+        .expect("a move re-encrypts the name and the passphrase, and needs nothing else");
+
+        assert_eq!(
+            "renamed.txt",
+            decrypt_name(
+                moved.name.as_bytes(),
+                root_key.as_bytes(),
+                root_passphrase.as_bytes(),
+                signer().as_bytes(),
+            )
+            .expect("the folder the node moved into reads its name"),
+            "a move is also a rename, and the new parent's key is what the name is encrypted to"
+        );
+        assert!(
+            decrypt_name(
+                moved.name.as_bytes(),
+                photos_key.as_bytes(),
+                photos_passphrase.as_bytes(),
+                signer().as_bytes(),
+            )
+            .is_err(),
+            "the folder the node left must not be able to read the name it carried there"
+        );
+
+        unlock_child_key(
+            created.node_key.as_bytes(),
+            moved.node_passphrase.as_bytes(),
+            created.node_passphrase_signature.as_bytes(),
+            root_key.as_bytes(),
+            root_passphrase.as_bytes(),
+            signer().as_bytes(),
+        )
+        .expect(
+            "the node opens through the folder it moved into, with the passphrase signature the link already carries",
+        );
+        assert!(
+            unlock_child_key(
+                created.node_key.as_bytes(),
+                created.node_passphrase.as_bytes(),
+                created.node_passphrase_signature.as_bytes(),
+                root_key.as_bytes(),
+                root_passphrase.as_bytes(),
+                signer().as_bytes(),
+            )
+            .is_err(),
+            "the old passphrase is sealed to the folder the node left, so the new one cannot open it"
+        );
+    }
+
+    #[test]
+    fn a_move_refuses_a_passphrase_the_address_key_did_not_sign() {
+        let (photos_key, photos_passphrase) = tree_folder(1);
+        let (root_key, root_passphrase) = tree_folder(0);
+        let (address_key, address_passphrase) = address();
+        let created = new_node(
+            photos_key.as_bytes(),
+            photos_passphrase.as_bytes(),
+            address_key.as_bytes(),
+            address_passphrase.as_bytes(),
+            "moving.txt",
+        )
+        .expect("a node must be generated");
+
+        let tree = fixtures::load("drive-tree");
+        let old_parent = unlocked_key(photos_key.as_bytes(), photos_passphrase.as_bytes())
+            .expect("the folder unlocks");
+        let new_parent = unlocked_key(root_key.as_bytes(), root_passphrase.as_bytes())
+            .expect("the folder unlocks");
+        let other = unlocked_key(
+            fixtures::text(&tree, &["address", "lockedKey"]).as_bytes(),
+            fixtures::text(&tree, &["address", "passphrase"]).as_bytes(),
+        )
+        .expect("another address key unlocks");
+        let failure = move_node_with(
+            &old_parent,
+            &new_parent,
+            &other,
+            created.node_passphrase.as_bytes(),
+            created.node_passphrase_signature.as_bytes(),
+            "renamed.txt",
+        )
+        .expect_err("another address key is not the one that signed this node's passphrase");
+
+        assert!(
+            failure
+                .to_string()
+                .contains("not signed by the address key"),
+            "the refusal names the signature: {failure}"
+        );
+    }
+
+    #[test]
+    fn a_move_through_the_wrong_folder_cannot_open_the_passphrase() {
+        let (photos_key, photos_passphrase) = tree_folder(1);
+        let (root_key, root_passphrase) = tree_folder(0);
+        let (address_key, address_passphrase) = address();
+        let created = new_node(
+            photos_key.as_bytes(),
+            photos_passphrase.as_bytes(),
+            address_key.as_bytes(),
+            address_passphrase.as_bytes(),
+            "moving.txt",
+        )
+        .expect("a node must be generated");
+
+        let wrong_old = unlocked_key(root_key.as_bytes(), root_passphrase.as_bytes())
+            .expect("the folder unlocks");
+        let new_parent = unlocked_key(photos_key.as_bytes(), photos_passphrase.as_bytes())
+            .expect("the folder unlocks");
+        let signing = unlocked_key(address_key.as_bytes(), address_passphrase.as_bytes())
+            .expect("the address key unlocks");
+        let failure = move_node_with(
+            &wrong_old,
+            &new_parent,
+            &signing,
+            created.node_passphrase.as_bytes(),
+            created.node_passphrase_signature.as_bytes(),
+            "renamed.txt",
+        )
+        .expect_err("the wrong old parent cannot open a passphrase sealed to another folder");
+
+        assert!(
+            failure.to_string().contains("wrong key for this node"),
+            "the refusal says which key was wrong: {failure}"
         );
     }
 

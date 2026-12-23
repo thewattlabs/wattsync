@@ -67,6 +67,16 @@ sealed class ProtonDriveError(message: String, cause: Throwable? = null) : Backe
      */
     class ManifestUnverified(val revisionId: String, message: String) : ProtonDriveError(message)
 
+    /**
+     * The service answered a request that named several links, and refused this one.
+     *
+     * `trash_multiple` is a `200` with one answer per link, so "the request went through" and "this node was removed" are
+     * two different statements: a code of `2501` says the link was not there, and a code this client does not know says
+     * even less. Nothing is recorded on the strength of either, which is why this is its own kind rather than a
+     * [Malformed] body — the answer was readable, and it said no.
+     */
+    class LinkRefused(val linkId: String, val code: Int, message: String) : ProtonDriveError(message)
+
     /** The event cursor is too old to resume from, so the tree has to be walked again. */
     class CursorInvalid(val cursor: String, message: String) : ProtonDriveError(message)
 

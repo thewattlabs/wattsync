@@ -257,6 +257,53 @@ data class ProtonCommitRevisionDto(
     @SerialName("XAttr") val encryptedXattr: String,
 )
 
+/** A request that names links, which is what Proton's own `LinkIDsRequestDto` is. */
+@Serializable
+data class ProtonLinkIdsDto(@SerialName("LinkIDs") val linkIds: List<String>)
+
+/**
+ * One link's answer, out of a request that names several.
+ *
+ * The per-link code is the answer, not the HTTP status: `trash_multiple` is a `1001` with a `Responses` array, and a link
+ * the service did not touch is one it names with a code of its own. Both clients Proton ships read it that way, which is
+ * why nothing here treats the request as having succeeded because it was answered.
+ */
+@Serializable
+data class ProtonPerLinkResponseDto(
+    @SerialName("LinkID") val linkId: String = "",
+    @SerialName("Response") val response: ProtonResponseDto = ProtonResponseDto(),
+)
+
+/** Proton's `ProtonSuccess` or `ProtonError`, which differ only in whether [error] is there. */
+@Serializable
+data class ProtonResponseDto(
+    @SerialName("Code") val code: Int = 0,
+    @SerialName("Error") val error: String = "",
+)
+
+/**
+ * A move, field for field: the API's own `MoveLinkRequestDto`.
+ *
+ * `Name` and `NodePassphrase` are "reusing same session key as previously" in the document's words — a node's name and the
+ * passphrase that opens it are the two values a move re-encrypts, and both go to the folder the node is entering.
+ * `OriginalHash` is the name hash the node has *now*, which is the document's own guard against a move racing a rename.
+ *
+ * Three fields are deliberately not sent. `SignatureAddress` is deprecated in favour of `NameSignatureEmail`, which names
+ * the same key. `NodePassphraseSignature` and `SignatureEmail` are "required when moving an anonymous Link" and only then:
+ * the signature is over the passphrase *plaintext*, so re-encrypting the passphrase leaves the one the link already
+ * carries valid, and a node this tree created always has one. `ContentHash` is a photo's, and `NewShareID` is the
+ * document's own deprecated "determined on the backend automatically".
+ */
+@Serializable
+data class ProtonMoveLinkDto(
+    @SerialName("ParentLinkID") val parentLinkId: String,
+    @SerialName("Name") val encryptedName: String,
+    @SerialName("NodePassphrase") val nodePassphrase: String,
+    @SerialName("Hash") val nameHash: String,
+    @SerialName("OriginalHash") val originalHash: String,
+    @SerialName("NameSignatureEmail") val nameSignatureEmail: String?,
+)
+
 /** A file the service has just created, with the draft revision to upload into. */
 @Serializable
 data class ProtonCreatedFileDto(
@@ -280,6 +327,11 @@ data class ProtonBlockUploadLinkDto(
     @SerialName("Index") val index: Int = 0,
     @SerialName("BareURL") val bareUrl: String = "",
     @SerialName("Token") val token: String = "",
+)
+
+@Serializable
+internal data class PerLinkResponsesEnvelope(
+    @SerialName("Responses") val responses: List<ProtonPerLinkResponseDto> = emptyList(),
 )
 
 @Serializable

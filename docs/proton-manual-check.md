@@ -108,6 +108,16 @@ longer opens is the failure. What this adds over `DriveProtonDriveGatewayTest` i
 manifest signature and the `XAttr` are measured there against the same code a download runs, so the open question a live
 account answers is whether Proton accepts them.
 
+**P15 — A move, and a removal that lands in the trash.** Move a file from the walk's folder into another folder and into
+a name that already exists, then remove a file and a non-empty folder.
+Pass: the other client finds the moved file at its new path with its content intact and no error about a key it cannot
+open — which is what a name and passphrase re-encrypted to the wrong folder looks like from the outside — the file it
+replaced is in the trash rather than beside it, and the removed file and folder are in the trash and restorable. A moved
+file the other client cannot open, a duplicate name left behind, or a removal that deleted instead of trashing is the
+failure. `DriveProtonDriveGatewayTest` measures the same three outcomes against the recorded server, including that the
+re-encrypted passphrase opens the moved node through its *new* folder and no longer through the old one; what only a live
+account can say is whether Proton accepts the request that carries them.
+
 ## What cannot be checked yet, because it is not built
 
 - **A revision with a thumbnail.** A download verifies the revision's `ManifestSignature` before it fetches a byte, which
@@ -122,11 +132,6 @@ account answers is whether Proton accepts them.
   resolver wired in yet (`/core/v4/keys?Email=` exists in the crate). Nothing is downloaded on the strength of it.
 - **Real modification times in a listing.** `metadata`/`list` still answer no modification time, because the real one is
   in a revision's XAttr and reading it costs a revision request per file. A download reads it for the file it downloads.
-- **Trash before move, and the writes that need it.** Two of the three rules #109 settled are in our own gateway now —
-  revision-on-update, and nothing recorded before the service answers — and both are measured against the recorded
-  server. The third is not: `remove` and `move` still refuse with `ProtonDriveError.Unsupported`, because a removal goes
-  through the trash and a move re-encrypts the moved node's name and passphrase to its new parent. A live account cannot
-  confirm a write we do not make, which is why the walk's write check covers create and revision only.
 - **Sharing.** Sending and receiving shares, invitations and share links are not implemented. Reading another
   address's public keys is (`/core/v4/keys?Email=`), and that is all.
 
@@ -147,11 +152,12 @@ around them are the reason the checks above are only about what a fixture cannot
 - `ProtonDriveSourceTest`, `ProtonDriveFeedTest` — the tree decrypted from the fixtures, and the event log turned
   into `Change`s with a stale cursor thrown rather than answered empty.
 - `DriveProtonDriveGatewayTest` — the whole stack at once (backend, resolver, index, source, transport, native
-  keyring) with only the service faked: the read half end to end, and the create-and-revision half measured by reading
-  back what it sent — the name under the parent's key, the manifest over the digests the upload declared, the `XAttr`
-  under the created node's key, and the block opening with the content key the create advertised. Plus the three shapes
-  of manifest a download refuses (digests the signature does not cover, no signature at all, a revision with a
-  thumbnail) and the refusals that are left.
+  keyring) with only the service faked: the read half end to end, and the write half measured by reading back what it
+  sent — the name under the parent's key, the manifest over the digests the upload declared, the `XAttr` under the created
+  node's key, the block opening with the content key the create advertised, and a moved node opening through the folder
+  it moved into and not through the one it left. Plus the three shapes of manifest a download refuses (digests the
+  signature does not cover, no signature at all, a revision with a thumbnail), a per-link trash refusal that records
+  nothing, and the refusals that are left.
 - `MockProtonDriveServerTest` — the server itself: `x-pm-appversion` insisted on, a block served with the digest it
   declares, and the failure switches behaving.
 - `crypto-core`'s tests and the vectors under `crypto-core/tests/vectors/proton/` — every derivation against values

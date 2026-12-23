@@ -94,6 +94,15 @@ private class FakeProtonKeyring(
     override fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean =
         throw AssertionError("the joining never checks a block")
 
+    override fun moveNode(
+        oldParent: ProtonKeyHandle,
+        newParent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        encryptedPassphrase: ByteArray,
+        passphraseSignature: ByteArray,
+        name: String,
+    ): ProtonMoveTarget = throw AssertionError("the joining never moves a node")
+
     override fun blockDigest(encrypted: ByteArray): String =
         throw AssertionError("the joining never digests a block")
 

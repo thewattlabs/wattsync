@@ -1481,6 +1481,54 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_newFile<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// The name and passphrase of a node, re-encrypted to the folder it is moving into.
+///
+/// A move sends both and needs neither back: the passphrase is opened with the folder the node is leaving and sealed to
+/// the folder it is entering, inside the library, so what crosses here is armor on its way to a request body.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_moveNode<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    old_parent: jlong,
+    new_parent: jlong,
+    signer: jlong,
+    encrypted_passphrase: JByteArray<'local>,
+    passphrase_signature: JByteArray<'local>,
+    name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let encrypted_passphrase = match get_bytes(env, &encrypted_passphrase) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let passphrase_signature = match get_bytes(env, &passphrase_signature) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let name = match get_string(env, &name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                proton::registry::call(keyring as u64, |ring| {
+                    ring.move_node(
+                        handle_of(old_parent),
+                        handle_of(new_parent),
+                        handle_of(signer),
+                        &encrypted_passphrase,
+                        &passphrase_signature,
+                        &name,
+                    )
+                    .map(|target| proton::move_node_json(&target))
+                }),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The detached signature an upload commits: `ManifestSignature` over the digests a revision declares.
 ///
 /// The digests cross as the base64 text the revision carries and the armor comes back as bytes, because the signature is

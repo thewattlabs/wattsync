@@ -323,6 +323,40 @@ class ProtonDriveTransport(
         )
     }
 
+    /**
+     * Move a link into another folder, under the name its new parent will read.
+     *
+     * The name and the passphrase the node's key is locked with are encrypted to the folder the node is entering, so both
+     * arrive here already re-encrypted: a transport that made either would be a second place a node's identity is decided.
+     * [ProtonMoveLinkDto.originalHash] is what the service compares the node's current name hash against, which is how a
+     * move is refused rather than applied to a node somebody renamed in between.
+     */
+    suspend fun moveLink(shareId: String, linkId: String, request: ProtonMoveLinkDto) {
+        write(
+            linkPath(shareId, linkId, "/move"),
+            HttpMethod.Put,
+            request,
+            ProtonMoveLinkDto.serializer(),
+        )
+    }
+
+    /**
+     * Move links to the trash, which is what Proton's removal is.
+     *
+     * One request answers per link rather than per request, so the answer is handed back as it came: a link the service
+     * did not move is one it names with a code of its own, and only [isOkCode] says whether that was a success. A folder
+     * travels as a unit — the API trashes a subtree in one go — which is why the caller does not walk what it removes.
+     */
+    suspend fun trash(volumeId: String, linkIds: List<String>): List<ProtonPerLinkResponseDto> {
+        val path = "/drive/v2/volumes/${Paths.percentEncodeSegment(volumeId)}/trash_multiple"
+        val answered = decode(
+            write(path, HttpMethod.Post, ProtonLinkIdsDto(linkIds), ProtonLinkIdsDto.serializer()),
+            PerLinkResponsesEnvelope.serializer(),
+            path,
+        ).responses
+        return answered
+    }
+
     /** A share-scoped path, which is the root every read and write below hangs from. */
     private fun sharePath(shareId: String, suffix: String): String =
         "/drive/shares/${Paths.percentEncodeSegment(shareId)}$suffix"
@@ -332,6 +366,9 @@ class ProtonDriveTransport(
 
     private fun revisionPath(shareId: String, fileId: String, revisionId: String): String =
         filePath(shareId, fileId, "/revisions/${Paths.percentEncodeSegment(revisionId)}")
+
+    private fun linkPath(shareId: String, linkId: String, suffix: String): String =
+        sharePath(shareId, "/links/${Paths.percentEncodeSegment(linkId)}$suffix")
 
     /**
      * One body-bearing request, answered as the text the service sent.
@@ -494,6 +531,18 @@ class ProtonDriveTransport(
         private const val UNAUTHORIZED = 401
 
         private val SERVER_ERRORS = setOf(500, 502, 503, 504)
+
+        /** The codes Proton answers a request that went through, from the SDK's own `isCodeOk`. */
+        private val OK_CODES = setOf(1000, 1001, 1002)
+
+        /**
+         * Whether a per-link code says the link was dealt with.
+         *
+         * `1000` is a single success, `1001` the answer to a request that named several, and `1002` one the service is
+         * still working on — `@protontech/drive-sdk`'s `isCodeOk` accepts all three, and anything else is a refusal that
+         * names the link.
+         */
+        fun isOkCode(code: Int): Boolean = code in OK_CODES
 
         /** Proton's own error codes, from `go-proton-api`'s `response.go`. */
         private const val HUMAN_VERIFICATION_REQUIRED = 9001

@@ -22,6 +22,9 @@ internal class NewNodeJson(
 )
 
 @Serializable
+internal class MoveTargetJson(val name: String, val nodePassphrase: String)
+
+@Serializable
 internal class ExtendedAttributesJson(
     @SerialName("Common") val common: ExtendedAttributesCommonJson,
 )
@@ -89,6 +92,11 @@ internal object ProtonKeyJson {
         decoded.nodePassphrase,
         decoded.nodePassphraseSignature,
     )
+
+    fun moveTarget(json: String): ProtonMoveTarget {
+        val decoded = decode<MoveTargetJson>(json, "the values a move sends")
+        return ProtonMoveTarget(decoded.name, decoded.nodePassphrase)
+    }
 
     fun attributes(json: String): ProtonExtendedAttributes {
         val envelope = decode<ExtendedAttributesJson>(json, "the extended attributes")

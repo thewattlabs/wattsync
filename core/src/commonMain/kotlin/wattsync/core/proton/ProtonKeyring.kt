@@ -148,6 +148,27 @@ interface ProtonKeyring : AutoCloseable {
     )
 
     /**
+     * A node's name and passphrase, re-encrypted to the folder it is moving into.
+     *
+     * A name is encrypted to the folder that holds it and so is the passphrase its own key is locked with, which makes a
+     * move the one operation that has to open the second: [oldParent] opens it, [newParent] seals it again, and neither
+     * value reaches a caller — the passphrase that comes out of that unwrap is the one thing a move could leak, and it
+     * does not leave the library.
+     *
+     * [signer] signs the new name and is *checked* against the signature [passphraseSignature] already carries, so a node
+     * whose passphrase somebody else signed is refused rather than moved into a state no reader would accept. Nothing
+     * here has to produce a new signature: the one the service holds is over the plaintext and stays true.
+     */
+    fun moveNode(
+        oldParent: ProtonKeyHandle,
+        newParent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        encryptedPassphrase: ByteArray,
+        passphraseSignature: ByteArray,
+        name: String,
+    ): ProtonMoveTarget
+
+    /**
      * The detached signature an upload commits as a revision's `ManifestSignature`.
      *
      * The mirror of [verifyManifest] over the same value — the digests, decoded and concatenated in block order — so an

@@ -574,6 +574,29 @@ impl WasmKeyring {
             .map_err(to_js_error)
     }
 
+    /// The name and passphrase of a node, re-encrypted to the folder it is moving into.
+    pub fn move_node(
+        &self,
+        old_parent: u64,
+        new_parent: u64,
+        signer: u64,
+        encrypted_passphrase: &[u8],
+        passphrase_signature: &[u8],
+        name: &str,
+    ) -> Result<String, JsError> {
+        self.inner
+            .move_node(
+                KeyHandle::from_value(old_parent),
+                KeyHandle::from_value(new_parent),
+                KeyHandle::from_value(signer),
+                encrypted_passphrase,
+                passphrase_signature,
+                name,
+            )
+            .map(|target| proton::move_node_json(&target))
+            .map_err(to_js_error)
+    }
+
     pub fn lookup_hash(
         &self,
         folder: u64,

@@ -72,6 +72,18 @@ object ProtonKeyringNative {
     ): ByteArray?
 
     /**
+     * The `XAttr` an upload commits, sealed from the attributes the caller describes.
+     *
+     * Answers armor, the inverse of [decryptXattr], which takes armor and answers JSON.
+     */
+    @JvmStatic external fun encryptXattr(
+        keyring: Long,
+        node: Long,
+        signer: Long,
+        attributes: ByteArray,
+    ): ByteArray?
+
+    /**
      * The hash Proton indexes a name by, computed with the folder's own hash key inside the library.
      *
      * The folder's `NodeHashKey` is a symmetric secret no caller has any use for on its own, so what crosses here is the

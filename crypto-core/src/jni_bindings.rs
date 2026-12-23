@@ -1361,6 +1361,42 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_verifyManifest<'
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// The `XAttr` an upload commits, sealed from the attributes the caller describes.
+///
+/// The plaintext JSON crosses from Kotlin and the armor goes back, which is the inverse of `decryptXattr`: the envelope is
+/// Proton's, so it is parsed into the same struct that reads it before anything is sealed, and a body that does not parse
+/// is refused here rather than encrypted into something Proton would reject.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_encryptXattr<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    node: jlong,
+    signer: jlong,
+    attributes: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let attributes = match get_string(env, &attributes) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                proton::registry::call(keyring as u64, |ring| {
+                    let parsed: proton::ExtendedAttributes = serde_json::from_str(&attributes)
+                        .map_err(|e| {
+                            crate::error::CryptoError::InvalidInput(format!(
+                                "the extension attributes are not the expected JSON: {e}"
+                            ))
+                        })?;
+                    ring.encrypt_xattr(handle_of(node), handle_of(signer), &parsed)
+                }),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The detached signature an upload commits: `ManifestSignature` over the digests a revision declares.
 ///
 /// The digests cross as the base64 text the revision carries and the armor comes back as bytes, because the signature is

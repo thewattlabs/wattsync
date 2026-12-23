@@ -211,6 +211,22 @@ impl ProtonKeyring {
         proton::manifest::verify_manifest_with(digests_base64, manifest_signature, &signer_key)
     }
 
+    /// Seal a revision's attributes into the `XAttr` an upload commits.
+    ///
+    /// [`ProtonKeyring::decrypt_xattr`]'s mirror: encrypted to the node key, signed by the address key inside the same
+    /// message. Both keys are already held, so nothing here takes key material — which is also why an upload cannot seal
+    /// attributes to a key it does not hold.
+    pub fn encrypt_xattr(
+        &self,
+        node: KeyHandle,
+        signer: KeyHandle,
+        attributes: &ExtendedAttributes,
+    ) -> Result<String, CryptoError> {
+        let node_key = self.key(node)?;
+        let signer_key = self.key(signer)?;
+        attributes.encrypt_with(&node_key, &signer_key)
+    }
+
     /// Sign a revision's manifest with a key that is held: the detached signature an upload commits.
     ///
     /// The mirror of [`ProtonKeyring::verify_manifest`], over the same value — the digests a revision declares, decoded and

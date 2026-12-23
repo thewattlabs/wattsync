@@ -75,6 +75,20 @@ interface ProtonKeyring : AutoCloseable {
     ): ProtonExtendedAttributes
 
     /**
+     * Seal a revision's attributes into the `XAttr` an upload commits.
+     *
+     * [decryptXattr]'s mirror: the same envelope, encrypted to the node key and signed by the address key *inside* the
+     * message, so a reader decrypts it and verifies the signature in one pass — which is what Proton's own client and this
+     * one both do. The sizes and digests travel here because a later download is validated against them, and they are
+     * signed because only the address key can say they are the file's.
+     */
+    fun encryptXattr(
+        node: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        attributes: ProtonExtendedAttributes,
+    ): ByteArray
+
+    /**
      * The hash Proton indexes a name by.
      *
      * A folder's `NodeHashKey` arrives as a message its own key encrypts — a symmetric secret that proves nothing and is

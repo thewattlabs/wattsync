@@ -79,6 +79,12 @@ private class FakeProtonKeyring(
         signer: ProtonKeyHandle,
     ): ProtonExtendedAttributes = throw AssertionError("the joining never decrypts attributes")
 
+    override fun encryptXattr(
+        node: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        attributes: ProtonExtendedAttributes,
+    ): ByteArray = throw AssertionError("the joining never seals attributes")
+
     override fun lookupHash(
         folder: ProtonKeyHandle,
         encryptedHashKey: ByteArray,

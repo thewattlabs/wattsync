@@ -9,6 +9,22 @@ package wattsync.core.proton
 class ProtonContentKey(val algorithm: String, val data: ByteArray)
 
 /**
+ * The identity of a node that does not exist yet: its key, the passphrase that key is locked with, and its name.
+ *
+ * This is what a create request carries as `Name`, `NodeKey`, `NodePassphrase` and `NodePassphraseSignature`, and the
+ * passphrase is *encrypted to the folder* rather than handed over: the one value that would open the node — and with it
+ * every block a later upload stores under it — was drawn inside the library, used to lock the key, sealed to the parent
+ * and dropped. A caller can send these values; it cannot read the node it just asked for, which is why an upload's next
+ * steps still go through the keyring and the folder's key.
+ */
+class ProtonNewNode(
+    val encryptedName: String,
+    val nodeKey: String,
+    val nodePassphrase: String,
+    val nodePassphraseSignature: String,
+)
+
+/**
  * What a revision says about its ciphertext.
  *
  * The modification time here is the real one — the API's own `ModifyTime` is the upload time — and the plaintext size,

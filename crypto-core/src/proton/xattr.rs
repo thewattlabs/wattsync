@@ -11,14 +11,13 @@
 
 use std::collections::BTreeMap;
 
-use pgp::composed::{Message, MessageBuilder, SignedPublicKey, SignedSecretKey};
-use pgp::crypto::sym::SymmetricKeyAlgorithm;
-use pgp::types::{EncryptionKey, KeyDetails, Password, SigningKey};
+use pgp::composed::{Message, SignedPublicKey, SignedSecretKey};
+use pgp::types::Password;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CryptoError;
 use crate::proton::hierarchy::{public_key, unlocked_key};
-use crate::random::os_rng;
+use crate::proton::sealed::seal_signed;
 
 /// What a revision says about its ciphertext.
 ///
@@ -100,18 +99,7 @@ impl ExtendedAttributes {
             CryptoError::InvalidInput(format!("the extension attributes do not serialise: {e}"))
         })?;
 
-        if node.primary_key.algorithm().can_encrypt() {
-            return seal_signed(&plaintext, node.primary_key.public_key(), signer);
-        }
-        for subkey in &node.secret_subkeys {
-            if subkey.key.algorithm().can_encrypt() {
-                return seal_signed(&plaintext, subkey.key.public_key(), signer);
-            }
-        }
-        Err(CryptoError::InvalidInput(
-            "the node key has no key that can encrypt, so a revision's attributes cannot be sealed to it"
-                .to_string(),
-        ))
+        seal_signed(&plaintext, node, signer, "the extension attributes")
     }
 
     /// [`ExtendedAttributes::decrypt`] with the node key and the signer already parsed.
@@ -147,51 +135,6 @@ impl ExtendedAttributes {
             ))
         })
     }
-}
-
-/// The same message, signed by whichever key of the address key's block can sign.
-fn seal_signed<E: EncryptionKey>(
-    plaintext: &[u8],
-    recipient: &E,
-    signer: &SignedSecretKey,
-) -> Result<String, CryptoError> {
-    if signer.primary_key.algorithm().can_sign() {
-        return seal(plaintext, recipient, &signer.primary_key);
-    }
-    for subkey in &signer.secret_subkeys {
-        if subkey.key.algorithm().can_sign() {
-            return seal(plaintext, recipient, &subkey.key);
-        }
-    }
-    Err(CryptoError::InvalidInput(
-        "the address key has no key that can sign, so a revision's attributes cannot be attributed to it"
-            .to_string(),
-    ))
-}
-
-/// One attempt at the message an `XAttr` is: signed inside, then encrypted, then armored.
-///
-/// A revision's attributes are small — a file's block layout, not its bytes — so the message is an uncompressed literal in
-/// a v1 SEIPD with AES-256: the generation every client in the field reads, and the one the recorded fixture is.
-fn seal<E: EncryptionKey, S: SigningKey>(
-    plaintext: &[u8],
-    recipient: &E,
-    signer: &S,
-) -> Result<String, CryptoError> {
-    let mut rng = os_rng();
-    let mut builder = MessageBuilder::from_bytes("", plaintext.to_vec())
-        .seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
-    builder.encrypt_to_key(&mut rng, recipient).map_err(|e| {
-        CryptoError::InvalidInput(format!(
-            "the extension attributes were not encrypted to this node key: {e}"
-        ))
-    })?;
-    builder.sign(signer, Password::empty(), signer.hash_alg());
-    builder
-        .to_armored_string(&mut rng, Default::default())
-        .map_err(|e| {
-            CryptoError::InvalidInput(format!("the extension attributes do not armor: {e}"))
-        })
 }
 
 #[cfg(test)]

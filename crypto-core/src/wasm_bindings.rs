@@ -538,6 +538,18 @@ impl WasmKeyring {
             .map_err(to_js_error)
     }
 
+    /// The identity of a node that does not exist yet, as the JSON the other binding also answers.
+    pub fn new_node(&self, parent: u64, signer: u64, name: &str) -> Result<String, JsError> {
+        self.inner
+            .new_node(
+                KeyHandle::from_value(parent),
+                KeyHandle::from_value(signer),
+                name,
+            )
+            .map(|node| proton::new_node_json(&node))
+            .map_err(to_js_error)
+    }
+
     pub fn lookup_hash(
         &self,
         folder: u64,

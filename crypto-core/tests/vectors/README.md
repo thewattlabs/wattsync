@@ -232,6 +232,15 @@ than merely parsed:
   signature from "wattsync@example.com"*. The plaintext is the envelope `@protontech/drive-sdk`'s
   `generateFileExtendedAttributes` produces, so what a Proton client parses is what this tree writes, and the recorded
   fixture is what it reads.
+  A node's *identity* is the third write-side value and the only one that has no vector, because there is nothing to
+  record: every key, passphrase and name in it is drawn at run time. So the acceptance is the other direction again, and it
+  is `gopenpgp` v2.11.1 — Proton's own library — reading what `new_node` produced under the recorded `name.json` parent:
+  `KeyRing.Decrypt` with the parent key recovers the passphrase, `KeyRing.VerifyDetached` accepts the address key's
+  signature over it, `Key.Unlock` opens the generated node key with that passphrase and `Key.Check` agrees it is
+  self-consistent, and `KeyRing.Decrypt(name, addressKeyRing, now)` answers `wattsync-report.txt` with the signature
+  verified. What the test in the crate can measure it does: the same four values are unlocked and read back through
+  `unlock_child_key` and `decrypt_name`, which is the path a download takes, and two generated nodes share neither a
+  passphrase nor a message.
 - `events.json` — `latestEventID` (what `/events/latest` answers) and `responses`, keyed by the cursor a client
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.

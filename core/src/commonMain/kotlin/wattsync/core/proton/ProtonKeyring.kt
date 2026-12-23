@@ -140,6 +140,16 @@ interface ProtonKeyring : AutoCloseable {
      */
     fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray
 
+    /**
+     * The identity of a node that does not exist yet, generated under the folder whose key is [parent].
+     *
+     * The mirror of [unlockChild] over a key that does not exist yet: a fresh key is created and locked with a passphrase
+     * that never leaves the library, the name and the passphrase are encrypted to [parent], and [signer] — the address key —
+     * signs both. Only that address key can say the name is the account's, which is why the new node does not sign its own:
+     * the service can read the folder it was created in.
+     */
+    fun newNode(parent: ProtonKeyHandle, signer: ProtonKeyHandle, name: String): ProtonNewNode
+
     fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray
 
     fun fingerprint(handle: ProtonKeyHandle): String

@@ -118,6 +118,19 @@ object ProtonKeyringNative {
      *
      * Answers armor, because that is what a revision's `ManifestSignature` holds.
      */
+    /**
+     * The identity of a node that does not exist yet: its key, the passphrase that key is locked with, and its name.
+     *
+     * Four armors cross back as JSON, and none of them is a key this side can use: the passphrase is encrypted to the
+     * folder the node is created in, and the one that opens it never leaves the library.
+     */
+    @JvmStatic external fun newNode(
+        keyring: Long,
+        parent: Long,
+        signer: Long,
+        name: ByteArray,
+    ): ByteArray?
+
     @JvmStatic external fun signManifest(
         keyring: Long,
         signer: Long,

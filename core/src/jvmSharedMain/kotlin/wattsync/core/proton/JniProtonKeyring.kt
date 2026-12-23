@@ -125,6 +125,18 @@ class JniProtonKeyring : ProtonKeyring {
         throw ProtonKeyException(e.message ?: "the manifest could not be signed", e)
     }
 
+    override fun newNode(
+        parent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        name: String,
+    ): ProtonNewNode = try {
+        val json = ProtonKeyringNative.newNode(id, parent.value, signer.value, name.encodeToByteArray())
+            ?: throw ProtonKeyException("the identity of a new node returned nothing")
+        ProtonKeyJson.newNode(json.decodeToString())
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "a node's identity could not be generated", e)
+    }
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray = try {
         ProtonKeyringNative.publicKeyArmor(id, handle.value)
             ?: throw ProtonKeyException("the public key of ${handle} returned nothing")

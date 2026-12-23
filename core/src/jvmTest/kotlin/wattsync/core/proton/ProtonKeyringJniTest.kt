@@ -325,6 +325,47 @@ class ProtonKeyringJniTest {
     }
 
     @Test
+    fun aNodeCreatedThroughHandlesIsOneTheFolderItWasCreatedInUnlocks() {
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(name)
+            val folder = ring.unlock(
+                name.text("parent", "lockedKey").encodeToByteArray(),
+                name.text("parent", "passphrase").encodeToByteArray(),
+            )
+
+            val node = ring.newNode(folder, signer, "wattsync-report.txt")
+
+            assertTrue(
+                node.encryptedName.startsWith("-----BEGIN PGP MESSAGE-----"),
+                "a name is a message encrypted to the folder: ${node.encryptedName}",
+            )
+            assertTrue(
+                node.nodeKey.startsWith("-----BEGIN PGP PRIVATE KEY BLOCK-----"),
+                "a node key is armor the service stores: ${node.nodeKey}",
+            )
+            assertEquals(
+                2,
+                ring.handleCount,
+                "creating a node adds nothing to the ring: its key is sent, not held",
+            )
+
+            ring.unlockChild(
+                folder,
+                node.nodeKey.encodeToByteArray(),
+                node.nodePassphrase.encodeToByteArray(),
+                node.nodePassphraseSignature.encodeToByteArray(),
+                signer,
+            )
+
+            assertEquals(
+                "wattsync-report.txt",
+                ring.decryptName(folder, node.encryptedName.encodeToByteArray(), signer),
+                "the name the upload sent is the name the download reads back",
+            )
+        }
+    }
+
+    @Test
     fun noKeyringCallAnswersPrivateKeyMaterial() {
         val bytes = ProtonKeyring::class.java.methods
             .filter { it.returnType == ByteArray::class.java }

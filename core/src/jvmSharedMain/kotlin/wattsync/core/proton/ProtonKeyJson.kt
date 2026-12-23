@@ -10,6 +10,14 @@ import kotlinx.serialization.json.Json
 internal class ContentKeyJson(val algorithm: String, val data: String)
 
 @Serializable
+internal class NewNodeJson(
+    val name: String,
+    val nodeKey: String,
+    val nodePassphrase: String,
+    val nodePassphraseSignature: String,
+)
+
+@Serializable
 internal class ExtendedAttributesJson(
     @SerialName("Common") val common: ExtendedAttributesCommonJson,
 )
@@ -25,8 +33,9 @@ internal class ExtendedAttributesCommonJson(
 /**
  * The two values the native library answers as JSON, turned back into what they describe.
  *
- * Only these two cross as JSON: a content key carries its algorithm beside bytes that are base64, and extended
- * attributes carry Proton's own field names. Everything else on that boundary is text or numbers.
+ * Only three cross as JSON: a content key carries its algorithm beside bytes that are base64, extended attributes carry
+ * Proton's own field names, and a new node's identity is four armors that belong together. Everything else on that
+ * boundary is text or numbers.
  */
 internal object ProtonKeyJson {
     private val format = Json { ignoreUnknownKeys = true }
@@ -35,6 +44,16 @@ internal object ProtonKeyJson {
     fun contentKey(json: String): ProtonContentKey {
         val decoded = decode<ContentKeyJson>(json, "the content key")
         return ProtonContentKey(decoded.algorithm, Base64.decode(decoded.data))
+    }
+
+    fun newNode(json: String): ProtonNewNode {
+        val decoded = decode<NewNodeJson>(json, "the identity of a new node")
+        return ProtonNewNode(
+            decoded.name,
+            decoded.nodeKey,
+            decoded.nodePassphrase,
+            decoded.nodePassphraseSignature,
+        )
     }
 
     fun attributes(json: String): ProtonExtendedAttributes {

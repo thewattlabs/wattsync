@@ -20,12 +20,11 @@
 //! that would settle it.
 
 use base64::Engine;
-use pgp::composed::{DetachedSignature, SignedSecretKey};
-use pgp::types::{Password, SigningKey};
+use pgp::composed::SignedSecretKey;
 
 use crate::error::CryptoError;
+use crate::proton::sealed::detached_signature;
 use crate::proton::{detached_signature_verifies, public_key, unlocked_key, SignedPublicKey};
-use crate::random::os_rng;
 
 /// The bytes a revision's manifest signature covers: its block digests, decoded and concatenated in order.
 ///
@@ -104,43 +103,14 @@ pub(crate) fn sign_manifest_with(
     signer: &SignedSecretKey,
 ) -> Result<String, CryptoError> {
     let manifest = manifest_bytes(digests_base64)?;
-    let mut rng = os_rng();
-
-    let mut failure = match sign_with(&manifest, &signer.primary_key, &mut rng) {
-        Ok(armor) => return Ok(armor),
-        Err(e) => e,
-    };
-    for subkey in &signer.secret_subkeys {
-        match sign_with(&manifest, &subkey.key, &mut rng) {
-            Ok(armor) => return Ok(armor),
-            Err(e) => failure = e,
-        }
-    }
-    Err(failure)
-}
-
-fn sign_with<K: SigningKey, RNG: rand::CryptoRng + ?Sized>(
-    manifest: &[u8],
-    key: &K,
-    rng: &mut RNG,
-) -> Result<String, CryptoError> {
-    let signature =
-        DetachedSignature::sign_binary_data(rng, key, &Password::empty(), key.hash_alg(), manifest)
-            .map_err(|e| {
-                CryptoError::InvalidInput(format!("the manifest cannot be signed: {e}"))
-            })?;
-    signature
-        .to_armored_string(Default::default())
-        .map_err(|e| {
-            CryptoError::InvalidInput(format!("the manifest signature does not armor: {e}"))
-        })
+    detached_signature(&manifest, signer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use pgp::composed::Deserializable;
+    use pgp::composed::{Deserializable, DetachedSignature};
     use serde_json::Value;
 
     fn file() -> Value {

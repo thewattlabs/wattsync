@@ -65,6 +65,8 @@ mod hierarchy;
 mod keyring;
 pub mod manifest;
 mod names;
+mod node;
+mod sealed;
 mod xattr;
 
 pub use block::{decrypt_block, encrypt_block, verify_block};
@@ -75,6 +77,7 @@ pub use hierarchy::{
 pub use keyring::{registry, KeyHandle, ProtonKeyring};
 pub use manifest::{manifest_bytes, sign_manifest, verify_manifest};
 pub use names::{decrypt_name, decrypt_node_secret, lookup_hash};
+pub use node::{new_node, NewNode};
 pub use xattr::{ExtendedAttributes, ExtendedAttributesCommon};
 
 #[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
@@ -85,6 +88,8 @@ pub(crate) use hierarchy::{
     public_key_of, unlock_address_with, unlock_child_with, unlocked_key,
 };
 pub(crate) use names::{decrypt_name_with, decrypt_node_secret_with};
+#[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
+pub(crate) use node::new_node_json;
 
 pub(crate) use pgp::composed::{SignedPublicKey, SignedSecretKey};
 

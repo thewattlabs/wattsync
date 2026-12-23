@@ -1397,6 +1397,36 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_encryptXattr<'lo
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// The identity of a node that does not exist yet: its key, the passphrase that key is locked with, and its name.
+///
+/// Four armors cross back as JSON and nothing else does: the passphrase is encrypted to the folder and dropped inside the
+/// library, so a caller can send these values to the service and still cannot open the node it just asked for.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_newNode<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    parent: jlong,
+    signer: jlong,
+    name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let name = match get_string(env, &name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                proton::registry::call(keyring as u64, |ring| {
+                    ring.new_node(handle_of(parent), handle_of(signer), &name)
+                        .map(|node| proton::new_node_json(&node))
+                }),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The detached signature an upload commits: `ManifestSignature` over the digests a revision declares.
 ///
 /// The digests cross as the base64 text the revision carries and the armor comes back as bytes, because the signature is

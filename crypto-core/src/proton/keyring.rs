@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 use crate::error::CryptoError;
 use crate::proton::{
     self, armor_unlocked, fingerprint, parse_unlocked, public_key_of, unlocked_key, ContentKey,
-    ExtendedAttributes, SignedPublicKey, SignedSecretKey,
+    ExtendedAttributes, NewNode, SignedPublicKey, SignedSecretKey,
 };
 use crate::srp;
 
@@ -227,6 +227,27 @@ impl ProtonKeyring {
         attributes.encrypt_with(&node_key, &signer_key)
     }
 
+    /// The identity of a node that does not exist yet: its key, the passphrase that key is locked with, and its name.
+    ///
+    /// A create request needs four values and this is where they come from: `Name`, `NodeKey`, `NodePassphrase` and
+    /// `NodePassphraseSignature`. The passphrase is drawn, used to lock the new key, encrypted to the folder the node is
+    /// created in, and dropped inside this call — what comes back is armor a caller can send and cannot open, so the one
+    /// value that would let it read the node it just asked for never leaves the crate.
+    ///
+    /// [parent] is the folder's key and [signer] the address key: the parent encrypts the name and the passphrase, the
+    /// address key signs both. A node that signed its own name would be a node whose name the service could invent,
+    /// because the service can read the parent it was created with.
+    pub fn new_node(
+        &self,
+        parent: KeyHandle,
+        signer: KeyHandle,
+        name: &str,
+    ) -> Result<NewNode, CryptoError> {
+        let parent_key = self.key(parent)?;
+        let signer_key = self.key(signer)?;
+        super::node::new_node_with(&parent_key, &signer_key, name)
+    }
+
     /// Sign a revision's manifest with a key that is held: the detached signature an upload commits.
     ///
     /// The mirror of [`ProtonKeyring::verify_manifest`], over the same value — the digests a revision declares, decoded and
@@ -424,6 +445,51 @@ mod tests {
             1,
             ring.len(),
             "signing adds nothing to the ring: the key that signs is the key that is already held"
+        );
+    }
+
+    #[test]
+    fn a_node_created_through_handles_is_one_the_parent_unlocks() {
+        let names = vector("name");
+        let mut ring = ProtonKeyring::new();
+        let address = unlock_address(&mut ring, &names);
+        let parent = ring
+            .unlock(
+                text(&names, &["parent", "lockedKey"]).as_bytes(),
+                text(&names, &["parent", "passphrase"]).as_bytes(),
+            )
+            .expect("the folder key must unlock");
+
+        let node = ring
+            .new_node(parent, address, "wattsync-report.txt")
+            .expect("a node must be generated");
+
+        assert_eq!(
+            2,
+            ring.len(),
+            "creating a node adds nothing to the ring: its key is sent, not held"
+        );
+
+        let signer = ring.public_key_armor(address).expect("the signer armors");
+        super::super::unlock_child_key(
+            node.node_key.as_bytes(),
+            node.node_passphrase.as_bytes(),
+            node.node_passphrase_signature.as_bytes(),
+            text(&names, &["parent", "lockedKey"]).as_bytes(),
+            text(&names, &["parent", "passphrase"]).as_bytes(),
+            &signer,
+        )
+        .expect("the node a ring created must unlock the way a download unlocks it");
+
+        assert_eq!(
+            "wattsync-report.txt",
+            super::super::decrypt_name(
+                node.name.as_bytes(),
+                text(&names, &["parent", "lockedKey"]).as_bytes(),
+                text(&names, &["parent", "passphrase"]).as_bytes(),
+                &signer,
+            )
+            .expect("the name a ring created must decrypt and verify")
         );
     }
 

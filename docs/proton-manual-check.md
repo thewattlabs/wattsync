@@ -100,12 +100,15 @@ reads does not say where it sits. A file with a preview that downloads anyway wo
 ## What cannot be checked yet, because it is not built
 
 - **Uploads.** The write half of `DriveProtonDriveGateway` refuses with `ProtonDriveError.Unsupported` naming the
-  operation. Neither the cipher nor the signature is the reason any more: `encrypt_block` writes a block the way
-  `gopenpgp` does and Proton's own library reads it back, and `sign_manifest` produces the detached signature a commit
-  carries, which `gopenpgp` and `gpg` both accept, and `ExtendedAttributes.encrypt` seals a revision's `XAttr` the way
-  Proton's SDK formats it, which both read back (all measured in both directions, see
-  `crypto-core/tests/vectors/README.md`). What is missing is the upload protocol around them — a file and revision
-  draft, block uploads with their tokens, the commit — and a test against something other than a recorded server.
+  operation. None of the crypto is the reason any more: `encrypt_block` writes a block the way `gopenpgp` does and
+  Proton's own library reads it back, `sign_manifest` produces the detached signature a commit carries, which `gopenpgp`
+  and `gpg` both accept, and `ExtendedAttributes.encrypt` seals a revision's `XAttr` the way Proton's SDK formats it,
+  which both read back (all measured in both directions, see `crypto-core/tests/vectors/README.md`); and the protocol's
+  own requests are in `ProtonDriveTransport` — the file and revision draft, the place per block, the block itself as
+  `multipart/form-data`, the commit — measured against `MockProtonDriveServer`, never against the service. What is
+  missing is what those requests carry: an encrypted name, a generated node key with its passphrase and signature, a fresh
+  content-key packet, a folder's own hash key, and #117's three write rules around them. A live account cannot confirm a
+  write this tree does not make yet.
 - **A revision with a thumbnail.** A download verifies the revision's `ManifestSignature` before it fetches a byte, which
   makes the author of a file part of what a download establishes. The one shape it refuses rather than verifies is a
   revision whose `Thumbnail` is set: the current Drive SDK covers the thumbnail's digest in the manifest it verifies, and
@@ -120,8 +123,8 @@ reads does not say where it sits. A file with a preview that downloads anyway wo
   in a revision's XAttr and reading it costs a revision request per file. A download reads it for the file it downloads.
 - **Trash before move, and every other write.** The three rules #109 settled — revision-on-update,
   trash-before-move, nothing recorded before the service answers — were implemented in the SDK adapter that #117
-  deleted, and are not yet in our own gateway: every write there refuses with the operation it was asked for. A
-  live account cannot confirm a write we do not make.
+  deleted, and are not yet in our own gateway: every write there refuses with the operation it was asked for, and the
+  transport's write requests have no caller yet. A live account cannot confirm a write we do not make.
 - **Sharing.** Sending and receiving shares, invitations and share links are not implemented. Reading another
   address's public keys is (`/core/v4/keys?Email=`), and that is all.
 

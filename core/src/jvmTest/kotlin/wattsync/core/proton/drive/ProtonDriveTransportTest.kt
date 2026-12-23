@@ -318,6 +318,207 @@ class ProtonDriveTransportTest {
     }
 
     @Test
+    fun aFileIsCreatedWithEveryValueAnUploadHasToBring() = runTest {
+        val transport = transport()
+
+        val created = transport.createFile("share-1", createFileRequest())
+
+        assertEquals(MockProtonDriveServer.CREATED_FILE_ID, created.linkId)
+        assertEquals(MockProtonDriveServer.CREATED_REVISION_ID, created.revisionId)
+
+        val body = server.requestsTo("/drive/shares/share-1/files").single().jsonBody()
+        assertEquals(
+            setOf(
+                "ParentLinkID",
+                "Name",
+                "Hash",
+                "MIMEType",
+                "ContentKeyPacket",
+                "ContentKeyPacketSignature",
+                "NodeKey",
+                "NodePassphrase",
+                "NodePassphraseSignature",
+                "SignatureAddress",
+            ),
+            body.keys.toSet(),
+            "the body is Proton's own CreateFileDto, field for field: a value this client encrypts and drops would " +
+                "create a link nothing can read",
+        )
+        assertEquals("photos-link", body.getValue("ParentLinkID").jsonPrimitive.content)
+        assertEquals("aa11bb22", body.getValue("Hash").jsonPrimitive.content)
+        assertEquals("text/plain", body.getValue("MIMEType").jsonPrimitive.content)
+        assertEquals(
+            "wattsync@example.com",
+            body.getValue("SignatureAddress").jsonPrimitive.content,
+            "an absent SignerAddress would ask the service to store a link with no signature email",
+        )
+    }
+
+    @Test
+    fun aFolderIsCreatedWithTheHashKeyItsOwnChildrenAreIndexedBy() = runTest {
+        val transport = transport()
+
+        val folderId = transport.createFolder("share-1", createFolderRequest())
+
+        assertEquals(MockProtonDriveServer.CREATED_FOLDER_ID, folderId, "the answer's own id is what later calls address")
+        val body = server.requestsTo("/drive/shares/share-1/folders").single().jsonBody()
+        assertTrue(
+            body.getValue("NodeHashKey").jsonPrimitive.content.startsWith("-----BEGIN PGP MESSAGE-----"),
+            "a folder is only usable if the key its children's names hash under travels with it",
+        )
+        assertEquals("photos-link", body.getValue("ParentLinkID").jsonPrimitive.content)
+    }
+
+    @Test
+    fun aRevisionOnAnExistingFileSaysWhichOneItSupersedes() = runTest {
+        val transport = transport()
+
+        val revisionId = transport.createRevision("share-1", "file-link", ProtonCreateRevisionDto("revision-1"))
+
+        assertEquals(MockProtonDriveServer.DRAFT_REVISION_ID, revisionId)
+        val body = server.requestsTo("/drive/shares/share-1/files/file-link/revisions").single().jsonBody()
+        assertEquals(
+            "revision-1",
+            body.getValue("CurrentRevisionID").jsonPrimitive.content,
+            "a revision that did not name the one it replaces would be a second active revision of one file",
+        )
+    }
+
+    @Test
+    fun anUploadAsksForAPlacePerBlockStoresEachOneAndCommitsWhatTheManifestCovers() = runTest {
+        val transport = transport()
+        val ciphertext = ByteArray(32) { it.toByte() }
+
+        val links = transport.requestBlockUpload(
+            ProtonRequestUploadDto(
+                volumeId = "volume-1",
+                linkId = MockProtonDriveServer.CREATED_FILE_ID,
+                revisionId = MockProtonDriveServer.CREATED_REVISION_ID,
+                addressId = "address-1",
+                blocks = listOf(ProtonBlockInputDto(index = 0, digest = sha256Base64(ciphertext))),
+            ),
+        )
+        assertEquals(1, links.size, "a draft with one block is answered one place to put it")
+
+        val asked = server.requestsTo("/drive/blocks").single().jsonBody()
+        assertEquals(
+            setOf("VolumeID", "LinkID", "RevisionID", "AddressID", "BlockList"),
+            asked.keys.toSet(),
+            "the request names the volume rather than the ShareID its own document deprecates",
+        )
+        assertEquals(
+            MockProtonDriveServer.CREATED_REVISION_ID,
+            asked.getValue("RevisionID").jsonPrimitive.content,
+            "blocks belong to a draft revision, not to a file",
+        )
+        assertEquals(
+            sha256Base64(ciphertext),
+            asked.getValue("BlockList").jsonArray.single().jsonObject.getValue("Hash").jsonPrimitive.content,
+            "the digest the service stores is the sha256 of the ciphertext, in the base64 a revision declares",
+        )
+
+        transport.uploadBlock(links.single(), ciphertext)
+        val uploaded = server.uploadedBlocks.single()
+        assertContentEquals(ciphertext, uploaded.blockPayload(), "the block is the ciphertext and nothing beside it")
+        assertEquals(
+            "upload-token-0",
+            uploaded.token,
+            "a block is stored with the token the service issued for that block",
+        )
+
+        transport.commitRevision(
+            shareId = "share-1",
+            fileId = MockProtonDriveServer.CREATED_FILE_ID,
+            revisionId = MockProtonDriveServer.CREATED_REVISION_ID,
+            request = commitRequest(),
+        )
+
+        val commit = server.requestsTo(
+            "/drive/shares/share-1/files/${MockProtonDriveServer.CREATED_FILE_ID}/revisions/" +
+                MockProtonDriveServer.CREATED_REVISION_ID,
+        ).single()
+        assertEquals("PUT", commit.method)
+        assertEquals(
+            setOf("ManifestSignature", "SignatureAddress", "XAttr"),
+            commit.jsonBody().keys.toSet(),
+            "the commit carries the three values that say what the file is, and nothing the API documents as ignored",
+        )
+    }
+
+    @Test
+    fun aWriteRefusedForItsSessionIsNotSentASecondTime() = runTest {
+        val sessions = RenewingSessionSource(session) { renewedSession() }
+        val transport = transport(sessions = sessions)
+        server.expireSessionTimes = 1
+
+        assertFailsWith<ProtonDriveError.InvalidSession> {
+            transport.commitRevision("share-1", "file-link", "revision-1", commitRequest())
+        }
+
+        assertEquals(
+            0,
+            sessions.refreshCalls,
+            "a request whose body is already on its way is not replayed, so nothing is renewed for it",
+        )
+        assertEquals(1, server.requests.size, "a write is sent once, refused or not")
+    }
+
+    @Test
+    fun aRateLimitedWriteIsWaitedOutAndLandsOnce() = runTest {
+        val transport = transport()
+        server.failNextStatus = 429
+        server.failNextRetryAfterSeconds = 1
+
+        val revisionId = transport.createRevision("share-1", "file-link", ProtonCreateRevisionDto("revision-1"))
+
+        assertEquals(MockProtonDriveServer.DRAFT_REVISION_ID, revisionId)
+        assertEquals(listOf(1000L), waits, "the wait is the server's Retry-After, through the shared policy")
+        assertEquals(
+            2,
+            server.requestsTo("/drive/shares/share-1/files/file-link/revisions").size,
+            "one refusal, one attempt, and no third request",
+        )
+    }
+
+    private fun createFileRequest() = ProtonCreateFileDto(
+        parentLinkId = "photos-link",
+        encryptedName = armored("MESSAGE", "name"),
+        nameHash = "aa11bb22",
+        mimeType = "text/plain",
+        contentKeyPacket = "content-key-packet",
+        contentKeyPacketSignature = armored("SIGNATURE", "content-key"),
+        nodeKey = armored("PRIVATE KEY BLOCK", "node"),
+        nodePassphrase = armored("MESSAGE", "passphrase"),
+        nodePassphraseSignature = armored("SIGNATURE", "passphrase"),
+        signatureAddress = "wattsync@example.com",
+    )
+
+    private fun createFolderRequest() = ProtonCreateFolderDto(
+        parentLinkId = "photos-link",
+        encryptedName = armored("MESSAGE", "name"),
+        nameHash = "cc33dd44",
+        nodeKey = armored("PRIVATE KEY BLOCK", "node"),
+        nodeHashKey = armored("MESSAGE", "hash-key"),
+        nodePassphrase = armored("MESSAGE", "passphrase"),
+        nodePassphraseSignature = armored("SIGNATURE", "passphrase"),
+        signatureAddress = "wattsync@example.com",
+    )
+
+    private fun commitRequest() = ProtonCommitRevisionDto(
+        manifestSignature = armored("SIGNATURE", "manifest"),
+        signatureAddress = "wattsync@example.com",
+        encryptedXattr = armored("MESSAGE", "xattr"),
+    )
+
+    private fun armored(kind: String, label: String) =
+        "-----BEGIN PGP $kind-----\n$label\n-----END PGP $kind-----"
+
+    private fun sha256Base64(bytes: ByteArray): String =
+        java.util.Base64.getEncoder().encodeToString(
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes),
+        )
+
+    @Test
     fun anAnswerIsTranslatedIntoTheKindACallerActsOn() {
         assertEquals(
             ProtonDriveError.InvalidSession::class,

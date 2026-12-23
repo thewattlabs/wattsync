@@ -91,6 +91,18 @@ class JniProtonKeyring : ProtonKeyring {
     override fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean =
         ProtonKeyringNative.verifyBlock(declaredDigest.encodeToByteArray(), encrypted)
 
+    override fun verifyManifest(
+        signer: ProtonKeyHandle,
+        digests: List<String>,
+        signature: ByteArray,
+    ) {
+        try {
+            ProtonKeyringNative.verifyManifest(id, signer.value, digests.toTypedArray(), signature)
+        } catch (e: IllegalStateException) {
+            throw ProtonKeyException(e.message ?: "the revision's manifest did not verify", e)
+        }
+    }
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray = try {
         ProtonKeyringNative.publicKeyArmor(id, handle.value)
             ?: throw ProtonKeyException("the public key of ${handle} returned nothing")

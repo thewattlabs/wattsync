@@ -97,6 +97,25 @@ interface ProtonKeyring : AutoCloseable {
      */
     fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean
 
+    /**
+     * Check the signature a revision carries over its own block digests.
+     *
+     * The signed value is a *manifest*: the digests a revision declares, decoded and concatenated in block order, signed
+     * detached by the address key of whoever uploaded the file. It is the root of a download rather than one more check
+     * beside the block digests — those digests are in the revision body, so a manifest that verifies pins every block
+     * before one of them is fetched, and each block is then checked against its own digest separately.
+     *
+     * The digests are handed over as the base64 text the revision carries and the framing stays in the library, because
+     * what is signed is the bytes rather than the text and the order is the revision's. A digest that is not base64, a
+     * signature that does not parse and a signature made by another key are all refused with a [ProtonKeyException]:
+     * nothing is downloaded on the strength of any of them, and each refusal says which of them it was.
+     */
+    fun verifyManifest(
+        signer: ProtonKeyHandle,
+        digests: List<String>,
+        signature: ByteArray,
+    )
+
     fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray
 
     fun fingerprint(handle: ProtonKeyHandle): String

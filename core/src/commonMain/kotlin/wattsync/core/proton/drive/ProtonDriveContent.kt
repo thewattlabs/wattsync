@@ -22,9 +22,11 @@ import wattsync.core.proton.ProtonKeyring
  * compared is the file with itself: the block sizes must sum to the size the file declares, the revision must have
  * exactly as many blocks as the XAttr describes, and the plaintext that comes back must be the size it promised.
  *
- * What is *not* checked here is the revision's manifest signature — the signature over the concatenated block digests
- * that says who uploaded the file. That needs a signer key, which the caller holds, and it is the next step rather than
- * something this class quietly skips.
+ * What is not checked here is the revision's manifest signature — the signature over the concatenated block digests that
+ * says who uploaded the file — because it needs the signer key and this class is handed blocks rather than a connection.
+ * [DriveProtonDriveGateway] verifies it before it asks for a single block, so the digests this class checks each block
+ * against are the ones a verified manifest pinned; a caller that uses this class directly is responsible for that check,
+ * and the class it belongs to is where the signer lives.
  */
 class ProtonDriveContent(
     private val transport: ProtonDriveTransport,

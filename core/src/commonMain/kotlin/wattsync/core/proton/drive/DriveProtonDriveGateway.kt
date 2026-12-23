@@ -28,10 +28,11 @@ import wattsync.core.spi.ChangeFeed
  * refusal.
  *
  * [download] is the read half end to end: the path resolves to a node, the file's own key is unlocked through the key of
- * the folder it sits in, the content-key packet under it unwraps to the revision's session key, the XAttr decrypts to the
- * file's real size and block layout, and [ProtonDriveContent] then fetches the blocks, checks each against the digest the
- * revision declares and decrypts it. The file's key is closed as soon as the download is done, because nothing below a
- * file key descends from it.
+ * the folder it sits in, the content-key packet under it unwraps to the revision's session key, the revision's manifest
+ * signature is verified over the digests the revision declares, the XAttr decrypts to the file's real size and block
+ * layout, and [ProtonDriveContent] then fetches the blocks, checks each against the digest the manifest pinned and
+ * decrypts it. The file's key is closed as soon as the download is done, because nothing below a file key descends from
+ * it.
  */
 class DriveProtonDriveGateway(
     private val transport: ProtonDriveTransport,
@@ -109,6 +110,7 @@ class DriveProtonDriveGateway(
         try {
             val contentKey = keyring.unwrapContentKey(nodeKey, properties.contentKeyPacket)
             val revision = transport.revision(shareId, link.linkId, revisionId)
+            requireManifest(revision, link.linkId)
             val expected = attributesOf(revision, nodeKey, link.linkId)
             return content.read(revision, contentKey, expected).plaintext
         } catch (e: ProtonKeyException) {
@@ -134,6 +136,49 @@ class DriveProtonDriveGateway(
         resolver = null
         events = null
         source = null
+    }
+
+    /**
+     * Whether the revision's own digests are the ones its manifest signature covers, checked before a block is fetched.
+     *
+     * The manifest is the root of a download: it is a detached signature by the uploader's address key over the digests
+     * the revision declares, so verifying it pins every block's digest before any of them has been transferred, and each
+     * block is then checked against the digest that was pinned. It is also the only claim about the file that the service
+     * cannot invent on its own, which is why nothing is fetched when it does not verify.
+     *
+     * Three revisions are refused rather than verified, and each for a reason this endpoint cannot settle: no signature
+     * at all, a signature this connection has no key for (a revision uploaded by another member of a shared volume, whose
+     * address key `/core/v4/keys?Email=` would resolve), and a revision with a thumbnail, whose digest the v1 body reports
+     * in a field of its own with no place in the concatenation the signature covers. Guessing any of them would be
+     * reporting a file as verified on the strength of a value this client made up.
+     */
+    private fun requireManifest(revision: ProtonRevisionDto, linkId: String) {
+        if (revision.thumbnail != 0 || revision.thumbnailHash.isNotEmpty()) {
+            throw ProtonDriveError.ManifestUnverified(
+                revision.revisionId,
+                "the revision ${revision.revisionId} of $linkId has a thumbnail, whose digest the manifest also covers " +
+                    "in an order this endpoint does not report: the file is refused rather than fetched on a guess about " +
+                    "where that digest belongs",
+            )
+        }
+        val signature = revision.manifestSignature.takeIf { it.isNotEmpty() }
+            ?: throw ProtonDriveError.ManifestUnverified(
+                revision.revisionId,
+                "the revision ${revision.revisionId} of $linkId carries no manifest signature, so nothing says who " +
+                    "uploaded it and its block digests are only the service's word",
+            )
+        try {
+            keyring.verifyManifest(
+                signer = signer,
+                digests = revision.blocks.sortedBy { it.index }.map { it.hash },
+                signature = signature.encodeToByteArray(),
+            )
+        } catch (e: ProtonKeyException) {
+            throw ProtonDriveError.ManifestUnverified(
+                revision.revisionId,
+                "the manifest of ${revision.revisionId} in $linkId does not verify: ${e.message}",
+            )
+        }
     }
 
     /**

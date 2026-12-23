@@ -195,6 +195,22 @@ impl ProtonKeyring {
         Ok(proton::lookup_hash(name, &hash_key))
     }
 
+    /// Verify the detached signature a revision carries over its block digests.
+    ///
+    /// The signed bytes are the digests themselves, decoded and concatenated in block order, so a caller hands over the
+    /// digests the revision declares rather than a buffer it assembled — the framing is Proton's and it stays in the
+    /// library with the rest of the wire knowledge. A digest that is not base64, a signature that does not parse and a
+    /// signature by another key are each a refusal: nothing is downloaded on the strength of any of them.
+    pub fn verify_manifest(
+        &self,
+        signer: KeyHandle,
+        digests_base64: &[&str],
+        manifest_signature: &[u8],
+    ) -> Result<(), CryptoError> {
+        let signer_key = self.public_key(signer)?;
+        proton::manifest::verify_manifest_with(digests_base64, manifest_signature, &signer_key)
+    }
+
     /// The armored public half of a key that is held, which is what a signature check takes.
     pub fn public_key_armor(&self, handle: KeyHandle) -> Result<Vec<u8>, CryptoError> {
         let key = self.key(handle)?;
@@ -315,6 +331,7 @@ mod tests {
             "name" => include_str!("../../tests/vectors/proton/name.json"),
             "content-key" => include_str!("../../tests/vectors/proton/content-key.json"),
             "xattr" => include_str!("../../tests/vectors/proton/xattr.json"),
+            "file" => include_str!("../../tests/vectors/proton/drive/file.json"),
             other => panic!("no vector named {other}"),
         };
         serde_json::from_str(json).unwrap()
@@ -343,6 +360,51 @@ mod tests {
         base64::engine::general_purpose::STANDARD
             .decode(text(vector, &["keySalt"]))
             .expect("the recorded salt is base64")
+    }
+
+    #[test]
+    fn a_manifest_is_verified_through_the_handle_of_the_key_that_signed_it() {
+        let tree = vector("drive-tree");
+        let file = vector("file");
+        let revision = file.get("Revision").unwrap();
+        let digests: Vec<String> = revision["Blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["Hash"].as_str().unwrap().to_string())
+            .collect();
+        let declared: Vec<&str> = digests.iter().map(String::as_str).collect();
+        let signature = text(revision, &["ManifestSignature"]);
+
+        let mut ring = ProtonKeyring::new();
+        let address = unlock_address(&mut ring, &tree);
+
+        ring.verify_manifest(address, &declared, signature.as_bytes())
+            .expect("the recorded revision's manifest must verify through its own address key");
+
+        let failure = ring
+            .verify_manifest(address, &["not base64 at all!"], signature.as_bytes())
+            .expect_err("a digest that is not base64 cannot make up the signed value");
+        assert!(
+            failure.to_string().contains("base64"),
+            "the refusal says what could not be read: {failure}"
+        );
+
+        let share = ring
+            .unlock_child(
+                address,
+                text(&tree, &["share", "lockedKey"]).as_bytes(),
+                text(&tree, &["share", "encryptedPassphrase"]).as_bytes(),
+                text(&tree, &["share", "passphraseSignature"]).as_bytes(),
+                address,
+            )
+            .expect("the share key must unlock through the address key");
+
+        assert!(
+            ring.verify_manifest(share, &declared, signature.as_bytes())
+                .is_err(),
+            "the share key did not sign the revision"
+        );
     }
 
     #[test]

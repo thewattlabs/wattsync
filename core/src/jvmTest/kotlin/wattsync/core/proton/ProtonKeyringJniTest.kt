@@ -202,6 +202,53 @@ class ProtonKeyringJniTest {
     }
 
     @Test
+    fun aRevisionsManifestVerifiesOverTheDigestsItDeclares() {
+        val file = vector("drive/file")
+        val revision = file.getValue("Revision").jsonObject
+        val digests = revision.getValue("Blocks").jsonArray.map { block ->
+            block.jsonObject.getValue("Hash").jsonPrimitive.content
+        }
+
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(tree)
+            val shareKey = ring.unlockChild(
+                signer,
+                tree.text("share", "lockedKey").encodeToByteArray(),
+                tree.text("share", "encryptedPassphrase").encodeToByteArray(),
+                tree.text("share", "passphraseSignature").encodeToByteArray(),
+                signer,
+            )
+
+            ring.verifyManifest(
+                signer,
+                digests,
+                revision.text("ManifestSignature").encodeToByteArray(),
+            )
+            assertEquals(2, ring.handleCount, "verifying a manifest needs the address key and nothing else")
+
+            assertFailsWith<ProtonKeyException> {
+                ring.verifyManifest(
+                    shareKey,
+                    digests,
+                    revision.text("ManifestSignature").encodeToByteArray(),
+                )
+            }
+
+            assertFailsWith<ProtonKeyException> {
+                ring.verifyManifest(
+                    signer,
+                    digests + digests,
+                    revision.text("ManifestSignature").encodeToByteArray(),
+                )
+            }
+
+            assertFailsWith<ProtonKeyException> {
+                ring.verifyManifest(signer, listOf("not base64 at all!"), revision.text("ManifestSignature").encodeToByteArray())
+            }
+        }
+    }
+
+    @Test
     fun noKeyringCallAnswersPrivateKeyMaterial() {
         val material = ProtonKeyring::class.java.methods
             .filter { it.returnType == ByteArray::class.java }

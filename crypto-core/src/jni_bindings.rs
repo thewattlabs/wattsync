@@ -1,5 +1,5 @@
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{JByteArray, JClass};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::strings::JNIString;
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::{jni_str, Env, EnvUnowned};
@@ -33,6 +33,19 @@ fn missing_argument<'local, T>(env: &mut Env<'local>) -> jni::errors::Result<T> 
 fn get_string<'local>(env: &mut Env<'local>, array: &JByteArray<'local>) -> Result<String, ()> {
     let bytes = get_bytes(env, array)?;
     String::from_utf8(bytes).map_err(|_| ())
+}
+
+fn get_strings<'local>(
+    env: &mut Env<'local>,
+    array: &JObjectArray<'local, JString<'local>>,
+) -> Result<Vec<String>, ()> {
+    let length = array.len(env).map_err(|_| ())?;
+    let mut strings = Vec::with_capacity(length);
+    for index in 0..length {
+        let element = array.get_element(env, index).map_err(|_| ())?;
+        strings.push(element.try_to_string(env).map_err(|_| ())?);
+    }
+    Ok(strings)
 }
 
 fn get_raw_key<'local>(
@@ -1309,6 +1322,41 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_verifyBlock<'loc
             } else {
                 JNI_FALSE
             })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Whether a revision's `ManifestSignature` covers the digests its blocks declare.
+///
+/// The digests cross as the base64 text the revision carries, one string per block, because the bytes that are signed are
+/// the decoded digests concatenated in that order — a reading Proton's own clients make, so Kotlin does not assemble the
+/// manifest itself.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_verifyManifest<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    signer: jlong,
+    digests: JObjectArray<'local, JString<'local>>,
+    signature: JByteArray<'local>,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jboolean> {
+            let signature = match get_bytes(env, &signature) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let digests = match get_strings(env, &digests) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let declared: Vec<&str> = digests.iter().map(String::as_str).collect();
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.verify_manifest(handle_of(signer), &declared, &signature)
+            }) {
+                Ok(()) => Ok(JNI_TRUE),
+                Err(e) => fail(env, e),
+            }
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }

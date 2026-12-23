@@ -89,18 +89,31 @@ silent fallback, and never a file that decrypts to something that is not what th
 the check is that an unexpected shape is *already* refused rather than guessed at, which
 `something_that_is_not_an_armored_key_is_refused` and friends measure on fixtures.
 
+**P13 — The manifest signature.** Download a file from production that another Proton client uploaded, and one that
+carries a preview.
+Pass: the revision's `ManifestSignature` verifies over the digests the revision declares, so a download establishes not
+only that the bytes match their digests but who uploaded them; a revision whose signature does not verify, or that names
+none at all, is refused before a byte is fetched; and a revision with a `Thumbnail` is refused rather than verified over
+the data blocks alone, because Proton's current client covers the thumbnail's digest too and the v1 body this client
+reads does not say where it sits. A file with a preview that downloads anyway would be the failure.
+
 ## What cannot be checked yet, because it is not built
 
 - **Uploads.** The write half of `DriveProtonDriveGateway` refuses with `ProtonDriveError.Unsupported` naming the
   operation. The cipher is no longer the reason: `encrypt_block` writes a block the way `gopenpgp` does, and Proton's
   own library reads it back (measured in both directions, see `crypto-core/tests/vectors/README.md`). What is missing
-  is the upload protocol around it — a revision draft, block uploads with the verification token, the manifest
-  signature over the concatenated block digests — and a test against something other than a recorded server.
-- **The manifest signature.** A download now runs end to end — path to node, the file's key out of its folder's key, the
-  content-key packet, the XAttr, the blocks, decryption — and refuses wherever any of those disagree. What is still *not*
-  verified is the revision's `ManifestSignature`: the signature over the concatenated block digests that says who uploaded
-  the file. Proton's current client treats that as the integrity root and stopped verifying per-block signatures, so a
-  download this tree accepts is one whose bytes match their digests but whose author it has not yet established.
+  is the upload protocol around it — a revision draft, block uploads with the verification token, a manifest signature
+  of our own to commit — and a test against something other than a recorded server.
+- **A revision with a thumbnail.** A download verifies the revision's `ManifestSignature` before it fetches a byte, which
+  makes the author of a file part of what a download establishes. The one shape it refuses rather than verifies is a
+  revision whose `Thumbnail` is set: the current Drive SDK covers the thumbnail's digest in the manifest it verifies, and
+  the v1 body this client reads reports that digest in a field of its own with nothing saying where it sits in the
+  concatenation. A file with a preview is therefore refused (`ProtonDriveError.ManifestUnverified`) rather than checked
+  against a guess. The endpoint that orders it is the fix, and it is #115's follow-up.
+- **A file uploaded by somebody else on a shared volume.** The manifest is verified against the address key of the
+  session, which is the key that signs everything this account uploads. Proton's own client falls back to the node key and
+  otherwise resolves the `SignatureEmail` address's public keys; this client refuses instead, because the gateway has no
+  resolver wired in yet (`/core/v4/keys?Email=` exists in the crate). Nothing is downloaded on the strength of it.
 - **Real modification times in a listing.** `metadata`/`list` still answer no modification time, because the real one is
   in a revision's XAttr and reading it costs a revision request per file. A download reads it for the file it downloads.
 - **Trash before move, and every other write.** The three rules #109 settled — revision-on-update,
@@ -127,7 +140,8 @@ around them are the reason the checks above are only about what a fixture cannot
 - `ProtonDriveSourceTest`, `ProtonDriveFeedTest` — the tree decrypted from the fixtures, and the event log turned
   into `Change`s with a stale cursor thrown rather than answered empty.
 - `DriveProtonDriveGatewayTest` — the whole stack at once (backend, resolver, index, source, transport, native
-  keyring) with only the service faked, plus the write half's refusals.
+  keyring) with only the service faked, plus the write half's refusals and the three shapes of manifest a download
+  refuses: digests the signature does not cover, no signature at all, and a revision with a thumbnail.
 - `MockProtonDriveServerTest` — the server itself: `x-pm-appversion` insisted on, a block served with the digest it
   declares, and the failure switches behaving.
 - `crypto-core`'s tests and the vectors under `crypto-core/tests/vectors/proton/` — every derivation against values

@@ -215,6 +215,15 @@ than merely parsed:
   verify against nothing — and the length of the value is what makes it testable: one digest is one 32-byte signature
   input, so a reader that appends the wrong bytes fails rather than verifying anyway. A separate implementation agrees:
   `gpg --verify` over the same digest answers a good signature from `wattsync@example.com`.
+
+  The write direction of the same value is measured the other way round, because a signature is not reproducible (its
+  creation time is inside the hashed area, so no two runs agree byte for byte): what `sign_manifest` produces over that
+  same digest is *accepted* by two implementations this tree does not share. `gopenpgp` v2.11.1 — Proton's own library,
+  MIT, the one `proton/address-key.json` was generated with — verifies it with
+  `KeyRing.VerifyDetached(NewPlainMessage(digest), NewPGPSignatureFromArmored(sig), now)` and refuses it when a single
+  byte of the digest is flipped; `gpg --verify` answers a good signature from `wattsync@example.com` over the same bytes.
+  So neither direction of the manifest is measured against itself alone, and the test that cannot run either of them
+  asserts what it can: that the value is armor of a binary detached signature which this tree's verifier accepts.
 - `events.json` — `latestEventID` (what `/events/latest` answers) and `responses`, keyed by the cursor a client
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.

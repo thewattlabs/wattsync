@@ -73,7 +73,7 @@ pub use hierarchy::{
     decrypt_node_passphrase, public_key_armor, unlock_child_key, verify_passphrase_signature,
 };
 pub use keyring::{registry, KeyHandle, ProtonKeyring};
-pub use manifest::{manifest_bytes, verify_manifest};
+pub use manifest::{manifest_bytes, sign_manifest, verify_manifest};
 pub use names::{decrypt_name, decrypt_node_secret, lookup_hash};
 pub use xattr::{ExtendedAttributes, ExtendedAttributesCommon};
 

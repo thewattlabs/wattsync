@@ -101,6 +101,17 @@ object ProtonKeyringNative {
         signature: ByteArray,
     )
 
+    /**
+     * The detached signature an upload commits, over the same digests [verifyManifest] checks.
+     *
+     * Answers armor, because that is what a revision's `ManifestSignature` holds.
+     */
+    @JvmStatic external fun signManifest(
+        keyring: Long,
+        signer: Long,
+        digests: Array<String>,
+    ): ByteArray?
+
     @JvmStatic external fun lookupHash(
         keyring: Long,
         folder: Long,

@@ -103,6 +103,13 @@ class JniProtonKeyring : ProtonKeyring {
         }
     }
 
+    override fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray = try {
+        ProtonKeyringNative.signManifest(id, signer.value, digests.toTypedArray())
+            ?: throw ProtonKeyException("the manifest signature of $signer returned nothing")
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "the manifest could not be signed", e)
+    }
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray = try {
         ProtonKeyringNative.publicKeyArmor(id, handle.value)
             ?: throw ProtonKeyException("the public key of ${handle} returned nothing")

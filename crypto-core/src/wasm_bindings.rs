@@ -494,6 +494,27 @@ impl WasmKeyring {
             .map_err(to_js_error)
     }
 
+    /// Whether a revision's `ManifestSignature` covers the digests its blocks declare.
+    pub fn verify_manifest(
+        &self,
+        signer: u64,
+        digests: Vec<String>,
+        signature: &[u8],
+    ) -> Result<(), JsError> {
+        let digests: Vec<&str> = digests.iter().map(String::as_str).collect();
+        self.inner
+            .verify_manifest(KeyHandle::from_value(signer), &digests, signature)
+            .map_err(to_js_error)
+    }
+
+    /// The detached signature an upload commits, over the same digests.
+    pub fn sign_manifest(&self, signer: u64, digests: Vec<String>) -> Result<String, JsError> {
+        let digests: Vec<&str> = digests.iter().map(String::as_str).collect();
+        self.inner
+            .sign_manifest(KeyHandle::from_value(signer), &digests)
+            .map_err(to_js_error)
+    }
+
     pub fn lookup_hash(
         &self,
         folder: u64,

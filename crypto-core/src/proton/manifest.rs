@@ -20,9 +20,12 @@
 //! that would settle it.
 
 use base64::Engine;
+use pgp::composed::{DetachedSignature, SignedSecretKey};
+use pgp::types::{Password, SigningKey};
 
 use crate::error::CryptoError;
-use crate::proton::{detached_signature_verifies, public_key, SignedPublicKey};
+use crate::proton::{detached_signature_verifies, public_key, unlocked_key, SignedPublicKey};
+use crate::random::os_rng;
 
 /// The bytes a revision's manifest signature covers: its block digests, decoded and concatenated in order.
 ///
@@ -72,10 +75,72 @@ pub(super) fn verify_manifest_with(
     ))
 }
 
+/// Sign a revision's manifest, which is what an upload commits.
+///
+/// The mirror of [`verify_manifest`] and the same value: the digests the revision declares, decoded and concatenated, under
+/// a detached signature by the address key that is uploading. `signer_locked_armor` is that key as the service hands it
+/// over, locked with `passphrase`.
+///
+/// A signature is not reproducible — creation time and, for some keys, a fresh salt — so what a test can measure is that
+/// the value this produces is one [`verify_manifest`] accepts, and that an implementation this tree does not share accepts
+/// it too; `crypto-core/tests/vectors/README.md` records the second check.
+pub fn sign_manifest(
+    digests_base64: &[&str],
+    signer_locked_armor: &[u8],
+    passphrase: &[u8],
+) -> Result<String, CryptoError> {
+    let signer = unlocked_key(signer_locked_armor, passphrase)?;
+    sign_manifest_with(digests_base64, &signer)
+}
+
+/// [`sign_manifest`] with the key already unlocked.
+///
+/// The signing key is the primary key when it can sign and a signing subkey otherwise, tried in that order rather than
+/// chosen from the key's flags: a key whose primary is encryption-only has one usable signer, and a key that offers two is
+/// not a case this client can tell apart from the outside. Proton signs with the address key it uploaded under, and this
+/// always answers a signature by *some* key of that key block, which is what the verifier resolves the same way.
+pub(crate) fn sign_manifest_with(
+    digests_base64: &[&str],
+    signer: &SignedSecretKey,
+) -> Result<String, CryptoError> {
+    let manifest = manifest_bytes(digests_base64)?;
+    let mut rng = os_rng();
+
+    let mut failure = match sign_with(&manifest, &signer.primary_key, &mut rng) {
+        Ok(armor) => return Ok(armor),
+        Err(e) => e,
+    };
+    for subkey in &signer.secret_subkeys {
+        match sign_with(&manifest, &subkey.key, &mut rng) {
+            Ok(armor) => return Ok(armor),
+            Err(e) => failure = e,
+        }
+    }
+    Err(failure)
+}
+
+fn sign_with<K: SigningKey, RNG: rand::CryptoRng + ?Sized>(
+    manifest: &[u8],
+    key: &K,
+    rng: &mut RNG,
+) -> Result<String, CryptoError> {
+    let signature =
+        DetachedSignature::sign_binary_data(rng, key, &Password::empty(), key.hash_alg(), manifest)
+            .map_err(|e| {
+                CryptoError::InvalidInput(format!("the manifest cannot be signed: {e}"))
+            })?;
+    signature
+        .to_armored_string(Default::default())
+        .map_err(|e| {
+            CryptoError::InvalidInput(format!("the manifest signature does not armor: {e}"))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use pgp::composed::Deserializable;
     use serde_json::Value;
 
     fn file() -> Value {
@@ -235,6 +300,107 @@ mod tests {
         assert!(
             failure.to_string().contains("base64"),
             "the refusal says what could not be read: {failure}"
+        );
+    }
+
+    /// The address key of the recorded tree, locked, with the passphrase that opens it.
+    fn locked_address(tree: &Value) -> (&str, &str) {
+        (
+            text(tree, &["address", "lockedKey"]),
+            text(tree, &["address", "passphrase"]),
+        )
+    }
+
+    #[test]
+    fn a_manifest_this_tree_signs_is_one_this_tree_verifies() {
+        let digests = digests();
+        let tree = tree();
+        let (locked, passphrase) = locked_address(&tree);
+
+        let signature = sign_manifest(
+            &digest_refs(&digests),
+            locked.as_bytes(),
+            passphrase.as_bytes(),
+        )
+        .expect("the address key of the recorded tree signs");
+
+        verify_manifest(
+            &digest_refs(&digests),
+            signature.as_bytes(),
+            &address_public(&tree),
+        )
+        .expect("a signature this tree produces is one it accepts");
+    }
+
+    #[test]
+    fn a_manifest_signature_begins_like_the_one_proton_writes() {
+        let digests = digests();
+        let tree = tree();
+        let (locked, passphrase) = locked_address(&tree);
+
+        let signature = sign_manifest(
+            &digest_refs(&digests),
+            locked.as_bytes(),
+            passphrase.as_bytes(),
+        )
+        .unwrap();
+
+        assert!(
+            signature.starts_with("-----BEGIN PGP SIGNATURE-----"),
+            "the armor a revision carries is what Proton's own clients expect: {signature}"
+        );
+        let (parsed, _headers) = DetachedSignature::from_string(&signature)
+            .expect("the signature parses as the detached signature it claims to be");
+        assert_eq!(
+            Some(pgp::packet::SignatureType::Binary),
+            parsed.signature.typ(),
+            "Proton signs the manifest as binary data, not as text whose line endings could move"
+        );
+    }
+
+    #[test]
+    fn an_empty_manifest_is_a_signature_over_no_bytes() {
+        let tree = tree();
+        let (locked, passphrase) = locked_address(&tree);
+
+        let signature = sign_manifest(&[], locked.as_bytes(), passphrase.as_bytes())
+            .expect("an empty file has an empty manifest, which is still signed");
+
+        verify_manifest(&[], signature.as_bytes(), &address_public(&tree))
+            .expect("the empty manifest verifies like any other");
+
+        let one = digests();
+        let one: Vec<&str> = one.iter().take(1).map(String::as_str).collect();
+        assert!(
+            verify_manifest(&one, signature.as_bytes(), &address_public(&tree)).is_err(),
+            "a signature over nothing does not cover one digest"
+        );
+    }
+
+    #[test]
+    fn a_manifest_signature_from_another_key_does_not_verify() {
+        let digests = digests();
+        let nodes = tree()["nodes"].as_array().unwrap().to_vec();
+        let folder = nodes
+            .iter()
+            .find(|node| node["type"].as_i64() == Some(1))
+            .expect("the recorded tree holds folders");
+
+        let signature = sign_manifest(
+            &digest_refs(&digests),
+            text(folder, &["nodeKey"]).as_bytes(),
+            text(folder, &["passphrase"]).as_bytes(),
+        )
+        .expect("a folder key signs too — the refusal is whose signature it is, not whether one was made");
+
+        assert!(
+            verify_manifest(
+                &digest_refs(&digests),
+                signature.as_bytes(),
+                &address_public(&tree()),
+            )
+            .is_err(),
+            "the address key did not sign this manifest"
         );
     }
 

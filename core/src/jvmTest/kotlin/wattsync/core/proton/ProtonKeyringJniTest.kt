@@ -249,16 +249,59 @@ class ProtonKeyringJniTest {
     }
 
     @Test
+    fun aManifestThisTreeSignsIsOneItVerifies() {
+        val file = vector("drive/file")
+        val revision = file.getValue("Revision").jsonObject
+        val digests = revision.getValue("Blocks").jsonArray.map { block ->
+            block.jsonObject.getValue("Hash").jsonPrimitive.content
+        }
+
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(tree)
+
+            val signature = ring.signManifest(signer, digests)
+            val armor = signature.decodeToString()
+
+            assertTrue(
+                armor.startsWith("-----BEGIN PGP SIGNATURE-----"),
+                "a revision carries armor, and that is what a commit body holds: $armor",
+            )
+            ring.verifyManifest(signer, digests, signature)
+
+            assertFailsWith<ProtonKeyException> {
+                ring.verifyManifest(signer, digests.dropLast(1), signature)
+            }
+
+            val shareKey = ring.unlockChild(
+                signer,
+                tree.text("share", "lockedKey").encodeToByteArray(),
+                tree.text("share", "encryptedPassphrase").encodeToByteArray(),
+                tree.text("share", "passphraseSignature").encodeToByteArray(),
+                signer,
+            )
+            assertFailsWith<ProtonKeyException> {
+                ring.verifyManifest(shareKey, digests, signature)
+            }
+            assertEquals(
+                2,
+                ring.handleCount,
+                "the same two keys as before: signing unlocks nothing new",
+            )
+        }
+    }
+
+    @Test
     fun noKeyringCallAnswersPrivateKeyMaterial() {
-        val material = ProtonKeyring::class.java.methods
+        val bytes = ProtonKeyring::class.java.methods
             .filter { it.returnType == ByteArray::class.java }
             .map { it.name }
             .toSet()
 
         assertEquals(
-            setOf("publicKeyArmor"),
-            material,
-            "the only bytes a keyring may answer are a public key's: every other call names a handle",
+            setOf("publicKeyArmor", "signManifest"),
+            bytes,
+            "a keyring answers two kinds of bytes and neither is a key: the public half of one it holds, and a " +
+                "signature it made with one. Every other call names a handle",
         )
     }
 }

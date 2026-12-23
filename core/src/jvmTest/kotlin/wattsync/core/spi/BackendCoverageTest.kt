@@ -66,13 +66,13 @@ class BackendCoverageTest {
 
         BackendCoverageRegistry.entries.forEach { entry ->
             when (entry.measurement) {
-                BackendMeasurement.CONFORMANCE -> {
-                    val measured = Class.forName(entry.measuredBy, false, loader)
+                BackendMeasurement.CONFORMANCE -> for (name in listOf(entry.measuredBy) + entry.alsoMeasuredBy) {
+                    val measured = Class.forName(name, false, loader)
                     assertTrue(
                         conformance.isAssignableFrom(measured),
-                        "${entry.measuredBy} is registered as conformance for ${entry.backend} but does not extend BackendConformance",
+                        "$name is registered as conformance for ${entry.backend} but does not extend BackendConformance",
                     )
-                    assertTrue(hasTestMethods(measured), "${entry.measuredBy} declares no test")
+                    assertTrue(hasTestMethods(measured), "$name declares no test")
                 }
 
                 BackendMeasurement.CONTRACT_TESTS -> {
@@ -92,6 +92,13 @@ class BackendCoverageTest {
             BackendCoverageRegistry.entries.map { it.backend }.toSet().size,
             "an implementation is registered twice",
         )
+
+        val runs = BackendCoverageRegistry.measurements()
+        assertEquals(
+            runs.size,
+            runs.toSet().size,
+            "a test class is named as the measurement of more than one entry",
+        )
     }
 
     @Test
@@ -100,7 +107,7 @@ class BackendCoverageTest {
         val conformance = BackendConformance::class.java
         val registered = BackendCoverageRegistry.entries
             .filter { it.measurement == BackendMeasurement.CONFORMANCE }
-            .map { it.measuredBy }
+            .flatMap { listOf(it.measuredBy) + it.alsoMeasuredBy }
             .toSet()
 
         val subclasses = classRoots()

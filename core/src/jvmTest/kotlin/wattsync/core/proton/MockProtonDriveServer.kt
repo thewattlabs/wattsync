@@ -31,8 +31,16 @@ import kotlinx.serialization.json.put
  *
  * It is a writer in the narrow sense a write needs: it answers the requests an upload is made of, names the
  * ids a client then addresses, and keeps what arrived — the JSON body of every write and the bytes of every block —
- * so a test reads what the client actually sent. It does not remember the tree it was told to create, because a mock
- * that did would be a second implementation of the service and would hide a client that never recorded the answer.
+ * so a test reads what the client actually sent.
+ *
+ * Two modes, and the difference is a decision about what a test is measuring. By default it does **not** remember the
+ * tree it was told to create, so a path that a client wrote is afterwards only where that client recorded it: a client
+ * that never recorded its own write cannot find it again, and the gateway tests depend on exactly that. With
+ * [remembersWrites] the server keeps what it was told — the link bodies, the revisions, the block bytes, the trash — and
+ * answers later reads from them, which is what the backend contract needs, because a suite that writes a file and reads
+ * it back cannot be run against a server that forgets. The recording is a replay of the client's own values, never a
+ * second opinion about them: nothing here decrypts a name, checks a digest or invents a size, so a client that wrote
+ * something unreadable fails here exactly as it would against Proton.
  *
  * What it is not: an SRP or key server (`MockProtonAuthServer` answers those), and not a checker of a write's
  * cryptography — nothing here decrypts a name or verifies a manifest. That half is measured in `crypto-core` against
@@ -79,9 +87,34 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      */
     var trashResponseCode: Int = 1000
 
+    /**
+     * Whether the server keeps the tree it is told to create and answers later reads from it.
+     *
+     * Off by default, so a test that asserts what a client *sent* reads the requests rather than the server's memory.
+     * On, the server is a recording stand-in: a created link is served back by [children] and by its own link path, a
+     * committed revision becomes the file's active one and its blocks are served at the URLs that revision declares, and
+     * a trashed link is gone from both. What it stores is what the client sent, byte for byte.
+     */
+    var remembersWrites: Boolean = false
+
     private var createdFiles: Int = 0
     private var createdFolders: Int = 0
     private var draftRevisions: Int = 0
+
+    /** The links this server was told to create, or heard moved or renamed, by link id. */
+    private val storedLinks = mutableMapOf<String, JsonObject>()
+
+    /** The links that have been trashed, whose subtree is gone with them. */
+    private val trashedLinks = mutableSetOf<String>()
+
+    /** The digests each draft revision declared, in the order it declared them. */
+    private val declaredBlocks = mutableMapOf<String, List<Pair<Int, String>>>()
+
+    /** The revision bodies a commit made, by revision id. */
+    private val committedRevisions = mutableMapOf<String, JsonObject>()
+
+    /** The ciphertext of every block that arrived, by `<revisionID>/<index>`. */
+    private val storedBlocks = mutableMapOf<String, ByteArray>()
 
     /**
      * Links the children endpoint serves after the fixture's own, whatever their parent.
@@ -150,7 +183,20 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
                 contentType = request.header("content-type"),
                 bytes = raw,
             )
+            if (remembersWrites) {
+                uploadRevisionFor(path)?.let { revision ->
+                    storedBlocks["$revision/$uploadIndex"] = uploadedBlocks.last().blockPayload()
+                }
+            }
             json(exchange, 200, buildJsonObject { put("Code", 1000) })
+            return
+        }
+
+        val committed = committedBlockFor(path)
+        if (committed != null) {
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, committed.size.toLong())
+            exchange.responseBody.use { it.write(committed) }
             return
         }
 
@@ -174,8 +220,9 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     /**
      * Which block an upload carries, or `null` when this request is not one.
      *
-     * An upload URL is this server's own (`/upload/blocks/{index}`) rather than one a revision declares, so an upload
-     * cannot be mistaken for a download of the recorded blocks.
+     * An upload URL is this server's own (`/upload/blocks/{revisionID}/{index}`) rather than one a revision declares, so
+     * an upload cannot be mistaken for a download of the recorded blocks — and the revision in the path is what lets a
+     * remembered upload be filed under the revision whose commit will serve it back.
      */
     private fun uploadIndexFor(method: String, path: String): Int? = if (
         method == "POST" && path.startsWith("/upload/blocks/")
@@ -185,39 +232,57 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         null
     }
 
+    /** The revision an upload URL names, which is the one whose commit will declare this block. */
+    private fun uploadRevisionFor(path: String): String? = if (path.startsWith("/upload/blocks/")) {
+        path.removePrefix("/upload/blocks/").substringBeforeLast('/').takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
+
     /**
      * The writes Proton accepts, answered with the ids a client then addresses.
      *
      * Each body is the shape the API's own document declares, cut down to the fields this client sends: a create names
      * the link and, for a file, the draft revision its blocks go into; a block request is answered with one place per
-     * block it named; a commit is answered with the code Proton answers it with. Nothing is stored.
+     * block it named; a commit is answered with the code Proton answers it with. What is *kept* rather than answered is
+     * [remembersWrites]' business: a link body as the client described it, the revision a commit declared, a move's new
+     * parent and name, and the trash.
      */
     private fun write(method: String, path: String, request: Request): JsonObject? = when {
         method == "POST" && Regex("/drive/shares/[^/]+/files").matches(path) -> {
             val n = ++createdFiles
+            val linkId = "$CREATED_FILE-$n"
+            val revisionId = "$CREATED_REVISION-$n"
+            if (remembersWrites) {
+                storedLinks[linkId] = createdLink(linkId, FILE_TYPE, request)
+            }
             buildJsonObject {
                 put(
                     "File",
                     buildJsonObject {
-                        put("ID", "$CREATED_FILE-$n")
-                        put("RevisionID", "$CREATED_REVISION-$n")
+                        put("ID", linkId)
+                        put("RevisionID", revisionId)
                     },
                 )
             }
         }
-        method == "POST" && Regex("/drive/shares/[^/]+/folders").matches(path) -> buildJsonObject {
-            put("Folder", buildJsonObject { put("ID", "$CREATED_FOLDER-${++createdFolders}") })
+        method == "POST" && Regex("/drive/shares/[^/]+/folders").matches(path) -> {
+            val linkId = "$CREATED_FOLDER-${++createdFolders}"
+            if (remembersWrites) {
+                storedLinks[linkId] = createdLink(linkId, FOLDER_TYPE, request)
+            }
+            buildJsonObject { put("Folder", buildJsonObject { put("ID", linkId) }) }
         }
         method == "POST" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions").matches(path) -> buildJsonObject {
             put("Revision", buildJsonObject { put("ID", "$DRAFT_REVISION-${++draftRevisions}") })
         }
         method == "PUT" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
-            buildJsonObject { put("Code", 1000) }
+            committed(path, request)
         method == "POST" && path == "/drive/blocks" -> uploadLinks(request)
         method == "POST" && Regex("/drive/v2/volumes/[^/]+/trash_multiple").matches(path) ->
             trashed(request)
         method == "PUT" && Regex("/drive/shares/[^/]+/links/[^/]+/move").matches(path) ->
-            buildJsonObject { put("Code", 1000) }
+            moved(path, request)
         else -> null
     }
 
@@ -229,6 +294,9 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      */
     private fun trashed(request: Request): JsonObject {
         val linkIds = request.jsonBody()["LinkIDs"]?.jsonArray ?: JsonArray(emptyList())
+        if (remembersWrites) {
+            linkIds.forEach { element -> trashedLinks += element.jsonPrimitive.content.withDescendants() }
+        }
         return buildJsonObject {
             put("Code", 1001)
             put(
@@ -246,13 +314,44 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     }
 
     /**
+     * A link the service was told to move, put where it was sent.
+     *
+     * A move carries the same three values a create does — parent, encrypted name, node passphrase — so the remembered
+     * link is rewritten from the request and nothing is re-encrypted here: whether the new name reads back under the new
+     * parent's hash key is the client's claim to make, and a server that checked it would be a second implementation of
+     * the cryptography.
+     */
+    private fun moved(path: String, request: Request): JsonObject {
+        if (!remembersWrites) return buildJsonObject { put("Code", 1000) }
+        val linkId = path.split('/')[5]
+        val body = request.jsonBody()
+        storedLinks[linkId]?.let { link ->
+            val fields = link.toMutableMap()
+            for (name in listOf("ParentLinkID", "Name", "NodePassphrase", "Hash")) {
+                body[name]?.let { value -> fields[name] = value }
+            }
+            storedLinks[linkId] = JsonObject(fields)
+        }
+        return buildJsonObject { put("Code", 1000) }
+    }
+
+    /**
      * One place to put each block the request named, indexed as it asked.
      *
      * The index is echoed rather than counted here, because what a client sends is what Proton answers for and a mock
      * that renumbered would hide a client that got the order wrong.
      */
     private fun uploadLinks(request: Request): JsonObject {
-        val blocks = request.jsonBody()["BlockList"]?.jsonArray ?: JsonArray(emptyList())
+        val body = request.jsonBody()
+        val blocks = body["BlockList"]?.jsonArray ?: JsonArray(emptyList())
+        val revisionId = body["RevisionID"]?.jsonPrimitive?.content.orEmpty()
+        if (remembersWrites && revisionId.isNotEmpty()) {
+            declaredBlocks[revisionId] = blocks.map { element ->
+                val block = element.jsonObject
+                (block["Index"]?.jsonPrimitive?.int ?: 0) to
+                    (block["Hash"]?.jsonPrimitive?.content.orEmpty())
+            }
+        }
         return buildJsonObject {
             put(
                 "UploadLinks",
@@ -262,12 +361,133 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
                         buildJsonObject {
                             put("Index", index)
                             put("Token", "upload-token-$index")
-                            put("BareURL", "$baseUrl/upload/blocks/$index")
+                            put(
+                                "BareURL",
+                                "$baseUrl/upload/blocks/" +
+                                    (revisionId.ifEmpty { "draft" }) + "/$index",
+                            )
                         }
                     },
                 ),
             )
         }
+    }
+
+    /**
+     * A link body as the client's own create described it, kept for a server that remembers.
+     *
+     * Every field is taken from the request, including the ones nothing here can read — the name, the key, the
+     * passphrase and the hash are the client's values, and a later read hands them back unchanged. Nothing checks them,
+     * because the check that matters is the one the client makes when it reads them again.
+     */
+    private fun createdLink(linkId: String, type: Int, request: Request): JsonObject {
+        val body = request.jsonBody()
+        fun field(name: String): String = body[name]?.jsonPrimitive?.content.orEmpty()
+        return buildJsonObject {
+            put("LinkID", linkId)
+            put("ParentLinkID", field("ParentLinkID"))
+            put("Type", type)
+            put("Name", field("Name"))
+            put("Hash", field("Hash"))
+            put("Size", 0)
+            put("State", 1)
+            put("CreateTime", 1_700_000_000)
+            put("ModifyTime", 1_700_000_000)
+            put("NodeKey", field("NodeKey"))
+            put("NodePassphrase", field("NodePassphrase"))
+            put("NodePassphraseSignature", field("NodePassphraseSignature"))
+            if (type == FOLDER_TYPE) {
+                put("FolderProperties", buildJsonObject { put("NodeHashKey", field("NodeHashKey")) })
+            } else {
+                put(
+                    "FileProperties",
+                    buildJsonObject {
+                        put("ContentKeyPacket", field("ContentKeyPacket"))
+                        put("ContentKeyPacketSignature", field("ContentKeyPacketSignature"))
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * A commit, which makes the draft revision the file's active one.
+     *
+     * The revision body is assembled from the two things the client already said: the digests it declared when it asked
+     * where the blocks go, and the manifest and attributes it is committing now. The indices are renumbered from 0
+     * because that is how a committed revision is numbered, while an upload numbers its blocks from 1 — which is why the
+     * URL a committed block is fetched from still names the upload's own number: they are two namespaces, and this
+     * server keeps its bytes under the one that arrived.
+     */
+    private fun committed(path: String, request: Request): JsonObject {
+        if (!remembersWrites) return buildJsonObject { put("Code", 1000) }
+        val segments = path.split('/')
+        val fileId = segments[5]
+        val revisionId = segments[7]
+        val body = request.jsonBody()
+        val declared = declaredBlocks[revisionId].orEmpty()
+        val blocks = declared.mapIndexed { position, entry ->
+            buildJsonObject {
+                put("Index", position)
+                put("BareURL", "$baseUrl/committed/$revisionId/${entry.first}")
+                put("Token", "committed-token-$position")
+                put("Hash", entry.second)
+            }
+        }
+        val revision = buildJsonObject {
+            put("ID", revisionId)
+            put("CreateTime", 1_700_000_000)
+            put("State", 1)
+            put("ManifestSignature", body["ManifestSignature"]?.jsonPrimitive?.content.orEmpty())
+            put("SignatureEmail", body["SignatureAddress"]?.jsonPrimitive?.content.orEmpty())
+            put("Thumbnail", 0)
+            put("ThumbnailHash", "")
+            put("XAttr", body["XAttr"]?.jsonPrimitive?.content.orEmpty())
+            put("Blocks", JsonArray(blocks))
+        }
+        committedRevisions[revisionId] = revision
+        storedLinks[fileId]?.let { link ->
+            storedLinks[fileId] = withActiveRevision(link, revision)
+        }
+        return buildJsonObject { put("Code", 1000) }
+    }
+
+    /** The same link with [revision] as its active one. */
+    private fun withActiveRevision(link: JsonObject, revision: JsonObject): JsonObject {
+        val properties = link["FileProperties"]?.jsonObject ?: JsonObject(emptyMap())
+        val replaced = properties.toMutableMap()
+        replaced["ActiveRevision"] = revision
+        val linkFields = link.toMutableMap()
+        linkFields["FileProperties"] = JsonObject(replaced)
+        return JsonObject(linkFields)
+    }
+
+    /**
+     * [linkId] and every remembered link below it.
+     *
+     * A trash takes the subtree in one request, so a server that remembered a tree has to forget a subtree in one step:
+     * a child left behind would keep answering as a link whose parent no longer exists.
+     */
+    private fun String.withDescendants(): Set<String> {
+        val out = mutableSetOf(this)
+        var grown = true
+        while (grown) {
+            grown = false
+            for ((id, link) in storedLinks) {
+                if (id !in out && link.string("ParentLinkID") in out) {
+                    out += id
+                    grown = true
+                }
+            }
+        }
+        return out
+    }
+
+    /** A committed block's ciphertext, or `null` when this path is not one. */
+    private fun committedBlockFor(path: String): ByteArray? {
+        if (!path.startsWith("/committed/")) return null
+        val rest = path.removePrefix("/committed/")
+        return storedBlocks[rest]
     }
 
     /** The block a bare URL names, or `null` when this path is not one. */
@@ -280,12 +500,20 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         Regex("/drive/shares/[^/]+").matches(path) ->
             buildJsonObject { put("Share", fixtures.shares["Share"]!!) }
         Regex("/drive/shares/[^/]+/folders/[^/]+/children").matches(path) -> children(path, query)
-        Regex("/drive/shares/[^/]+/links/[^/]+").matches(path) ->
-            buildJsonObject { put("Link", fixtures.linkAt(path.substringAfterLast('/')) ?: JsonObject(emptyMap())) }
+        Regex("/drive/shares/[^/]+/links/[^/]+").matches(path) -> {
+            val linkId = path.substringAfterLast('/')
+            buildJsonObject {
+                put("Link", storedLinks[linkId] ?: fixtures.linkAt(linkId) ?: JsonObject(emptyMap()))
+            }
+        }
         Regex("/drive/shares/[^/]+/files/[^/]+/revisions").matches(path) ->
             buildJsonObject { put("Revisions", fixtures.file["Revisions"]!!) }
-        Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
-            buildJsonObject { put("Revision", fixtures.file["Revision"]!!) }
+        Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) -> {
+            val revisionId = path.substringAfterLast('/')
+            buildJsonObject {
+                put("Revision", committedRevisions[revisionId] ?: fixtures.file["Revision"]!!)
+            }
+        }
         Regex("/drive/volumes/[^/]+/events/latest").matches(path) ->
             buildJsonObject { put("EventID", fixtures.events["latestEventID"]!!) }
         Regex("/drive/volumes/[^/]+/events/[^/]+").matches(path) -> events(path.substringAfterLast('/'))
@@ -297,7 +525,9 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         val page = query["Page"]?.toIntOrNull() ?: 0
         val size = (query["PageSize"]?.toIntOrNull() ?: pageSize).coerceAtLeast(1)
         val children = fixtures.tree.filter { it.string("ParentLinkID") == folderID } +
-            extraChildren.filter { it.string("ParentLinkID") == folderID }
+            extraChildren.filter { it.string("ParentLinkID") == folderID } +
+            storedLinks.values
+                .filter { it.string("LinkID") !in trashedLinks && it.string("ParentLinkID") == folderID }
         val from = (page * size).coerceAtMost(children.size)
         val to = (from + size).coerceAtMost(children.size)
         return buildJsonObject { put("Links", JsonArray(children.subList(from, to))) }
@@ -341,6 +571,12 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
 
         /** Proton's header for the token that entitles the account to a block. */
         const val BLOCK_TOKEN_HEADER: String = "pm-storage-token"
+
+        /** `LinkType`/`Type` of a folder, as the recorded tree writes it. */
+        const val FOLDER_TYPE: Int = 1
+
+        /** `LinkType`/`Type` of a file, as the recorded tree writes it. */
+        const val FILE_TYPE: Int = 2
     }
 
     private fun json(exchange: HttpExchange, status: Int, body: JsonObject, retryAfterSeconds: Long? = null) {

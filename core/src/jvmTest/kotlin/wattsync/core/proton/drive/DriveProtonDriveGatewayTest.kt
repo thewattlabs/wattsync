@@ -405,7 +405,7 @@ class DriveProtonDriveGatewayTest {
             listOf(
                 "/drive/shares/share-1/files",
                 "/drive/blocks",
-                "/upload/blocks/1",
+                "/upload/blocks/created-revision-1/1",
                 "/drive/shares/share-1/files/created-file-1/revisions/created-revision-1",
             ),
             server.requests.map { it.path }.takeLast(4),

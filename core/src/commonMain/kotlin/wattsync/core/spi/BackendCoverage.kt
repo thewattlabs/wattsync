@@ -44,6 +44,16 @@ data class BackendCoverage(
     val measurement: BackendMeasurement,
     val changeFeed: ChangeFeedCoverage,
     val reason: String? = null,
+    /**
+     * Further conformance runs over the same implementation, beyond [measuredBy].
+     *
+     * One backend can be measured more than once when its two ends are different things to fake: Proton Drive's
+     * contract runs against the in-memory gateway *and* against the real gateway over a recording server, and the
+     * second run is the one that exercises the transport, the keyring and the crypto. Naming both is what keeps the
+     * registry's promise — that nothing runs unregistered — true of a suite that grew a second run rather than a
+     * second backend.
+     */
+    val alsoMeasuredBy: List<String> = emptyList(),
 )
 
 /**
@@ -114,6 +124,7 @@ object BackendCoverageRegistry {
             measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.proton.drive.ProtonDriveFeed"),
+            alsoMeasuredBy = listOf("wattsync.core.proton.drive.ProtonDriveGatewayConformanceTest"),
         ),
         BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",
@@ -136,6 +147,10 @@ object BackendCoverageRegistry {
                 "do not cover it yet: an open gap, recorded rather than passed",
         ),
     )
+
+    /** Every conformance run the registry names, the first one of each entry included. */
+    fun measurements(registry: List<BackendCoverage> = entries): List<String> =
+        registry.flatMap { listOf(it.measuredBy) + it.alsoMeasuredBy }
 
     /** Implementations found on the classpath that nobody has decided about. */
     fun uncovered(found: Set<String>, registry: List<BackendCoverage> = entries): Set<String> =

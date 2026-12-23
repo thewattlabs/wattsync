@@ -214,9 +214,13 @@ abstract class BackendConformance {
      * is deliberate: a directory has nothing better than a scan. What the suite refuses to allow is a *feed*
      * that behaves differently from the contract — one whose cursor is not accepted back, whose replay is
      * not idempotent, or that misses a write, an update, a move or a deletion.
+     *
+     * They are `open` because a backend can have a feed this suite cannot drive *here* while measuring it
+     * elsewhere: a subclass then overrides them with a skip that names the reason and what does measure it, rather
+     * than reporting a pass the suite never reached.
      */
     @Test
-    fun theCursorTheFeedIssuesIsOneItAcceptsBack() = runTest {
+    open fun theCursorTheFeedIssuesIsOneItAcceptsBack() = runTest {
         val feed = backend.changeFeed ?: return@runTest
 
         val page = feed.changes(feed.latestCursor())
@@ -231,7 +235,7 @@ abstract class BackendConformance {
     }
 
     @Test
-    fun aWriteAndAnUpdateAreReportedInTheFeed() = runTest {
+    open fun aWriteAndAnUpdateAreReportedInTheFeed() = runTest {
         val feed = backend.changeFeed ?: return@runTest
         val beforeCreate = feed.latestCursor()
 
@@ -252,7 +256,7 @@ abstract class BackendConformance {
     }
 
     @Test
-    fun aDeletionIsReportedAndThePathIsGoneAfterwards() = runTest {
+    open fun aDeletionIsReportedAndThePathIsGoneAfterwards() = runTest {
         val feed = backend.changeFeed ?: return@runTest
         backend.write(FEED_FILE, "one".encodeToByteArray())
         val beforeDelete = feed.latestCursor()
@@ -267,7 +271,7 @@ abstract class BackendConformance {
     }
 
     @Test
-    fun aMoveKeepsBothEndsTheEnginesNeedToTellARenameFromADeletion() = runTest {
+    open fun aMoveKeepsBothEndsTheEnginesNeedToTellARenameFromADeletion() = runTest {
         val feed = backend.changeFeed ?: return@runTest
         backend.write(FEED_FILE, "one".encodeToByteArray())
         val beforeMove = feed.latestCursor()

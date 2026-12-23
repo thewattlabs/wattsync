@@ -158,6 +158,12 @@ around them are the reason the checks above are only about what a fixture cannot
   it moved into and not through the one it left. Plus the three shapes of manifest a download refuses (digests the
   signature does not cover, no signature at all, a revision with a thumbnail), a per-link trash refusal that records
   nothing, and the refusals that are left.
+- `ProtonDriveGatewayConformanceTest` — the whole `Backend` contract over the gateway that will talk to the account,
+  against the same server in its remembering mode: a write is a create (or a new revision), a block upload and a commit,
+  and the read that follows is the download path end to end, so the three write rules and the read half are measured
+  through `Backend` rather than only through the gateway's own calls. What it cannot drive is the change feed — the
+  gateway records its own writes in the path index as it makes them, so an event about a node this run just changed has
+  no path to land at — which is why those four cases are skipped there and measured in `ProtonDriveFeedTest` instead.
 - `MockProtonDriveServerTest` — the server itself: `x-pm-appversion` insisted on, a block served with the digest it
   declares, and the failure switches behaving.
 - `crypto-core`'s tests and the vectors under `crypto-core/tests/vectors/proton/` — every derivation against values

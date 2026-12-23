@@ -88,6 +88,12 @@ private class FakeProtonKeyring(
     override fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean =
         throw AssertionError("the joining never checks a block")
 
+    override fun verifyManifest(
+        signer: ProtonKeyHandle,
+        digests: List<String>,
+        signature: ByteArray,
+    ): Unit = throw AssertionError("the joining never verifies a manifest")
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray =
         throw AssertionError("the joining never asks for a public key")
 

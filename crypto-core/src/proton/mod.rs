@@ -29,6 +29,11 @@
 //! derives from the locked key a caller holds, because key material has no business crossing a boundary for a
 //! signature check.
 //!
+//! A revision's manifest is the last of those values and the only one that says who wrote the rest: [`verify_manifest`]
+//! checks the detached signature a revision carries over the digests its blocks declare, so a download pins every block
+//! before it fetches one. It is in [`manifest`] with the concatenation rule it depends on, because the signed bytes are the
+//! digests rather than their text.
+//!
 //! Every function here that a caller outside Rust needs crosses both bindings (`jni_bindings` and
 //! `wasm_bindings`, a feature each). The two halves of [`unlock_child_key`] deliberately do not: a binding for each would
 //! let a caller recover a passphrase without ever verifying it, which is the check that makes the unlock authentic.
@@ -45,9 +50,11 @@
 
 pub mod block;
 mod keyring;
+pub mod manifest;
 
 pub use block::{decrypt_block, encrypt_block, verify_block};
 pub use keyring::{registry, KeyHandle, ProtonKeyring};
+pub use manifest::{manifest_bytes, verify_manifest};
 
 use hmac::{Hmac, KeyInit, Mac};
 use pgp::composed::{
@@ -113,23 +120,14 @@ fn verify_token_signature(
     passphrase: &[u8],
     account_key: &SignedSecretKey,
 ) -> Result<(), CryptoError> {
-    let armored = std::str::from_utf8(token_signature).map_err(|_| {
-        CryptoError::InvalidInput("the address key token signature is not UTF-8".to_string())
-    })?;
-    let (signature, _headers) = DetachedSignature::from_string(armored).map_err(|e| {
-        CryptoError::InvalidInput(format!(
-            "the address key token signature does not parse: {e}"
-        ))
-    })?;
-
-    let public_key = account_key.to_public_key();
-    if signature.verify(&public_key, passphrase).is_ok() {
+    let account_public_key = account_key.to_public_key();
+    if detached_signature_verifies(
+        token_signature,
+        passphrase,
+        &account_public_key,
+        "the address key token signature",
+    )? {
         return Ok(());
-    }
-    for subkey in &public_key.public_subkeys {
-        if signature.verify(subkey, passphrase).is_ok() {
-            return Ok(());
-        }
     }
     Err(CryptoError::InvalidInput(
         "the address key token is not signed by the account key".to_string(),
@@ -237,24 +235,41 @@ pub(super) fn verify_signature_with(
     passphrase: &[u8],
     signer: &SignedPublicKey,
 ) -> Result<(), CryptoError> {
-    let armored_signature = std::str::from_utf8(signature).map_err(|_| {
-        CryptoError::InvalidInput("the passphrase signature is not UTF-8".to_string())
-    })?;
-    let (detached, _headers) = DetachedSignature::from_string(armored_signature).map_err(|e| {
-        CryptoError::InvalidInput(format!("the passphrase signature does not parse: {e}"))
-    })?;
-
-    if detached.verify(signer, passphrase).is_ok() {
+    if detached_signature_verifies(signature, passphrase, signer, "the passphrase signature")? {
         return Ok(());
-    }
-    for subkey in &signer.public_subkeys {
-        if detached.verify(subkey, passphrase).is_ok() {
-            return Ok(());
-        }
     }
     Err(CryptoError::InvalidInput(
         "the passphrase is not signed by the address key this node names".to_string(),
     ))
+}
+
+/// Whether a detached signature over `data` was made by `signer` or one of its subkeys.
+///
+/// Detached signatures arrive in three places — an address key's token, a node's passphrase and a revision's manifest —
+/// and they are verified here once so that all three check the signer's subkeys, which is where Proton puts the key that
+/// actually signs. `what` names the signature in a parse error, because a malformed signature and a signature by the
+/// wrong key are different answers: the first is input this client cannot read, the second is a refusal, and each caller
+/// words the refusal for the value it stands behind. An answer of `Ok(false)` is therefore the second case, not an error.
+pub(super) fn detached_signature_verifies(
+    armored_signature: &[u8],
+    data: &[u8],
+    signer: &SignedPublicKey,
+    what: &str,
+) -> Result<bool, CryptoError> {
+    let armored = std::str::from_utf8(armored_signature)
+        .map_err(|_| CryptoError::InvalidInput(format!("{what} is not UTF-8")))?;
+    let (detached, _headers) = DetachedSignature::from_string(armored)
+        .map_err(|e| CryptoError::InvalidInput(format!("{what} does not parse: {e}")))?;
+
+    if detached.verify(signer, data).is_ok() {
+        return Ok(true);
+    }
+    for subkey in &signer.public_subkeys {
+        if detached.verify(subkey, data).is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Decrypt a node name and check the signature that travels inside it.

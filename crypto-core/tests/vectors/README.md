@@ -206,6 +206,15 @@ than merely parsed:
   generated for the same node key and declares exactly that size and block layout. So the recorded server can be
   downloaded from end to end — path, file key, content-key packet, XAttr, block, decryption — which is what
   `DriveProtonDriveGatewayTest` does, and the digest it checks is the SHA-256 of those recorded bytes.
+
+  `Revision.ManifestSignature` (and the same field on the `Revisions` entry) is a real detached signature by
+  `drive-tree.json`'s address key over that digest, produced the way the rest of this directory was: by
+  `@protontech/crypto` 2.2.0's `signMessage({binaryData, signingKeys, detached: true, format: 'armored'})`, over the
+  *decoded* digest rather than over its base64 text. The distinction is the point of recording it — `verify_manifest`
+  rebuilds the signed value from the digests a revision declares, so a manifest computed over the base64 text would
+  verify against nothing — and the length of the value is what makes it testable: one digest is one 32-byte signature
+  input, so a reader that appends the wrong bytes fails rather than verifying anyway. A separate implementation agrees:
+  `gpg --verify` over the same digest answers a good signature from `wattsync@example.com`.
 - `events.json` — `latestEventID` (what `/events/latest` answers) and `responses`, keyed by the cursor a client
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.

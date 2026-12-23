@@ -15,7 +15,11 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import wattsync.core.proton.JniProtonContentCipher
@@ -101,8 +105,8 @@ class DriveProtonDriveGatewayTest {
         text(tree, "address", "passphrase").encodeToByteArray(),
     )
 
-    private fun gateway() = DriveProtonDriveGateway(
-        transport = transport(),
+    private fun gateway(baseUrl: String = server.baseUrl) = DriveProtonDriveGateway(
+        transport = transport(baseUrl),
         keyring = ring,
         signer = signer(),
         shareId = "share-1",
@@ -212,6 +216,30 @@ class DriveProtonDriveGatewayTest {
         )
     }
 
+    /**
+     * The recorded server again, with the file's `Revision` body edited as [edit] says.
+     *
+     * The key material and the block content stay as they were recorded; only the revision's own claims change, which is
+     * what a service answering differently about the same file looks like.
+     */
+    private fun serverServingRevision(edit: MutableMap<String, JsonElement>.() -> Unit): MockProtonDriveServer {
+        val fixtures = MockProtonDriveServer.Fixtures.load()
+        val revision = fixtures.file.getValue("Revision").jsonObject
+        val file = JsonObject(
+            fixtures.file.toMutableMap().also { fields ->
+                fields["Revision"] = JsonObject(revision.toMutableMap().also(edit))
+            },
+        )
+        return MockProtonDriveServer(
+            MockProtonDriveServer.Fixtures(
+                shares = fixtures.shares,
+                tree = fixtures.tree,
+                file = file,
+                events = fixtures.events,
+            ),
+        )
+    }
+
     @Test
     fun aDownloadClosesTheFileKeyItUnlocked() = runTest {
         val (gateway, _) = connectedBackend()
@@ -250,6 +278,81 @@ class DriveProtonDriveGatewayTest {
             "digest" in failure.message.orEmpty(),
             "the refusal says what was checked: ${failure.message}",
         )
+    }
+
+    @Test
+    fun aDownloadWhoseDigestsTheManifestDoesNotCoverIsRefusedBeforeABlockIsFetched() = runTest {
+        val edited = serverServingRevision {
+            val blocks = getValue("Blocks").jsonArray
+            put(
+                "Blocks",
+                JsonArray(
+                    blocks.map { block ->
+                        JsonObject(
+                            block.jsonObject.toMutableMap().also {
+                                it["Hash"] = JsonPrimitive("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                            },
+                        )
+                    },
+                ),
+            )
+        }
+        try {
+            val failure = assertFailsWith<ProtonDriveError.ManifestUnverified> {
+                ProtonDriveBackend(gateway(edited.baseUrl).also { it.connect() })
+                    .read("photos/wattsync-report.txt")
+            }
+
+            assertEquals("revision-1", failure.revisionId)
+            assertTrue(
+                edited.requests.none { it.path.startsWith("/drive/blocks") },
+                "a manifest that does not cover the file's digests is refused before a byte is fetched: " +
+                    edited.requests.map { it.path },
+            )
+        } finally {
+            edited.close()
+        }
+    }
+
+    @Test
+    fun aRevisionWithNoManifestSignatureIsRefusedRatherThanTrustedToTheService() = runTest {
+        val edited = serverServingRevision { remove("ManifestSignature") }
+        try {
+            val failure = assertFailsWith<ProtonDriveError.ManifestUnverified> {
+                ProtonDriveBackend(gateway(edited.baseUrl).also { it.connect() })
+                    .read("photos/wattsync-report.txt")
+            }
+
+            assertTrue(
+                "no manifest signature" in failure.message.orEmpty(),
+                "the refusal says what was missing: ${failure.message}",
+            )
+            assertTrue(edited.requests.none { it.path.startsWith("/drive/blocks") })
+        } finally {
+            edited.close()
+        }
+    }
+
+    @Test
+    fun aRevisionWithAThumbnailIsRefusedRatherThanVerifiedOverTheBlocksAlone() = runTest {
+        val edited = serverServingRevision {
+            put("Thumbnail", JsonPrimitive(1))
+            put("ThumbnailHash", JsonPrimitive("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="))
+        }
+        try {
+            val failure = assertFailsWith<ProtonDriveError.ManifestUnverified> {
+                ProtonDriveBackend(gateway(edited.baseUrl).also { it.connect() })
+                    .read("photos/wattsync-report.txt")
+            }
+
+            assertTrue(
+                "thumbnail" in failure.message.orEmpty(),
+                "the refusal names the field it cannot place: ${failure.message}",
+            )
+            assertTrue(edited.requests.none { it.path.startsWith("/drive/blocks") })
+        } finally {
+            edited.close()
+        }
     }
 
     @Test

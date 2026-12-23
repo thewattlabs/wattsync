@@ -60,6 +60,8 @@ data class ProtonRevisionDto(
     @SerialName("State") val state: Int = 0,
     @SerialName("ManifestSignature") val manifestSignature: String = "",
     @SerialName("SignatureEmail") val signatureEmail: String = "",
+    @SerialName("Thumbnail") val thumbnail: Int = 0,
+    @SerialName("ThumbnailHash") val thumbnailHash: String = "",
     @SerialName("XAttr") val encryptedXattr: String? = null,
     @SerialName("Blocks") val blocks: List<ProtonBlockDto> = emptyList(),
 )

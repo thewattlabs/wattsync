@@ -88,6 +88,19 @@ object ProtonKeyringNative {
         block: ByteArray,
     ): Boolean
 
+    /**
+     * Whether a revision's `ManifestSignature` covers the digests its blocks declare.
+     *
+     * The digests cross as the base64 text the revision carries: the signed bytes are the decoded digests concatenated in
+     * that order, so the library assembles the manifest rather than a caller doing it in Kotlin.
+     */
+    @JvmStatic external fun verifyManifest(
+        keyring: Long,
+        signer: Long,
+        digests: Array<String>,
+        signature: ByteArray,
+    )
+
     @JvmStatic external fun lookupHash(
         keyring: Long,
         folder: Long,

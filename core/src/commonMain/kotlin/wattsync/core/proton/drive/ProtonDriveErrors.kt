@@ -56,6 +56,17 @@ sealed class ProtonDriveError(message: String, cause: Throwable? = null) : Backe
      */
     class CorruptBlock(val index: Int, message: String) : ProtonDriveError(message)
 
+    /**
+     * A revision's block digests are not covered by the manifest signature that travels with it.
+     *
+     * This is the refusal that stands in front of every download: the manifest is what says who uploaded the file, and
+     * the digests it covers are the ones each block is then checked against. A revision with no signature, one signed by
+     * a key this connection cannot check, and one whose digests the signature does not cover are the same answer to a
+     * caller — the file is not known to be the file Proton says it is — so nothing is fetched on the strength of any of
+     * them. [revisionId] is what a report or a retry needs.
+     */
+    class ManifestUnverified(val revisionId: String, message: String) : ProtonDriveError(message)
+
     /** The event cursor is too old to resume from, so the tree has to be walked again. */
     class CursorInvalid(val cursor: String, message: String) : ProtonDriveError(message)
 

@@ -135,8 +135,9 @@ account can say is whether Proton accepts the request that carries them.
 - **Sharing.** Sending and receiving shares, invitations and share links are not implemented. Reading another
   address's public keys is (`/core/v4/keys?Email=`), and that is all.
 
-Until the checks above are walked, Proton stays **experimental and not selectable**, which is what the gate in
-#103 exists to enforce rather than to hope for.
+Until the checks above are walked, Proton stays **experimental**: it is selectable — #103's gate opened once the
+conformance run, the vectors, the compliance rules and the incremental feed were all in place — but every one of them is
+verified against recorded servers only, so a user who selects it is the first to exercise a real account.
 
 ## What the recorded server already covers, so the walk does not repeat it
 

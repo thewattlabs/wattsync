@@ -9,6 +9,7 @@ fun BackendType.label(): String = when (this) {
     BackendType.FILEN_IO -> "filen.io"
     BackendType.SFTP -> "SFTP"
     BackendType.MEGA_IO -> "MEGA"
+    BackendType.PROTON_DRIVE -> "Proton Drive"
 }
 
 fun defaultEndpoint(type: BackendType) = StoredEndpoint(
@@ -24,7 +25,7 @@ fun defaultEndpoint(type: BackendType) = StoredEndpoint(
 fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {
     BackendType.LOCAL -> false
     BackendType.WEBDAV -> username != null
-    BackendType.FILEN_IO, BackendType.SFTP, BackendType.MEGA_IO -> true
+    BackendType.FILEN_IO, BackendType.SFTP, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> true
 }
 
 fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput()
@@ -48,6 +49,11 @@ fun endpointError(endpoint: StoredEndpoint): String? {
         }
         BackendType.MEGA_IO -> if (endpoint.username.isNullOrBlank()) {
             "Enter the MEGA account email."
+        } else {
+            null
+        }
+        BackendType.PROTON_DRIVE -> if (endpoint.username.isNullOrBlank()) {
+            "Enter the Proton account email."
         } else {
             null
         }
@@ -84,6 +90,11 @@ fun credentialsError(
         }
         BackendType.MEGA_IO -> if (password.isBlank()) {
             "$side MEGA password is required."
+        } else {
+            null
+        }
+        BackendType.PROTON_DRIVE -> if (password.isBlank()) {
+            "$side Proton password is required."
         } else {
             null
         }

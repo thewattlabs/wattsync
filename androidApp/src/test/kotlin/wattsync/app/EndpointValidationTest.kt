@@ -187,5 +187,6 @@ class EndpointValidationTest {
         assertEquals("filen.io", BackendType.FILEN_IO.label())
         assertEquals("SFTP", BackendType.SFTP.label())
         assertEquals("MEGA", BackendType.MEGA_IO.label())
+        assertEquals("Proton Drive", BackendType.PROTON_DRIVE.label())
     }
 }

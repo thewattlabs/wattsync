@@ -148,6 +148,9 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      */
     var unplaceableNextEvent: Boolean = false
 
+    /** Reports the account's main share as locked, which is a key no client on this side can open. */
+    var shareLocked: Boolean = false
+
     /**
      * Links the children endpoint serves after the fixture's own, whatever their parent.
      *
@@ -521,6 +524,23 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         return out
     }
 
+    /**
+     * The share list, with the lock switch applied to it.
+     *
+     * Only the list: a lock is a property the service reports about a share's key, and the connection refuses on the
+     * list, so a server that also locked the detail body would be measuring the same refusal twice.
+     */
+    private fun shares(): JsonElement {
+        if (!shareLocked) return fixtures.shares["Shares"]!!
+        return JsonArray(
+            fixtures.shares["Shares"]!!.jsonArray.map { element ->
+                val fields = element.jsonObject.toMutableMap()
+                fields["Locked"] = JsonPrimitive(true)
+                JsonObject(fields)
+            },
+        )
+    }
+
     /** A committed block's ciphertext, or `null` when this path is not one. */
     private fun committedBlockFor(path: String): ByteArray? {
         if (!path.startsWith("/committed/")) return null
@@ -534,7 +554,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         ?.index
 
     private fun route(path: String, query: Map<String, String>): JsonObject? = when {
-        path == "/drive/shares" -> buildJsonObject { put("Shares", fixtures.shares["Shares"]!!) }
+        path == "/drive/shares" -> buildJsonObject { put("Shares", shares()) }
         Regex("/drive/shares/[^/]+").matches(path) ->
             buildJsonObject { put("Share", fixtures.shares["Share"]!!) }
         Regex("/drive/shares/[^/]+/folders/[^/]+/children").matches(path) -> children(path, query)

@@ -16,8 +16,9 @@ import wattsync.core.test.FakeProtonDriveGateway
 /**
  * The Proton Drive backend measured against the contract, over the in-memory gateway.
  *
- * The suite is the same one every other backend runs; what it cannot reach here is the SDK-backed
- * adapter under [ProtonDriveGateway], which needs the Proton Drive SDK and an account.
+ * The suite is the same one every other backend runs, and it runs a second time over the gateway that will talk to an
+ * account — `ProtonDriveGatewayConformanceTest`, against `MockProtonDriveServer` in its remembering mode — so this
+ * class is the half that measures the path rules without a transport, a key or a socket in the way.
  */
 class ProtonDriveBackendConformanceTest : BackendConformance() {
 

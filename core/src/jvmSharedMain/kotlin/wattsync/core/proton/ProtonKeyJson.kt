@@ -15,6 +15,10 @@ internal class NewNodeJson(
     val nodeKey: String,
     val nodePassphrase: String,
     val nodePassphraseSignature: String,
+    val hashKey: String? = null,
+    val contentKey: ContentKeyJson? = null,
+    val contentKeyPacket: String? = null,
+    val contentKeyPacketSignature: String? = null,
 )
 
 @Serializable
@@ -55,6 +59,36 @@ internal object ProtonKeyJson {
             decoded.nodePassphraseSignature,
         )
     }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    fun newFolder(json: String): ProtonNewFolder {
+        val decoded = decode<NewNodeJson>(json, "the identity of a new folder")
+        return ProtonNewFolder(
+            newNode(decoded),
+            decoded.hashKey ?: throw ProtonKeyException("the new folder carries no hash key"),
+        )
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    fun newFile(json: String): ProtonNewFile {
+        val decoded = decode<NewNodeJson>(json, "the identity of a new file")
+        val contentKey = decoded.contentKey
+            ?: throw ProtonKeyException("the new file carries no content key")
+        return ProtonNewFile(
+            newNode(decoded),
+            ProtonContentKey(contentKey.algorithm, Base64.decode(contentKey.data)),
+            decoded.contentKeyPacket ?: throw ProtonKeyException("the new file carries no content-key packet"),
+            decoded.contentKeyPacketSignature
+                ?: throw ProtonKeyException("the new file carries no content-key signature"),
+        )
+    }
+
+    private fun newNode(decoded: NewNodeJson): ProtonNewNode = ProtonNewNode(
+        decoded.name,
+        decoded.nodeKey,
+        decoded.nodePassphrase,
+        decoded.nodePassphraseSignature,
+    )
 
     fun attributes(json: String): ProtonExtendedAttributes {
         val envelope = decode<ExtendedAttributesJson>(json, "the extended attributes")

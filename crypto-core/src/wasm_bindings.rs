@@ -550,6 +550,30 @@ impl WasmKeyring {
             .map_err(to_js_error)
     }
 
+    /// A folder's identity and the hash key its own children will be indexed under.
+    pub fn new_folder(&self, parent: u64, signer: u64, name: &str) -> Result<String, JsError> {
+        self.inner
+            .new_folder(
+                KeyHandle::from_value(parent),
+                KeyHandle::from_value(signer),
+                name,
+            )
+            .map(|folder| proton::new_folder_json(&folder))
+            .map_err(to_js_error)
+    }
+
+    /// A file's identity and the content key its blocks are encrypted with.
+    pub fn new_file(&self, parent: u64, signer: u64, name: &str) -> Result<String, JsError> {
+        self.inner
+            .new_file(
+                KeyHandle::from_value(parent),
+                KeyHandle::from_value(signer),
+                name,
+            )
+            .map(|file| proton::new_file_json(&file))
+            .map_err(to_js_error)
+    }
+
     pub fn lookup_hash(
         &self,
         folder: u64,

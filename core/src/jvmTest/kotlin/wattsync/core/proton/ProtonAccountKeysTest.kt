@@ -109,6 +109,18 @@ private class FakeProtonKeyring(
         name: String,
     ): ProtonNewNode = throw AssertionError("the joining never creates a node")
 
+    override fun newFolder(
+        parent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        name: String,
+    ): ProtonNewFolder = throw AssertionError("the joining never creates a folder")
+
+    override fun newFile(
+        parent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        name: String,
+    ): ProtonNewFile = throw AssertionError("the joining never creates a file")
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray =
         throw AssertionError("the joining never asks for a public key")
 

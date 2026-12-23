@@ -1427,6 +1427,60 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_newNode<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// A folder's identity and the hash key its own children will be indexed under.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_newFolder<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    parent: jlong,
+    signer: jlong,
+    name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let name = match get_string(env, &name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                proton::registry::call(keyring as u64, |ring| {
+                    ring.new_folder(handle_of(parent), handle_of(signer), &name)
+                        .map(|folder| proton::new_folder_json(&folder))
+                }),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// A file's identity and the content key its blocks are encrypted with.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_newFile<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    parent: jlong,
+    signer: jlong,
+    name: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let name = match get_string(env, &name) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                proton::registry::call(keyring as u64, |ring| {
+                    ring.new_file(handle_of(parent), handle_of(signer), &name)
+                        .map(|file| proton::new_file_json(&file))
+                }),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The detached signature an upload commits: `ManifestSignature` over the digests a revision declares.
 ///
 /// The digests cross as the base64 text the revision carries and the armor comes back as bytes, because the signature is

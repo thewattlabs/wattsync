@@ -32,7 +32,9 @@ use pgp::crypto::ecc_curve::ECCCurve;
 use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
+use crate::proton::contentkey::{new_content_key_with, ContentKey};
 use crate::proton::hierarchy::unlocked_key;
+use crate::proton::names::new_hash_key_with;
 use crate::proton::sealed::{detached_signature, seal, seal_signed};
 use crate::random::{fill_os_random, os_rng};
 
@@ -50,6 +52,30 @@ pub(crate) fn new_node_json(node: &NewNode) -> String {
         "nodePassphraseSignature": node.node_passphrase_signature,
     })
     .to_string()
+}
+
+/// A folder's identity and hash key, in the same envelope with one field added.
+#[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
+pub(crate) fn new_folder_json(folder: &NewFolder) -> String {
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&new_node_json(&folder.identity)).expect("a JSON object");
+    envelope["hashKey"] = serde_json::Value::String(folder.hash_key.clone());
+    envelope.to_string()
+}
+
+/// A file's identity, its content key and the two values that carry that key to its node.
+#[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
+pub(crate) fn new_file_json(file: &NewFile) -> String {
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&new_node_json(&file.identity)).expect("a JSON object");
+    envelope["contentKey"] = serde_json::json!({
+        "algorithm": file.content_key.algorithm,
+        "data": base64::engine::general_purpose::STANDARD.encode(file.content_key.data.as_slice()),
+    });
+    envelope["contentKeyPacket"] = serde_json::Value::String(file.content_key_packet.clone());
+    envelope["contentKeyPacketSignature"] =
+        serde_json::Value::String(file.content_key_packet_signature.clone());
+    envelope.to_string()
 }
 
 /// The user id every node key Proton creates carries.
@@ -105,6 +131,97 @@ pub(crate) fn new_node_with(
     signer: &SignedSecretKey,
     name: &str,
 ) -> Result<NewNode, CryptoError> {
+    Ok(identity_with(parent, signer, name)?.0)
+}
+
+/// A folder's identity together with the hash key its own children will be indexed under.
+///
+/// The two are generated in one call because the second needs the first's private half: the hash key is encrypted to the
+/// folder's own node key, and that key exists unlocked only while this call runs.
+pub struct NewFolder {
+    pub identity: NewNode,
+    /// `NodeHashKey`: the key the names below this folder hash under, encrypted to the folder's own key.
+    pub hash_key: String,
+}
+
+/// A file's identity together with the content key its blocks will be encrypted with.
+///
+/// Same reason as [`NewFolder`]: the content key is wrapped for the node key that is only unlocked in here. What the
+/// caller keeps is [NewFile::content_key] — the blocks of this revision are encrypted with it — while the packet and its
+/// signature are what the create request sends so that a later reader can recover the same key.
+pub struct NewFile {
+    pub identity: NewNode,
+    pub content_key: ContentKey,
+    /// `ContentKeyPacket`: the base64 PKESK that carries the content key to the node key.
+    pub content_key_packet: String,
+    /// `ContentKeyPacketSignature`: the node key's armored signature over the content key's own bytes.
+    pub content_key_packet_signature: String,
+}
+
+/// Generate a folder's identity and its own hash key under `parent_locked_key`.
+pub fn new_folder(
+    parent_locked_key: &[u8],
+    parent_passphrase: &[u8],
+    signer_locked_key: &[u8],
+    signer_passphrase: &[u8],
+    name: &str,
+) -> Result<NewFolder, CryptoError> {
+    let parent = unlocked_key(parent_locked_key, parent_passphrase)?;
+    let signer = unlocked_key(signer_locked_key, signer_passphrase)?;
+    new_folder_with(&parent, &signer, name)
+}
+
+/// [`new_folder`] with both keys already unlocked.
+pub(crate) fn new_folder_with(
+    parent: &SignedSecretKey,
+    signer: &SignedSecretKey,
+    name: &str,
+) -> Result<NewFolder, CryptoError> {
+    let (identity, node) = identity_with(parent, signer, name)?;
+    Ok(NewFolder {
+        identity,
+        hash_key: new_hash_key_with(&node)?,
+    })
+}
+
+/// Generate a file's identity and the content key its blocks are encrypted with.
+pub fn new_file(
+    parent_locked_key: &[u8],
+    parent_passphrase: &[u8],
+    signer_locked_key: &[u8],
+    signer_passphrase: &[u8],
+    name: &str,
+) -> Result<NewFile, CryptoError> {
+    let parent = unlocked_key(parent_locked_key, parent_passphrase)?;
+    let signer = unlocked_key(signer_locked_key, signer_passphrase)?;
+    new_file_with(&parent, &signer, name)
+}
+
+/// [`new_file`] with both keys already unlocked.
+pub(crate) fn new_file_with(
+    parent: &SignedSecretKey,
+    signer: &SignedSecretKey,
+    name: &str,
+) -> Result<NewFile, CryptoError> {
+    let (identity, node) = identity_with(parent, signer, name)?;
+    let content = new_content_key_with(&node)?;
+    Ok(NewFile {
+        identity,
+        content_key: content.key,
+        content_key_packet: content.packet_base64,
+        content_key_packet_signature: content.signature,
+    })
+}
+
+/// The identity of a node, with the key it was given: unlocked, and dropped when this call returns.
+///
+/// The generated key leaves this function only as armor, and the unlocked copy exists for the one caller that still has
+/// something to seal to it — a folder's hash key or a file's content key.
+fn identity_with(
+    parent: &SignedSecretKey,
+    signer: &SignedSecretKey,
+    name: &str,
+) -> Result<(NewNode, SignedSecretKey), CryptoError> {
     let passphrase = Zeroizing::new(random_passphrase());
     let node_key = generate_node_key(&passphrase)?;
 
@@ -112,19 +229,24 @@ pub(crate) fn new_node_with(
     let armored_passphrase = seal(passphrase.as_bytes(), parent, "a node's passphrase")?;
     let armored_passphrase_signature = detached_signature(passphrase.as_bytes(), signer)?;
 
-    Ok(NewNode {
-        name: armored_name,
-        node_key,
-        node_passphrase: armored_passphrase,
-        node_passphrase_signature: armored_passphrase_signature,
-    })
+    let unlocked = unlocked_key(node_key.as_bytes(), passphrase.as_bytes())?;
+
+    Ok((
+        NewNode {
+            name: armored_name,
+            node_key,
+            node_passphrase: armored_passphrase,
+            node_passphrase_signature: armored_passphrase_signature,
+        },
+        unlocked,
+    ))
 }
 
 /// A passphrase in the shape Proton's own client draws it: 32 random bytes, base64.
 ///
 /// Base64 rather than the raw bytes because a passphrase in this format has to survive being read as text by every client
 /// that unlocks the key — the SDK's own comment says the raw-bytes form waits on that.
-fn random_passphrase() -> String {
+pub(super) fn random_passphrase() -> String {
     let mut bytes = Zeroizing::new([0u8; 32]);
     fill_os_random(bytes.as_mut());
     base64::engine::general_purpose::STANDARD.encode(bytes.as_ref())
@@ -192,6 +314,25 @@ mod tests {
 
     fn signer() -> String {
         fixtures::signer_of(&fixtures::load("name"))
+    }
+
+    /// The key a generated node was given, unlocked the way a download unlocks it: through the folder that holds it and the
+    /// address key that signed its passphrase.
+    fn unlocked_through_parent(identity: &NewNode) -> SignedSecretKey {
+        let parent = unlocked_key(
+            parent_locked_key().as_bytes(),
+            parent_passphrase().as_bytes(),
+        )
+        .expect("the folder key must unlock");
+        let signer = crate::proton::public_key(signer().as_bytes()).expect("the signer must parse");
+        crate::proton::hierarchy::unlock_child_with(
+            &parent,
+            identity.node_key.as_bytes(),
+            identity.node_passphrase.as_bytes(),
+            identity.node_passphrase_signature.as_bytes(),
+            &signer,
+        )
+        .expect("the generated node must unlock through the folder it was created in")
     }
 
     fn node(name: &str) -> NewNode {
@@ -294,6 +435,103 @@ mod tests {
             .is_err(),
             "a passphrase signed by a key this node does not name must refuse the unlock rather than be ignored"
         );
+    }
+
+    #[test]
+    fn a_folders_hash_key_is_the_key_its_own_children_are_indexed_under() {
+        let folder = new_folder(
+            parent_locked_key().as_bytes(),
+            parent_passphrase().as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "lockedKey"]).as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "passphrase"]).as_bytes(),
+            "a-subfolder",
+        )
+        .expect("a folder must be generated");
+
+        let node = unlocked_through_parent(&folder.identity);
+
+        let hash_key =
+            crate::proton::names::decrypt_node_secret_with(&node, folder.hash_key.as_bytes())
+                .expect("a folder's own hash key must decrypt with the folder's key");
+
+        assert_eq!(
+            32,
+            base64::engine::general_purpose::STANDARD
+                .decode(String::from_utf8(hash_key.clone()).expect("the key is base64 text"))
+                .expect("the key decodes")
+                .len(),
+            "Proton draws the hash key as 32 random bytes in base64, so that it survives being read as text"
+        );
+
+        let other = new_folder(
+            parent_locked_key().as_bytes(),
+            parent_passphrase().as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "lockedKey"]).as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "passphrase"]).as_bytes(),
+            "another-subfolder",
+        )
+        .expect("a second folder must be generated");
+        assert_ne!(
+            folder.hash_key, other.hash_key,
+            "two folders that shared a hash key would make the same name hash the same way in both"
+        );
+    }
+
+    #[test]
+    fn a_files_content_key_is_the_one_its_packet_carries() {
+        let file = new_file(
+            parent_locked_key().as_bytes(),
+            parent_passphrase().as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "lockedKey"]).as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "passphrase"]).as_bytes(),
+            "wattsync-report.txt",
+        )
+        .expect("a file must be generated");
+
+        let node = unlocked_through_parent(&file.identity);
+
+        let unwrapped =
+            crate::proton::contentkey::unwrap_content_key_with(&node, &file.content_key_packet)
+                .expect(
+                "the packet an upload sends must unwrap to the key its blocks are encrypted with",
+            );
+
+        assert_eq!("aes256", unwrapped.algorithm);
+        assert_eq!(
+            file.content_key.data.as_slice(),
+            unwrapped.data.as_slice(),
+            "a download that unwraps this packet must find the key the upload encrypted with"
+        );
+    }
+
+    #[test]
+    fn a_block_encrypted_with_a_generated_content_key_is_one_the_same_key_reads() {
+        let file = new_file(
+            parent_locked_key().as_bytes(),
+            parent_passphrase().as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "lockedKey"]).as_bytes(),
+            fixtures::text(&fixtures::load("name"), &["address", "passphrase"]).as_bytes(),
+            "wattsync-report.txt",
+        )
+        .expect("a file must be generated");
+
+        let plaintext = b"hello world";
+        let block = crate::proton::encrypt_block(&file.content_key, plaintext)
+            .expect("a generated content key must encrypt a block");
+
+        let read = crate::proton::decrypt_block(&file.content_key, &block)
+            .expect("the key the packet carries must read the block back");
+        assert_eq!(plaintext.as_slice(), read.as_slice());
+
+        let node = unlocked_through_parent(&file.identity);
+        let public =
+            crate::proton::hierarchy::armor_unlocked(&node).expect("the node key must armor");
+        crate::proton::hierarchy::verify_passphrase_signature(
+            file.content_key_packet_signature.as_bytes(),
+            file.content_key.data.as_slice(),
+            &public,
+        )
+        .expect("the content key's signature must be the node key's over the key's own bytes");
     }
 
     #[test]

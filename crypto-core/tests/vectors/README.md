@@ -241,6 +241,15 @@ than merely parsed:
   verified. What the test in the crate can measure it does: the same four values are unlocked and read back through
   `unlock_child_key` and `decrypt_name`, which is the path a download takes, and two generated nodes share neither a
   passphrase nor a message.
+  The two values a node's *contents* are addressed by are generated the same way and accepted the same way. A file's
+  content key is a bare v3 PKESK signed by the node key, and `go-crypto`'s `packet.EncryptedKey.Decrypt` against the node
+  key unwraps it to the same 32 bytes the blocks were encrypted with — which is the check that matters, because this tree
+  also reads that field on the way back in; `gopenpgp`'s `VerifyDetached` accepts the signature over the key's own bytes
+  against the node key. A folder's hash key is 32 random bytes in base64, sealed to the folder's own key, and `gopenpgp`
+  decrypts it with that key while verifying the embedded signature, answering 44 characters that decode to 32 bytes. Both
+  were measured with a throwaway Go program against the recorded `name.json` parent and are not re-run by CI, for the same
+  reason the manifest and XAttr checks are not: the acceptance is that an implementation this tree does not share reads
+  what this tree writes.
 - `events.json` — `latestEventID` (what `/events/latest` answers) and `responses`, keyed by the cursor a client
   sends, each value one `DriveEvent` body. `Refresh` is how Proton says "your cursor is too old, walk the tree
   again", so the `"0"` entry is that answer rather than an error status.

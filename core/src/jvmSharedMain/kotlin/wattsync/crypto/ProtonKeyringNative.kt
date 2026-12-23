@@ -131,6 +131,28 @@ object ProtonKeyringNative {
         name: ByteArray,
     ): ByteArray?
 
+    /**
+     * A folder's identity and the hash key its own children will be indexed under.
+     *
+     * The hash key is sealed to the folder's own key inside the library, so it crosses as armor nothing here can read.
+     */
+    @JvmStatic external fun newFolder(
+        keyring: Long,
+        parent: Long,
+        signer: Long,
+        name: ByteArray,
+    ): ByteArray?
+
+    /**
+     * A file's identity, its content key and the two values that carry that key to the file's own node key.
+     */
+    @JvmStatic external fun newFile(
+        keyring: Long,
+        parent: Long,
+        signer: Long,
+        name: ByteArray,
+    ): ByteArray?
+
     @JvmStatic external fun signManifest(
         keyring: Long,
         signer: Long,

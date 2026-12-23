@@ -25,6 +25,31 @@ class ProtonNewNode(
 )
 
 /**
+ * A folder's identity and the key its own children's names are hashed under.
+ *
+ * The hash key is the one value a folder needs that a file does not: every name below it is indexed by an HMAC of itself
+ * under this key, so two folders hash the same name differently and the service cannot correlate them across a tree. It
+ * travels sealed to the folder's own key, which is why nothing here can read it — the folder, once created, is read back
+ * through [`ProtonKeyring.decryptXattr`]'s siblings in `ProtonDriveSource`.
+ */
+class ProtonNewFolder(val identity: ProtonNewNode, val hashKey: String)
+
+/**
+ * A file's identity, the content key its blocks are encrypted with, and the packet that carries that key to the file.
+ *
+ * [contentKey] is the only key material a write holds, because blocks are encrypted with it; [contentKeyPacket] and
+ * [contentKeyPacketSignature] are what the create request sends, so a later download recovers the same key from the file's
+ * node key rather than needing anything else.
+ */
+class ProtonNewFile(
+    val identity: ProtonNewNode,
+    val contentKey: ProtonContentKey,
+    val contentKeyPacket: String,
+    val contentKeyPacketSignature: String,
+)
+
+
+/**
  * What a revision says about its ciphertext.
  *
  * The modification time here is the real one — the API's own `ModifyTime` is the upload time — and the plaintext size,

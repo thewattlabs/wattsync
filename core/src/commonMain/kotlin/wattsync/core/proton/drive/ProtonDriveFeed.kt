@@ -2,6 +2,7 @@ package wattsync.core.proton.drive
 
 import kotlinx.serialization.json.jsonPrimitive
 import wattsync.core.paths.Paths
+import wattsync.core.proton.ProtonDriveNode
 import wattsync.core.proton.ProtonDriveSourceException
 import wattsync.core.proton.ProtonKeyException
 import wattsync.core.proton.ProtonNodeIndex
@@ -21,7 +22,10 @@ import wattsync.core.spi.ChangePage
  *
  * - Proton did not ask for a refresh. A stale cursor is a [ProtonDriveError.CursorInvalid] and is *thrown*, not answered
  *   as an empty page: an empty page would read as "nothing remains", and `BackupEngine` treats a refusal by forgetting
- *   the cursor and scanning instead.
+ *   the cursor and scanning instead. The refusal tells the connection that its picture of the tree is out of date, because
+ *   the run that follows scans — and a scan answered from what this run had already enumerated would confirm the very tree
+ *   the service has just said it changed. A page that came out incomplete says the same thing for the same reason: an
+ *   event about a folder this run cannot name is a folder it has not read, so the tree it holds is not the tree there is.
  * - Every event in it became a change. An event this client cannot place — a link whose parent folder is not in the run's
  *   index, an event type it does not know — makes the page a window rather than a statement about the whole subtree.
  * - More was not still `1` when the page budget ran out. Proton pages its log, so the feed follows `More` until the log
@@ -33,6 +37,7 @@ class ProtonDriveFeed(
     private val index: ProtonNodeIndex,
     private val volumeId: String,
     private val maxPages: Int = DEFAULT_MAX_PAGES,
+    private val onStaleTree: () -> Unit = {},
 ) : ChangeFeed {
 
     override suspend fun latestCursor(): String = transport.latestEventId(volumeId)
@@ -43,7 +48,12 @@ class ProtonDriveFeed(
         var pages = 0
         var complete = true
         while (true) {
-            val page = transport.events(volumeId, from)
+            val page = try {
+                transport.events(volumeId, from)
+            } catch (e: ProtonDriveError.CursorInvalid) {
+                onStaleTree()
+                throw e
+            }
             pages += 1
             for (event in page.events) {
                 val change = changeOf(event)
@@ -54,8 +64,14 @@ class ProtonDriveFeed(
                 }
             }
             from = page.eventId
-            if (page.more == 0) return ChangePage(from, changes, complete)
-            if (pages >= maxPages) return ChangePage(from, changes, complete = false)
+            if (page.more == 0) {
+                if (!complete) onStaleTree()
+                return ChangePage(from, changes, complete)
+            }
+            if (pages >= maxPages) {
+                onStaleTree()
+                return ChangePage(from, changes, complete = false)
+            }
         }
     }
 
@@ -65,10 +81,16 @@ class ProtonDriveFeed(
      * `null` is not an error: it is the honest answer for an event about a folder this run has not reached, and it turns
      * the page into a window. What must never happen is a *guessed* path, because a deletion at a guessed path deletes
      * something that was not deleted.
+     *
+     * What the page says is also what the run's index learns, and that is what makes an incremental run possible at all:
+     * the engine probes every path a page names, and a probe is a lookup in the index rather than a listing of the folder
+     * that holds it — so a created file that the index did not learn about would read as absent on both sides. Nothing is
+     * invented in the recording either: a node is placed at the path the event named, with the size and the kind the
+     * link's own body declares, which is exactly what enumerating the folder would have produced.
      */
     private fun changeOf(event: ProtonEventDto): Change? {
         val link = event.link ?: return null
-        return when (event.eventType) {
+        val change = when (event.eventType) {
             CREATED -> childPath(link)?.let { Change.Created(it) }
             UPDATED -> pathOf(link.linkId)?.let { Change.Updated(it) }
             DELETED -> pathOf(link.linkId)?.let { Change.Deleted(it) }
@@ -78,6 +100,26 @@ class ProtonDriveFeed(
                 Change.Moved(path = renamed, from = from)
             }
             else -> null
+        } ?: return null
+        record(change, link)
+        return change
+    }
+
+    /** Teaches the run's index what the page just said about one link. */
+    private fun record(change: Change, link: ProtonLinkDto) {
+        when (change) {
+            is Change.Created -> index.put(
+                ProtonDriveNode(
+                    path = change.path,
+                    isDirectory = link.isDirectory,
+                    sizeBytes = link.size,
+                    modifiedAtEpochMillis = null,
+                    uid = link.linkId,
+                ),
+            )
+            is Change.Updated -> index.node(change.path)?.let { index.put(it.copy(sizeBytes = link.size)) }
+            is Change.Deleted -> index.removeSubtree(change.path)
+            is Change.Moved -> index.nodeByUid(link.linkId)?.let { index.put(it.copy(path = change.path)) }
         }
     }
 

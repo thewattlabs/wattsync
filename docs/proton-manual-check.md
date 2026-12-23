@@ -164,6 +164,11 @@ around them are the reason the checks above are only about what a fixture cannot
   through `Backend` rather than only through the gateway's own calls. What it cannot drive is the change feed — the
   gateway records its own writes in the path index as it makes them, so an event about a node this run just changed has
   no path to land at — which is why those four cases are skipped there and measured in `ProtonDriveFeedTest` instead.
+- `ProtonDriveIncrementalRunTest` — the sync run that decides from Drive's event log: a create, a new revision, a trash
+  and a rename each propagate with no folder enumeration on the Proton side, a cursor too old to resume costs one
+  reconciliation scan and is incremental again after it, and a page that cannot place an event is refused rather than
+  acted on. What a live account would add is only whether Proton's own log reports those four the way the recorded and
+  derived pages do.
 - `MockProtonDriveServerTest` — the server itself: `x-pm-appversion` insisted on, a block served with the digest it
   declares, and the failure switches behaving.
 - `crypto-core`'s tests and the vectors under `crypto-core/tests/vectors/proton/` — every derivation against values

@@ -10,6 +10,7 @@ import wattsync.core.log.FileTransferLogStore
 import wattsync.core.log.NoOpDebugLog
 import wattsync.core.secrets.AndroidKeystoreSecretStore
 import wattsync.core.state.FileBackendPresetStore
+import wattsync.core.state.FileChangeCursorStore
 import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.PairRunLock
 
@@ -29,6 +30,12 @@ class AppServices private constructor(val context: Context) {
     val pairs = PairStore(context)
     val transferLog = FileTransferLogStore(File(context.filesDir, TRANSFER_LOG_FILE))
     val syncState = FileSyncStateStore(File(context.filesDir, SYNC_STATE_FILE))
+
+    /**
+     * Where each pair stands in each side's change log, so the run after a restart asks what changed instead of walking
+     * the tree again — which for Proton is the traversal its rules forbid.
+     */
+    val changeCursors = FileChangeCursorStore(File(context.filesDir, CHANGE_CURSORS_FILE))
     val presets = FileBackendPresetStore(File(context.filesDir, PRESETS_FILE))
     val runRecords = FileRunRecordStore(File(context.filesDir, RUN_RECORDS_FILE))
     val secrets = AndroidKeystoreSecretStore(context)
@@ -60,6 +67,7 @@ class AppServices private constructor(val context: Context) {
     companion object {
         const val TRANSFER_LOG_FILE = "transfer-log.jsonl"
         const val SYNC_STATE_FILE = "sync-state.json"
+        const val CHANGE_CURSORS_FILE = "change-cursors.json"
         const val LOCKS_DIR = "locks"
         const val DEBUG_DIR = "debug"
         const val DEBUG_LOG_FILE = "debug-log.jsonl"

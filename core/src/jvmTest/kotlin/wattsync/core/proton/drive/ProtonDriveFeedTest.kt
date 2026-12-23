@@ -169,6 +169,52 @@ class ProtonDriveFeedTest {
     }
 
     @Test
+    fun theFeedAsksTheAccountNothingUntilItIsAskedForAPage() = runTest {
+        val source = source()
+        val index = indexAlong(source)
+        val before = server.requests.size
+
+        val feed = ProtonDriveFeed(transport(), source, index, volumeId = "volume-1")
+
+        assertEquals(
+            before,
+            server.requests.size,
+            "the feed is pulled by a run: nothing here decides on its own to ask Proton anything",
+        )
+
+        feed.changes(cursor = "1")
+
+        assertTrue(server.requests.size > before, "and it asks when a run does")
+        assertEquals(
+            listOf("/drive/volumes/volume-1/events/1", "/drive/volumes/volume-1/events/2"),
+            server.requests.map { it.path }.takeLast(2),
+            "one page at a time, each from the cursor the one before answered",
+        )
+    }
+
+    @Test
+    fun aRefusedCursorTellsTheConnectionItsTreeIsStale() = runTest {
+        var stale = 0
+        val source = source()
+        val feed = ProtonDriveFeed(
+            transport(),
+            source,
+            indexAlong(source),
+            volumeId = "volume-1",
+            onStaleTree = { stale += 1 },
+        )
+
+        assertFailsWith<ProtonDriveError.CursorInvalid> { feed.changes(cursor = "0") }
+
+        assertEquals(
+            1,
+            stale,
+            "a cursor too old to resume means the tree this run holds is not the tree there is, so the scan that " +
+                "follows has to read the account rather than its own index",
+        )
+    }
+
+    @Test
     fun theLatestCursorIsTheVolumesNewestEvent() = runTest {
         val source = source()
 

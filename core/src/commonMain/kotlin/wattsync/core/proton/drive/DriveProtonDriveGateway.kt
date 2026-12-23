@@ -81,7 +81,13 @@ class DriveProtonDriveGateway(
         paths.root(root)
         resolver = paths
         source = opened
-        events = ProtonDriveFeed(transport, opened, index, volumeId = opened.volumeId)
+        events = ProtonDriveFeed(
+            transport,
+            opened,
+            index,
+            volumeId = opened.volumeId,
+            onStaleTree = { paths.root(rootLinkId) },
+        )
     }
 
     override suspend fun node(path: String): ProtonDriveNode? = resolver().resolve(path)

@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 use crate::error::CryptoError;
 use crate::proton::{
     self, armor_unlocked, fingerprint, parse_unlocked, public_key_of, unlocked_key, ContentKey,
-    ExtendedAttributes, NewNode, SignedPublicKey, SignedSecretKey,
+    ExtendedAttributes, NewFile, NewFolder, NewNode, SignedPublicKey, SignedSecretKey,
 };
 use crate::srp;
 
@@ -246,6 +246,38 @@ impl ProtonKeyring {
         let parent_key = self.key(parent)?;
         let signer_key = self.key(signer)?;
         super::node::new_node_with(&parent_key, &signer_key, name)
+    }
+
+    /// A folder's identity and the hash key its own children will be indexed under.
+    ///
+    /// [`ProtonKeyring::new_node`] plus the one value a folder needs that a file does not. Both are generated here because
+    /// the hash key is sealed to the folder's own key, which is unlocked only for the length of this call.
+    pub fn new_folder(
+        &self,
+        parent: KeyHandle,
+        signer: KeyHandle,
+        name: &str,
+    ) -> Result<NewFolder, CryptoError> {
+        let parent_key = self.key(parent)?;
+        let signer_key = self.key(signer)?;
+        super::node::new_folder_with(&parent_key, &signer_key, name)
+    }
+
+    /// A file's identity and the content key its blocks are encrypted with.
+    ///
+    /// The content key is the only key material a write needs to hold: the blocks of the revision are encrypted with it, and
+    /// the packet beside it is what lets a later reader recover the same key from the file's node key. It comes back as a
+    /// [`ContentKey`] rather than through a handle because the block cipher takes it by value — the same shape
+    /// [`ProtonKeyring::unwrap_content_key`] answers for a download.
+    pub fn new_file(
+        &self,
+        parent: KeyHandle,
+        signer: KeyHandle,
+        name: &str,
+    ) -> Result<NewFile, CryptoError> {
+        let parent_key = self.key(parent)?;
+        let signer_key = self.key(signer)?;
+        super::node::new_file_with(&parent_key, &signer_key, name)
     }
 
     /// Sign a revision's manifest with a key that is held: the detached signature an upload commits.
@@ -490,6 +522,47 @@ mod tests {
                 &signer,
             )
             .expect("the name a ring created must decrypt and verify")
+        );
+    }
+
+    #[test]
+    fn a_file_created_through_handles_carries_a_content_key_the_ring_unwraps() {
+        let names = vector("name");
+        let mut ring = ProtonKeyring::new();
+        let address = unlock_address(&mut ring, &names);
+        let parent = ring
+            .unlock(
+                text(&names, &["parent", "lockedKey"]).as_bytes(),
+                text(&names, &["parent", "passphrase"]).as_bytes(),
+            )
+            .expect("the folder key must unlock");
+
+        let file = ring
+            .new_file(parent, address, "wattsync-report.txt")
+            .expect("a file must be generated");
+
+        let node = ring
+            .unlock_child(
+                parent,
+                file.identity.node_key.as_bytes(),
+                file.identity.node_passphrase.as_bytes(),
+                file.identity.node_passphrase_signature.as_bytes(),
+                address,
+            )
+            .expect("the file a ring created must unlock the way a download unlocks it");
+
+        let unwrapped = ring
+            .unwrap_content_key(node, &file.content_key_packet)
+            .expect("the packet must unwrap to the key the blocks were encrypted with");
+        assert_eq!(file.content_key.data.as_slice(), unwrapped.data.as_slice());
+
+        let folder = ring
+            .new_folder(parent, address, "a-subfolder")
+            .expect("a folder must be generated");
+        assert!(
+            folder.hash_key.starts_with("-----BEGIN PGP MESSAGE-----"),
+            "a folder's hash key travels as a message its own key encrypts: {}",
+            folder.hash_key
         );
     }
 

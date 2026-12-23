@@ -137,6 +137,30 @@ class JniProtonKeyring : ProtonKeyring {
         throw ProtonKeyException(e.message ?: "a node's identity could not be generated", e)
     }
 
+    override fun newFolder(
+        parent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        name: String,
+    ): ProtonNewFolder = try {
+        val json = ProtonKeyringNative.newFolder(id, parent.value, signer.value, name.encodeToByteArray())
+            ?: throw ProtonKeyException("the identity of a new folder returned nothing")
+        ProtonKeyJson.newFolder(json.decodeToString())
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "a folder's identity could not be generated", e)
+    }
+
+    override fun newFile(
+        parent: ProtonKeyHandle,
+        signer: ProtonKeyHandle,
+        name: String,
+    ): ProtonNewFile = try {
+        val json = ProtonKeyringNative.newFile(id, parent.value, signer.value, name.encodeToByteArray())
+            ?: throw ProtonKeyException("the identity of a new file returned nothing")
+        ProtonKeyJson.newFile(json.decodeToString())
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "a file's identity could not be generated", e)
+    }
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray = try {
         ProtonKeyringNative.publicKeyArmor(id, handle.value)
             ?: throw ProtonKeyException("the public key of ${handle} returned nothing")

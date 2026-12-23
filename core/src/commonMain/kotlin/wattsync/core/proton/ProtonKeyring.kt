@@ -150,6 +150,22 @@ interface ProtonKeyring : AutoCloseable {
      */
     fun newNode(parent: ProtonKeyHandle, signer: ProtonKeyHandle, name: String): ProtonNewNode
 
+    /**
+     * A folder's identity and the hash key its own children will be indexed under.
+     *
+     * [newNode] plus the one value a folder needs that a file does not. Both are generated in one call because the hash
+     * key is sealed to the folder's own key, which exists unlocked only for the length of that call.
+     */
+    fun newFolder(parent: ProtonKeyHandle, signer: ProtonKeyHandle, name: String): ProtonNewFolder
+
+    /**
+     * A file's identity and the content key its blocks are encrypted with.
+     *
+     * Same call shape as [newFolder] and for the same reason: the content key is wrapped for the file's own key, which
+     * exists unlocked only while the file's identity is being made.
+     */
+    fun newFile(parent: ProtonKeyHandle, signer: ProtonKeyHandle, name: String): ProtonNewFile
+
     fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray
 
     fun fingerprint(handle: ProtonKeyHandle): String

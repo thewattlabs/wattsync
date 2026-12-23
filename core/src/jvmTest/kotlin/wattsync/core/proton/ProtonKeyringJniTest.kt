@@ -366,6 +366,78 @@ class ProtonKeyringJniTest {
     }
 
     @Test
+    fun aFileCreatedThroughHandlesCarriesTheContentKeyItsBlocksAreEncryptedWith() {
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(name)
+            val folder = ring.unlock(
+                name.text("parent", "lockedKey").encodeToByteArray(),
+                name.text("parent", "passphrase").encodeToByteArray(),
+            )
+
+            val file = ring.newFile(folder, signer, "wattsync-report.txt")
+
+            assertEquals(
+                "aes256",
+                file.contentKey.algorithm,
+                "the blocks of a revision are encrypted in the generation every client reads",
+            )
+            assertEquals(
+                32,
+                file.contentKey.data.size,
+                "an AES-256 content key is 32 bytes",
+            )
+            assertTrue(
+                file.contentKeyPacketSignature.startsWith("-----BEGIN PGP SIGNATURE-----"),
+                "a content-key signature travels as armor: ${file.contentKeyPacketSignature}",
+            )
+
+            val node = ring.unlockChild(
+                folder,
+                file.identity.nodeKey.encodeToByteArray(),
+                file.identity.nodePassphrase.encodeToByteArray(),
+                file.identity.nodePassphraseSignature.encodeToByteArray(),
+                signer,
+            )
+            val unwrapped = ring.unwrapContentKey(node, file.contentKeyPacket)
+
+            assertEquals(
+                file.contentKey.algorithm,
+                unwrapped.algorithm,
+                "a download that unwraps the packet must find the same cipher",
+            )
+            assertEquals(
+                file.contentKey.data.toList(),
+                unwrapped.data.toList(),
+                "a download that unwraps the packet must find the key the blocks were encrypted with",
+            )
+        }
+    }
+
+    @Test
+    fun aFolderCreatedThroughHandlesCarriesItsOwnHashKey() {
+        JniProtonKeyring().use { ring ->
+            val signer = ring.unlockAddress(name)
+            val folder = ring.unlock(
+                name.text("parent", "lockedKey").encodeToByteArray(),
+                name.text("parent", "passphrase").encodeToByteArray(),
+            )
+
+            val created = ring.newFolder(folder, signer, "a-subfolder")
+
+            assertTrue(
+                created.hashKey.startsWith("-----BEGIN PGP MESSAGE-----"),
+                "a folder's hash key travels as a message its own key encrypts: ${created.hashKey}",
+            )
+            assertNotEquals(
+                created.identity.encryptedName,
+                created.hashKey,
+                "the name and the hash key are two different messages",
+            )
+            assertEquals(2, ring.handleCount, "creating a folder adds nothing to the ring")
+        }
+    }
+
+    @Test
     fun noKeyringCallAnswersPrivateKeyMaterial() {
         val bytes = ProtonKeyring::class.java.methods
             .filter { it.returnType == ByteArray::class.java }

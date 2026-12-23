@@ -19,6 +19,8 @@ use sha2::Sha256;
 
 use crate::error::CryptoError;
 use crate::proton::hierarchy::{public_key, unlocked_key};
+use crate::proton::node::random_passphrase;
+use crate::proton::sealed::seal_signed;
 
 /// Decrypt a node name and check the signature that travels inside it.
 ///
@@ -63,12 +65,12 @@ pub(crate) fn decrypt_name_with(
     Ok(name)
 }
 
-/// A message a node key encrypts, with nothing signed inside it.
+/// A message a node key encrypts, and nothing this side needs to verify.
 ///
-/// A folder's `NodeHashKey` is the case: Proton encrypts the folder's own hash key to that folder's node key and signs
-/// nothing, because the hash key proves nothing on its own — it is only what makes two names in that folder hash the
-/// same way. So unlike a name or a passphrase there is nothing here to verify, and the check that matters is the one
-/// the decryption itself performs: only the folder's key can read it.
+/// A folder's `NodeHashKey` is the case: the folder's own hash key, encrypted to that folder's node key. Proton's client
+/// also signs it, with the same node key that reads it, so the signature says nothing the encryption did not already say —
+/// only the folder's owner holds that key, and the hash key proves nothing on its own, being just what makes two names in
+/// that folder hash the same way. This reads the value and ignores the signature for exactly that reason.
 pub fn decrypt_node_secret(
     encrypted: &[u8],
     node_locked_key: &[u8],
@@ -96,6 +98,17 @@ pub(crate) fn decrypt_node_secret_with(
     decrypted
         .as_data_vec()
         .map_err(|e| CryptoError::InvalidInput(format!("the secret holds no data: {e}")))
+}
+
+/// Generate the hash key a folder's own children will be indexed under.
+///
+/// The key is 32 random bytes drawn as Proton draws a passphrase — base64 text, so that a key that has to survive being
+/// read as text by every client does — and it is encrypted to the folder's *own* node key with that same key's signature
+/// inside the message, which is what `generateHashKey` does. Nothing else can read it, so the signature adds no authorship:
+/// it is written because Proton writes it, and [`decrypt_node_secret`] ignores it for the same reason.
+pub(crate) fn new_hash_key_with(node: &SignedSecretKey) -> Result<String, CryptoError> {
+    let hash_key = random_passphrase();
+    seal_signed(hash_key.as_bytes(), node, node, "a folder's own hash key")
 }
 
 /// The HMAC-SHA256 a name is indexed by, in the hex Proton stores it as.

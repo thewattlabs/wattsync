@@ -9,14 +9,19 @@
 //! rather than to an error, so a value that carried only the key would be half a fact. The bytes zeroize on drop and no
 //! `Debug` prints them.
 
-use pgp::composed::{PlainSessionKey, SignedSecretKey};
+use pgp::composed::{PlainSessionKey, RawSessionKey, SignedSecretKey};
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
-use pgp::packet::{Packet, PacketParser};
-use pgp::types::{DecryptionKey, EskType, Password, PkeskBytes};
+use pgp::packet::{Packet, PacketParser, PublicKeyEncryptedSessionKey};
+use pgp::ser::Serialize;
+use pgp::types::{DecryptionKey, EncryptionKey, EskType, KeyDetails, Password, PkeskBytes};
 use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
 use crate::proton::hierarchy::unlocked_key;
+use base64::Engine;
+
+use crate::proton::sealed::detached_signature;
+use crate::random::{fill_os_random, os_rng};
 
 /// A content key as `{"algorithm","data"}` JSON, the shape both bindings hand back.
 ///
@@ -26,7 +31,6 @@ use crate::proton::hierarchy::unlocked_key;
 /// caller holding only the bytes cannot tell which cipher they are for.
 #[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
 pub(crate) fn content_key_json(content_key: &ContentKey) -> String {
-    use base64::Engine;
     format!(
         "{{\"algorithm\":\"{}\",\"data\":\"{}\"}}",
         content_key.algorithm,
@@ -51,6 +55,88 @@ impl std::fmt::Debug for ContentKey {
             .field("length", &self.data.len())
             .finish()
     }
+}
+
+/// A content key generated for a file that does not exist yet.
+///
+/// Three values that belong to one choice: the key the blocks are encrypted with, the packet that carries it to the node
+/// key, and the node key's signature over the key's own bytes. The first stays for the length of the upload, the other two
+/// are what the create request carries.
+pub(crate) struct GeneratedContentKey {
+    pub(crate) key: ContentKey,
+    pub(crate) packet_base64: String,
+    pub(crate) signature: String,
+}
+
+/// Generate the content key a new file's blocks will be encrypted with.
+///
+/// Proton's `generateContentKey` with one difference that is deliberate: the session key is AES-256 in the v1 packet
+/// generation, because that is what this tree's blocks are written in and what every client in the field reads, while the
+/// current SDK would let the node key's preferences choose v2/AEAD. The signature is by the *node* key and covers the raw
+/// session key — not the packet — which is what the field's `ContentKeyPacketSignature` means.
+pub(crate) fn new_content_key_with(
+    node: &SignedSecretKey,
+) -> Result<GeneratedContentKey, CryptoError> {
+    let mut raw = Zeroizing::new(vec![0u8; SymmetricKeyAlgorithm::AES256.key_size()]);
+    fill_os_random(raw.as_mut_slice());
+    let session = RawSessionKey::from(raw.as_slice());
+
+    let packet_base64 = encrypted_packet(node, &session)?;
+    let signature = detached_signature(raw.as_slice(), node)?;
+
+    Ok(GeneratedContentKey {
+        key: ContentKey {
+            data: raw,
+            algorithm: algorithm_name(SymmetricKeyAlgorithm::AES256).to_string(),
+        },
+        packet_base64,
+        signature,
+    })
+}
+
+/// The base64 PKESK that carries `session` to whichever key of `node` can encrypt.
+///
+/// A bare session-key packet and nothing beside it: Proton's field holds one packet, and a reader unwraps it without ever
+/// seeing a message. The algorithm octet travels inside the encrypted value, which is why [`unwrap_content_key_with`] can
+/// tell a key of the wrong size from a key that is not this node's.
+fn encrypted_packet(
+    node: &SignedSecretKey,
+    session: &RawSessionKey,
+) -> Result<String, CryptoError> {
+    let mut rng = os_rng();
+    if node.primary_key.algorithm().can_encrypt() {
+        return packet_to_base64(&mut rng, session, node.primary_key.public_key());
+    }
+    for subkey in &node.secret_subkeys {
+        if subkey.key.algorithm().can_encrypt() {
+            return packet_to_base64(&mut rng, session, subkey.key.public_key());
+        }
+    }
+    Err(CryptoError::InvalidInput(
+        "the node key has no key that can encrypt, so a content key cannot be wrapped for it"
+            .to_string(),
+    ))
+}
+
+fn packet_to_base64<R: rand::CryptoRng + ?Sized, E: EncryptionKey>(
+    rng: &mut R,
+    session: &RawSessionKey,
+    recipient: &E,
+) -> Result<String, CryptoError> {
+    let packet = PublicKeyEncryptedSessionKey::from_session_key_v3(
+        rng,
+        session,
+        SymmetricKeyAlgorithm::AES256,
+        recipient,
+        false,
+    )
+    .map_err(|e| {
+        CryptoError::InvalidInput(format!("the content key packet cannot be built: {e}"))
+    })?;
+    let bytes = Packet::from(packet).to_bytes().map_err(|e| {
+        CryptoError::InvalidInput(format!("the content key packet does not serialise: {e}"))
+    })?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 /// Unwrap the content-key packet a file link carries.

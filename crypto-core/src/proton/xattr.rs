@@ -14,10 +14,21 @@ use std::collections::BTreeMap;
 use pgp::composed::{Message, SignedPublicKey, SignedSecretKey};
 use pgp::types::Password;
 use serde::{Deserialize, Serialize};
+use sha1::{Digest as _, Sha1};
 
 use crate::error::CryptoError;
 use crate::proton::hierarchy::{public_key, unlocked_key};
 use crate::proton::sealed::seal_signed;
+
+/// The plaintext digest a revision's attributes declare: the lowercase hex SHA-1 of the whole file.
+///
+/// `Digests.SHA1` is over the *plaintext*, block after block rather than per block, which is why this takes the file and
+/// not a block: `@protontech/drive-sdk`'s `UploadDigests` feeds every block into one digest and writes `bytesToHex`, and
+/// `go-proton-api`'s uploader sums the same way before putting the hex in the attributes. The XAttr is where the value
+/// is read from, so it is where the value is made.
+pub fn content_digest(plaintext: &[u8]) -> String {
+    hex::encode(Sha1::digest(plaintext))
+}
 
 /// What a revision says about its ciphertext.
 ///
@@ -250,6 +261,56 @@ mod tests {
         .expect("what this tree writes is what this tree reads");
 
         assert_eq!(written, read);
+    }
+
+    #[test]
+    fn the_plaintext_digest_is_the_sha1_of_the_whole_file() {
+        assert_eq!(
+            "a9993e364706816aba3e25717850c26c9cd0d89d",
+            content_digest(b"abc"),
+            "the published SHA-1 of abc, which is what the digest has to be before anything else about it matters"
+        );
+        assert_eq!(
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            content_digest(b""),
+            "an empty file is a file, and Proton's own attributes carry its digest"
+        );
+    }
+
+    #[test]
+    fn the_digest_a_sealed_attributes_carries_is_the_one_the_writer_computed() {
+        let vector = fixtures::load("xattr");
+        let plaintext = b"hello world";
+        let written = ExtendedAttributes {
+            common: ExtendedAttributesCommon {
+                modification_time: "2026-01-02T03:04:05.000Z".to_string(),
+                size_bytes: plaintext.len() as i64,
+                block_sizes: vec![plaintext.len() as i64],
+                digests: BTreeMap::from([("SHA1".to_string(), content_digest(plaintext))]),
+            },
+        };
+
+        let armor = written
+            .encrypt(
+                fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+                fixtures::text(&vector, &["address", "lockedKey"]).as_bytes(),
+                fixtures::text(&vector, &["address", "passphrase"]).as_bytes(),
+            )
+            .unwrap();
+        let read = ExtendedAttributes::decrypt(
+            armor.as_bytes(),
+            fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+            fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+            fixtures::signer_of(&vector).as_bytes(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed", read.common.digests["SHA1"],
+            "the hex a later download compares itself against"
+        );
+        assert_eq!(content_digest(plaintext), read.common.digests["SHA1"]);
     }
 
     #[test]

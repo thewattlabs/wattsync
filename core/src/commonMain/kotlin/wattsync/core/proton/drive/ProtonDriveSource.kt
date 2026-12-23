@@ -4,6 +4,9 @@ import wattsync.core.proton.ProtonDriveSourceException
 import wattsync.core.proton.ProtonKeyException
 import wattsync.core.proton.ProtonKeyHandle
 import wattsync.core.proton.ProtonKeyring
+import wattsync.core.proton.ProtonNewFile
+import wattsync.core.proton.ProtonNewFolder
+import wattsync.core.proton.ProtonNewNode
 import wattsync.core.proton.ProtonNodeEntry
 import wattsync.core.proton.ProtonNodeSource
 
@@ -26,6 +29,10 @@ import wattsync.core.proton.ProtonNodeSource
  *   never a recursive walk, because walking the tree for every call is the traversal Proton forbids.
  * - The split key is closed as soon as the root is unlocked, so nothing above the tree in use stays readable.
  *
+ * The same handles are what a write is made with: a node is created under the folder that holds it, so [newFile] and
+ * [newFolder] take the parent's uid and this class does the unlocking, and a folder this run created is remembered by
+ * [rememberFolder] for the same reason a listed one is — a write below it needs its key and it is in no listing yet.
+ *
  * What a listing does **not** answer yet is the real modification time and the plaintext size, both of which live in a
  * revision's extended attributes rather than on the link: the API's `ModifyTime` is the upload time, which is why
  * [ProtonNodeEntry.modifiedAtEpochMillis] is `null` here rather than a number that would be lie. Reading them means one
@@ -45,6 +52,8 @@ class ProtonDriveSource(
 
     private var shareVolumeId = ""
 
+    private var shareAddressId = ""
+
     /**
      * The volume [open] found for this share; empty until then.
      *
@@ -53,6 +62,15 @@ class ProtonDriveSource(
      * truth for it could only disagree.
      */
     val volumeId: String get() = shareVolumeId
+
+    /**
+     * The address an upload is charged to, from the same share body: `AddressID` is what
+     * [`ProtonDriveTransport.requestBlockUpload`] names in a block request.
+     *
+     * Read here rather than asked for again, because the share has already answered it and a write that fetched it
+     * separately could disagree with the share it is writing into.
+     */
+    val addressId: String get() = shareAddressId
 
     /**
      * A folder whose key is held: its link id, the key itself, and the `NodeHashKey` its children's names are hashed
@@ -83,6 +101,7 @@ class ProtonDriveSource(
             )
         }
         shareVolumeId = share.volumeId
+        shareAddressId = share.addressId
         val split = keyring.unlockChild(
             parent = signer,
             lockedKey = share.key.encodeToByteArray(),
@@ -110,6 +129,73 @@ class ProtonDriveSource(
         } catch (e: ProtonKeyException) {
             throw ProtonDriveSourceException("a name under $folderUid could not be hashed: ${e.message}", e)
         }
+    }
+
+    /**
+     * A file's identity, made under the folder [parentUid] and signed by this connection's address key.
+     *
+     * The write side of [children], and the same reason it is here rather than in a caller: the parent's key is what a
+     * new node is made under, and it never leaves this class. What comes back is what a create request sends —
+     * everything but the name hash, which is [nameHash]'s, and the content key packet's signature, which the library
+     * made with the file's own key.
+     */
+    fun newFile(parentUid: String, name: String): ProtonNewFile {
+        val parent = folders[parentUid] ?: throw notReached(parentUid)
+        return try {
+            keyring.newFile(parent.key, signer, name)
+        } catch (e: ProtonKeyException) {
+            throw ProtonDriveSourceException(
+                "a file named $name could not be created under $parentUid: ${e.message}",
+                e,
+            )
+        }
+    }
+
+    /**
+     * A folder's identity and the hash key its own children will be indexed under.
+     *
+     * The one value a folder needs that a file does not, and it is made here for [newFile]'s reason: the hash key is
+     * sealed to the folder's own key, which exists unlocked only for the length of the call.
+     */
+    fun newFolder(parentUid: String, name: String): ProtonNewFolder {
+        val parent = folders[parentUid] ?: throw notReached(parentUid)
+        return try {
+            keyring.newFolder(parent.key, signer, name)
+        } catch (e: ProtonKeyException) {
+            throw ProtonDriveSourceException(
+                "a folder named $name could not be created under $parentUid: ${e.message}",
+                e,
+            )
+        }
+    }
+
+    /**
+     * The key of a node that was just created, unlocked through the folder it was created in.
+     *
+     * A create request carries the node's key locked, so the only way back to it is the passphrase it was sealed with —
+     * which is exactly the walk a download makes, one step earlier. The caller closes the handle: what is needed is the
+     * length of one revision's attributes, not the run.
+     */
+    fun newNodeKey(parentUid: String, identity: ProtonNewNode): ProtonKeyHandle {
+        val parent = folders[parentUid] ?: throw notReached(parentUid)
+        return unlockChild(
+            parent.key,
+            identity.nodeKey,
+            identity.nodePassphrase,
+            identity.nodePassphraseSignature,
+            parentUid,
+        )
+    }
+
+    /**
+     * Records a folder this run created, so names below it can be hashed and children created in it.
+     *
+     * A created folder's key is not reachable from a listing — the service has not listed it yet — and a write below it
+     * would otherwise be refused with [notReached]. It is held the way a listed folder's is, for the run, because the
+     * hash key is a secret only its own key can open and hashing one name needs the key rather than the secret.
+     */
+    fun rememberFolder(parentUid: String, linkId: String, folder: ProtonNewFolder) {
+        folders[linkId] = Folder(linkId, newNodeKey(parentUid, folder.identity), folder.hashKey)
     }
 
     override suspend fun children(folderUid: String): List<ProtonNodeEntry> {
@@ -173,16 +259,25 @@ class ProtonDriveSource(
         )
     }
 
-    private fun unlockChild(parent: ProtonKeyHandle, link: ProtonLinkDto): ProtonKeyHandle = try {
+    private fun unlockChild(parent: ProtonKeyHandle, link: ProtonLinkDto): ProtonKeyHandle =
+        unlockChild(parent, link.nodeKey, link.nodePassphrase, link.nodePassphraseSignature, link.linkId)
+
+    private fun unlockChild(
+        parent: ProtonKeyHandle,
+        lockedKey: String,
+        encryptedPassphrase: String,
+        passphraseSignature: String,
+        linkId: String,
+    ): ProtonKeyHandle = try {
         keyring.unlockChild(
             parent = parent,
-            lockedKey = link.nodeKey.encodeToByteArray(),
-            encryptedPassphrase = link.nodePassphrase.encodeToByteArray(),
-            passphraseSignature = link.nodePassphraseSignature.encodeToByteArray(),
+            lockedKey = lockedKey.encodeToByteArray(),
+            encryptedPassphrase = encryptedPassphrase.encodeToByteArray(),
+            passphraseSignature = passphraseSignature.encodeToByteArray(),
             signer = signer,
         )
     } catch (e: ProtonKeyException) {
-        throw ProtonDriveSourceException("the key of ${link.linkId} could not be unlocked: ${e.message}", e)
+        throw ProtonDriveSourceException("the key of $linkId could not be unlocked: ${e.message}", e)
     }
 
     private fun hashKeyOf(link: ProtonLinkDto): String =

@@ -54,8 +54,8 @@
 //!   one detached-signature check they share.
 //! - `names` — a node's name, the hash key that indexes it, and the HMAC the service stores.
 //! - `contentkey` — the session key a revision's blocks are encrypted with and the packet a node key wraps it in.
-//! - `xattr` — what a revision says about its ciphertext, signed by the address key.
-//! - [`block`] — one content block, encrypted or decrypted and checked against its digest.
+//! - `xattr` — what a revision says about its ciphertext, signed by the address key, and the plaintext digest it declares.
+//! - [`block`] — one content block: encrypted or decrypted, its digest computed or checked.
 //! - [`manifest`] — the signature over the block digests that says who uploaded a revision.
 //! - `keyring` — the unlocked keys of a run, addressed by handle so no key travels to a caller.
 
@@ -69,7 +69,7 @@ mod node;
 mod sealed;
 mod xattr;
 
-pub use block::{decrypt_block, encrypt_block, verify_block};
+pub use block::{block_digest, decrypt_block, encrypt_block, verify_block};
 pub use contentkey::{unwrap_content_key, ContentKey};
 pub use hierarchy::{
     decrypt_node_passphrase, public_key_armor, unlock_child_key, verify_passphrase_signature,
@@ -78,7 +78,7 @@ pub use keyring::{registry, KeyHandle, ProtonKeyring};
 pub use manifest::{manifest_bytes, sign_manifest, verify_manifest};
 pub use names::{decrypt_name, decrypt_node_secret, lookup_hash};
 pub use node::{new_file, new_folder, new_node, NewFile, NewFolder, NewNode};
-pub use xattr::{ExtendedAttributes, ExtendedAttributesCommon};
+pub use xattr::{content_digest, ExtendedAttributes, ExtendedAttributesCommon};
 
 #[cfg(any(feature = "jni-bindings", feature = "wasm-bindings"))]
 pub(crate) use contentkey::content_key_json;

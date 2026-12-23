@@ -50,6 +50,16 @@ pub fn verify_block(declared_base64: &str, encrypted: &[u8]) -> Result<(), Crypt
     }
 }
 
+/// The digest a revision declares beside a block: the base64 SHA-256 of its ciphertext.
+///
+/// [`verify_block`]'s other half, and the only place this tree produces the value rather than checking it. A block is
+/// stored under the digest its upload declared, and that digest is the one the revision's manifest signature covers, so
+/// an upload that computed it one way and a download that checked it another would commit a file this client cannot
+/// read back.
+pub fn block_digest(encrypted: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(Sha256::digest(encrypted))
+}
+
 /// Decrypt one content block with the revision's content key.
 ///
 /// Both packet generations Proton's clients write are accepted, and which one a block is comes from the packet itself
@@ -335,6 +345,17 @@ mod tests {
 
         verify_block(declared(&file), &encrypted(&file))
             .expect("the fixture's block must match its own digest");
+    }
+
+    #[test]
+    fn the_digest_the_writer_produces_is_the_one_the_recorded_revision_declares() {
+        let file = file();
+
+        assert_eq!(
+            declared(&file),
+            block_digest(&encrypted(&file)),
+            "the ciphertext in the fixture is the one `gopenpgp` made, and Proton's own revision records its digest"
+        );
     }
 
     #[test]

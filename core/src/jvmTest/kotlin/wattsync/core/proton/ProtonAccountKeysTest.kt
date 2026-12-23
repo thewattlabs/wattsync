@@ -94,6 +94,9 @@ private class FakeProtonKeyring(
         signature: ByteArray,
     ): Unit = throw AssertionError("the joining never verifies a manifest")
 
+    override fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray =
+        throw AssertionError("the joining never signs a manifest")
+
     override fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray =
         throw AssertionError("the joining never asks for a public key")
 

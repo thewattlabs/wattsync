@@ -211,6 +211,21 @@ impl ProtonKeyring {
         proton::manifest::verify_manifest_with(digests_base64, manifest_signature, &signer_key)
     }
 
+    /// Sign a revision's manifest with a key that is held: the detached signature an upload commits.
+    ///
+    /// The mirror of [`ProtonKeyring::verify_manifest`], over the same value — the digests a revision declares, decoded and
+    /// concatenated in block order — so an upload and a download cannot drift apart in what they think is signed. Signing
+    /// is the one thing a keyring does that produces a secret rather than answering a question, and what it produces is a
+    /// signature: the key itself still does not leave the crate.
+    pub fn sign_manifest(
+        &self,
+        signer: KeyHandle,
+        digests_base64: &[&str],
+    ) -> Result<String, CryptoError> {
+        let signer_key = self.key(signer)?;
+        proton::manifest::sign_manifest_with(digests_base64, &signer_key)
+    }
+
     /// The armored public half of a key that is held, which is what a signature check takes.
     pub fn public_key_armor(&self, handle: KeyHandle) -> Result<Vec<u8>, CryptoError> {
         let key = self.key(handle)?;
@@ -360,6 +375,40 @@ mod tests {
         base64::engine::general_purpose::STANDARD
             .decode(text(vector, &["keySalt"]))
             .expect("the recorded salt is base64")
+    }
+
+    #[test]
+    fn a_manifest_signed_through_a_handle_is_one_the_same_key_verifies() {
+        let tree = vector("drive-tree");
+        let file = vector("file");
+        let digests: Vec<String> = file["Revision"]["Blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["Hash"].as_str().unwrap().to_string())
+            .collect();
+        let declared: Vec<&str> = digests.iter().map(String::as_str).collect();
+
+        let mut ring = ProtonKeyring::new();
+        let address = unlock_address(&mut ring, &tree);
+
+        let signature = ring
+            .sign_manifest(address, &declared)
+            .expect("an address key that signs is a key that can sign a manifest");
+
+        ring.verify_manifest(address, &declared, signature.as_bytes())
+            .expect("what this tree signs is what this tree verifies");
+
+        assert!(
+            ring.verify_manifest(address, &declared[1..], signature.as_bytes())
+                .is_err(),
+            "a signature over one manifest does not cover another"
+        );
+        assert_eq!(
+            1,
+            ring.len(),
+            "signing adds nothing to the ring: the key that signs is the key that is already held"
+        );
     }
 
     #[test]

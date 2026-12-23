@@ -1361,6 +1361,35 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_verifyManifest<'
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// The detached signature an upload commits: `ManifestSignature` over the digests a revision declares.
+///
+/// The digests cross as the base64 text the revision carries and the armor comes back as bytes, because the signature is
+/// what a request body holds. What a caller never sees is the key that made it.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_signManifest<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    signer: jlong,
+    digests: JObjectArray<'local, JString<'local>>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let digests = match get_strings(env, &digests) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let declared: Vec<&str> = digests.iter().map(String::as_str).collect();
+            respond_string(
+                env,
+                proton::registry::call(keyring as u64, |ring| {
+                    ring.sign_manifest(handle_of(signer), &declared)
+                }),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 #[no_mangle]
 pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_publicKeyArmor<'local>(
     mut unowned_env: EnvUnowned<'local>,

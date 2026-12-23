@@ -100,10 +100,12 @@ reads does not say where it sits. A file with a preview that downloads anyway wo
 ## What cannot be checked yet, because it is not built
 
 - **Uploads.** The write half of `DriveProtonDriveGateway` refuses with `ProtonDriveError.Unsupported` naming the
-  operation. The cipher is no longer the reason: `encrypt_block` writes a block the way `gopenpgp` does, and Proton's
-  own library reads it back (measured in both directions, see `crypto-core/tests/vectors/README.md`). What is missing
-  is the upload protocol around it — a revision draft, block uploads with the verification token, a manifest signature
-  of our own to commit — and a test against something other than a recorded server.
+  operation. Neither the cipher nor the signature is the reason any more: `encrypt_block` writes a block the way
+  `gopenpgp` does and Proton's own library reads it back, and `sign_manifest` produces the detached signature a commit
+  carries, which `gopenpgp` and `gpg` both accept (both measured in both directions, see
+  `crypto-core/tests/vectors/README.md`). What is missing is the upload protocol around them — a file and revision
+  draft, block uploads with their tokens, the `RevisionAttrs` XAttr, the commit — and a test against something other
+  than a recorded server.
 - **A revision with a thumbnail.** A download verifies the revision's `ManifestSignature` before it fetches a byte, which
   makes the author of a file part of what a download establishes. The one shape it refuses rather than verifies is a
   revision whose `Thumbnail` is set: the current Drive SDK covers the thumbnail's digest in the manifest it verifies, and

@@ -116,6 +116,16 @@ interface ProtonKeyring : AutoCloseable {
         signature: ByteArray,
     )
 
+    /**
+     * The detached signature an upload commits as a revision's `ManifestSignature`.
+     *
+     * The mirror of [verifyManifest] over the same value — the digests, decoded and concatenated in block order — so an
+     * upload and a download cannot disagree about what the signature covers. What comes back is armor, which is what the
+     * commit body carries; the key that made it stays inside the library, and this is the only call here that produces a
+     * secret rather than answering a question about one.
+     */
+    fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray
+
     fun publicKeyArmor(handle: ProtonKeyHandle): ByteArray
 
     fun fingerprint(handle: ProtonKeyHandle): String

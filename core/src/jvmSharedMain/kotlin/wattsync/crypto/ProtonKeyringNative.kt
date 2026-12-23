@@ -101,6 +101,17 @@ object ProtonKeyringNative {
     ): Boolean
 
     /**
+     * The digest a revision declares beside a block, computed over the ciphertext an upload is about to send.
+     *
+     * The writer's half of [verifyBlock]: Proton stores a block under the digest its upload declared, so the value is
+     * the library's to produce for the same reason it is the library's to check.
+     */
+    @JvmStatic external fun blockDigest(block: ByteArray): ByteArray?
+
+    /** The plaintext digest a revision's attributes declare: the hex SHA-1 of the whole file. */
+    @JvmStatic external fun contentDigest(plaintext: ByteArray): ByteArray?
+
+    /**
      * Whether a revision's `ManifestSignature` covers the digests its blocks declare.
      *
      * The digests cross as the base64 text the revision carries: the signed bytes are the decoded digests concatenated in

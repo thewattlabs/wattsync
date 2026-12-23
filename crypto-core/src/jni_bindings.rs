@@ -1620,3 +1620,43 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_lookupHash<'loca
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+/// The digest a revision declares beside a block, computed over the ciphertext an upload is about to send.
+///
+/// The writer's half of `verifyBlock`, and answered here for the same reason it is: Proton's block digest is the SHA-256
+/// of the ciphertext, which needs no key, and it belongs in the library with the crypto rather than in a Kotlin digest
+/// that could disagree with the reader's.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_blockDigest<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let block = match get_bytes(env, &block) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            to_jbyte_array(env, proton::block_digest(&block).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The plaintext digest a revision's attributes declare: the hex SHA-1 of the whole file.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_contentDigest<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    plaintext: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let plaintext = match get_bytes(env, &plaintext) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            to_jbyte_array(env, proton::content_digest(&plaintext).as_bytes())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}

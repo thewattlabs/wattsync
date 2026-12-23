@@ -106,6 +106,14 @@ class JniProtonKeyring : ProtonKeyring {
     override fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean =
         ProtonKeyringNative.verifyBlock(declaredDigest.encodeToByteArray(), encrypted)
 
+    override fun blockDigest(encrypted: ByteArray): String = text("a block's digest") {
+        ProtonKeyringNative.blockDigest(encrypted)
+    }
+
+    override fun contentDigest(plaintext: ByteArray): String = text("a file's plaintext digest") {
+        ProtonKeyringNative.contentDigest(plaintext)
+    }
+
     override fun verifyManifest(
         signer: ProtonKeyHandle,
         digests: List<String>,

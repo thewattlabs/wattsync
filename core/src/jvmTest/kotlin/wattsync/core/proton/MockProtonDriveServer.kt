@@ -71,6 +71,10 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     /** Serves block bytes that do not match the digest the fixture declares. */
     var corruptBlock: Boolean = false
 
+    private var createdFiles: Int = 0
+    private var createdFolders: Int = 0
+    private var draftRevisions: Int = 0
+
     /**
      * Links the children endpoint serves after the fixture's own, whatever their parent.
      *
@@ -181,20 +185,23 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * block it named; a commit is answered with the code Proton answers it with. Nothing is stored.
      */
     private fun write(method: String, path: String, request: Request): JsonObject? = when {
-        method == "POST" && Regex("/drive/shares/[^/]+/files").matches(path) -> buildJsonObject {
-            put(
-                "File",
-                buildJsonObject {
-                    put("ID", CREATED_FILE_ID)
-                    put("RevisionID", CREATED_REVISION_ID)
-                },
-            )
+        method == "POST" && Regex("/drive/shares/[^/]+/files").matches(path) -> {
+            val n = ++createdFiles
+            buildJsonObject {
+                put(
+                    "File",
+                    buildJsonObject {
+                        put("ID", "$CREATED_FILE-$n")
+                        put("RevisionID", "$CREATED_REVISION-$n")
+                    },
+                )
+            }
         }
         method == "POST" && Regex("/drive/shares/[^/]+/folders").matches(path) -> buildJsonObject {
-            put("Folder", buildJsonObject { put("ID", CREATED_FOLDER_ID) })
+            put("Folder", buildJsonObject { put("ID", "$CREATED_FOLDER-${++createdFolders}") })
         }
         method == "POST" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions").matches(path) -> buildJsonObject {
-            put("Revision", buildJsonObject { put("ID", DRAFT_REVISION_ID) })
+            put("Revision", buildJsonObject { put("ID", "$DRAFT_REVISION-${++draftRevisions}") })
         }
         method == "PUT" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
             buildJsonObject { put("Code", 1000) }
@@ -279,11 +286,22 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     }
 
     companion object {
-        /** The ids a create answers with, so a test asserts a client used the answer rather than a guess. */
-        const val CREATED_FILE_ID: String = "created-file"
-        const val CREATED_REVISION_ID: String = "created-revision"
-        const val CREATED_FOLDER_ID: String = "created-folder"
-        const val DRAFT_REVISION_ID: String = "draft-revision"
+        /**
+         * The prefixes a create answers with, so a test asserts a client used the answer rather than a guess.
+         *
+         * The answer to the *first* create of each kind is the constant itself, and later ones are numbered after it:
+         * a tree walked with more than one write in it — a folder, then a folder inside it — needs two answers it can
+         * tell apart, and a mock that answered one id twice would hide a client that kept the first.
+         */
+        const val CREATED_FILE: String = "created-file"
+        const val CREATED_REVISION: String = "created-revision"
+        const val CREATED_FOLDER: String = "created-folder"
+        const val DRAFT_REVISION: String = "draft-revision"
+
+        const val CREATED_FILE_ID: String = "$CREATED_FILE-1"
+        const val CREATED_REVISION_ID: String = "$CREATED_REVISION-1"
+        const val CREATED_FOLDER_ID: String = "$CREATED_FOLDER-1"
+        const val DRAFT_REVISION_ID: String = "$DRAFT_REVISION-1"
 
         /** Proton's header for the token that entitles the account to a block. */
         const val BLOCK_TOKEN_HEADER: String = "pm-storage-token"

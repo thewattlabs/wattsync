@@ -112,6 +112,23 @@ interface ProtonKeyring : AutoCloseable {
     fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean
 
     /**
+     * The digest an upload declares beside [encrypted]: the base64 SHA-256 [verifyBlock] checks a download against.
+     *
+     * This is the writer's half of [verifyBlock], and the reason both are here rather than one on each side of the
+     * boundary: a block is stored under the digest its upload declared and that digest is what the revision's manifest
+     * signature covers, so computing it anywhere but next to the check could commit a file this client cannot read back.
+     */
+    fun blockDigest(encrypted: ByteArray): String
+
+    /**
+     * The plaintext digest a revision's attributes declare: the lowercase hex SHA-1 of the whole file.
+     *
+     * Proton's `Digests.SHA1` is one digest over the file rather than one per block — block after block is fed into a
+     * single hash — so this takes the file and the name says so.
+     */
+    fun contentDigest(plaintext: ByteArray): String
+
+    /**
      * Check the signature a revision carries over its own block digests.
      *
      * The signed value is a *manifest*: the digests a revision declares, decoded and concatenated in block order, signed

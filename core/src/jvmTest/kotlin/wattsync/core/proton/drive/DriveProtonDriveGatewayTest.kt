@@ -3,6 +3,7 @@ package wattsync.core.proton.drive
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import java.io.File
+import kotlin.time.Instant
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -26,6 +28,7 @@ import wattsync.core.proton.JniProtonContentCipher
 import wattsync.core.proton.JniProtonKeyring
 import wattsync.core.proton.MockProtonDriveServer
 import wattsync.core.proton.ProtonDriveBackend
+import wattsync.core.proton.ProtonExtendedAttributes
 import wattsync.core.proton.ProtonIdentity
 import wattsync.core.proton.ProtonKeyException
 import wattsync.core.proton.ProtonKeyHandle
@@ -41,16 +44,26 @@ import wattsync.core.spi.metadataOrNull
  * The gateway over our own transport, driven through `ProtonDriveBackend` against the recorded server.
  *
  * This is the first time the whole stack is measured at once — backend, path resolver, index, source, transport, and the
- * native keyring — with nothing but the service faked. What the suite covers is the read half: the write half refuses
- * with an operation name until block encryption lands, and that refusal is itself tested.
+ * native keyring — with nothing but the service faked. The write half is measured the same way and against the same
+ * server: what a create, a revision and a folder actually send, and whether what they sent can be read back with the
+ * keys a download would use. What still refuses — removal and moving — says so with an operation name, and that refusal
+ * is tested too.
  */
 class DriveProtonDriveGatewayTest {
+
+    /** The address the fixture's keys belong to, so a write names the key that signed it. */
+    private val address = "wattsync@example.com"
 
     private lateinit var server: MockProtonDriveServer
     private lateinit var http: HttpClient
     private lateinit var ring: JniProtonKeyring
 
     private val identity = ProtonIdentity(semver = "0.1.0")
+
+    private val cipher = JniProtonContentCipher()
+
+    /** The instant every write in this suite claims, so the attributes it carries are comparable. */
+    private val writtenAt = Instant.parse("2026-12-23T12:00:00Z")
 
     private val tree = Json.parseToJsonElement(
         File(
@@ -111,8 +124,25 @@ class DriveProtonDriveGatewayTest {
         signer = signer(),
         shareId = "share-1",
         rootLinkId = "root-link",
-        cipher = JniProtonContentCipher(),
+        cipher = cipher,
+        signatureAddress = address,
+        now = { writtenAt },
     )
+
+    /**
+     * One node key from the recorded tree, unlocked with the passphrase the fixture carries.
+     *
+     * A write's own values are encrypted to the folder that holds them, so a test that wants to read them back needs that
+     * folder's key — the same handle the gateway holds, unlocked the same way.
+     */
+    private fun fixtureKey(linkId: String): ProtonKeyHandle {
+        val node = tree.getValue("nodes").jsonArray.map { it.jsonObject }
+            .first { it.getValue("linkID").jsonPrimitive.content == linkId }
+        return ring.unlock(
+            node.getValue("nodeKey").jsonPrimitive.content.encodeToByteArray(),
+            node.getValue("passphrase").jsonPrimitive.content.encodeToByteArray(),
+        )
+    }
 
     private suspend fun connectedBackend(): Pair<DriveProtonDriveGateway, ProtonDriveBackend> {
         val gateway = gateway()
@@ -178,24 +208,344 @@ class DriveProtonDriveGatewayTest {
     }
 
     @Test
-    fun theWriteHalfRefusesWithTheOperationItWasAskedFor() = runTest {
+    fun theWriteHalfThatNeedsTheTrashAndMoveRulesStillRefusesByName() = runTest {
         val (gateway, backend) = connectedBackend()
 
         for (refusal in listOf<suspend () -> Unit>(
-            { gateway.upload("photos/a.txt", byteArrayOf(1)) },
-            { gateway.createFolder("photos/new") },
             { gateway.remove("photos/wattsync-report.txt") },
             { gateway.move("photos/wattsync-report.txt", "photos/b.txt") },
+            { backend.delete("photos/wattsync-report.txt", recursive = false) },
+            { backend.move("photos/wattsync-report.txt", "photos/b.txt") },
         )) {
             val failure = assertFailsWith<ProtonDriveError.Unsupported> { refusal() }
             assertTrue(
-                failure.operation in setOf("upload", "createFolder", "remove", "move"),
+                failure.operation in setOf("remove", "move"),
                 "the refusal must name what was asked for: ${failure.operation}",
             )
         }
+    }
 
-        assertFailsWith<ProtonDriveError.Unsupported> {
+    @Test
+    fun aWriteCreatesAFileWhoseRevisionDownloadsBack() = runTest {
+        val (gateway, backend) = connectedBackend()
+        val content = "hello world".encodeToByteArray()
+
+        backend.write("photos/new.txt", content)
+
+        assertEquals(
+            listOf(
+                "/drive/shares/share-1/files",
+                "/drive/blocks",
+                "/upload/blocks/1",
+                "/drive/shares/share-1/files/created-file-1/revisions/created-revision-1",
+            ),
+            server.requests.map { it.path }.takeLast(4),
+            "a create names the link, asks where its blocks go, sends them, and only then commits",
+        )
+        assertEquals(MockProtonDriveServer.CREATED_FILE_ID, gateway.node("photos/new.txt")?.uid)
+        assertEquals(11L, gateway.node("photos/new.txt")?.sizeBytes)
+
+        val create = server.requestsTo("/drive/shares/share-1/files").single().jsonBody()
+        assertEquals("photos-link", create.getValue("ParentLinkID").jsonPrimitive.content)
+        assertEquals(address, create.getValue("SignatureAddress").jsonPrimitive.content)
+        assertTrue(
+            create.getValue("Hash").jsonPrimitive.content.matches(Regex("[0-9a-f]{64}")),
+            "the name is indexed by the hex digest the folder's hash key produces: ${create.getValue("Hash")}",
+        )
+
+        val blockRequest = server.requestsTo("/drive/blocks").single().jsonBody()
+        assertEquals("volume-1", blockRequest.getValue("VolumeID").jsonPrimitive.content)
+        assertEquals("address-1", blockRequest.getValue("AddressID").jsonPrimitive.content)
+        assertEquals(MockProtonDriveServer.CREATED_FILE_ID, blockRequest.getValue("LinkID").jsonPrimitive.content)
+        assertEquals(MockProtonDriveServer.CREATED_REVISION_ID, blockRequest.getValue("RevisionID").jsonPrimitive.content)
+        val declared = blockRequest.getValue("BlockList").jsonArray.map { it.jsonObject }
+        assertEquals(
+            listOf(1),
+            declared.map { it.getValue("Index").jsonPrimitive.int },
+            "an upload numbers its blocks from 1, as both clients Proton ships do",
+        )
+
+        val uploaded = server.uploadedBlocks.single()
+        assertEquals("upload-token-1", uploaded.token)
+        val payload = uploaded.blockPayload()
+        assertTrue(
+            ring.verifyBlock(declared.single().getValue("Hash").jsonPrimitive.content, payload),
+            "the bytes that were sent hash to the digest the upload declared",
+        )
+
+        val commit = server.requestsTo(
+            "/drive/shares/share-1/files/created-file-1/revisions/created-revision-1",
+        ).single()
+        assertEquals("PUT", commit.method)
+        val body = commit.jsonBody()
+        assertEquals(address, body.getValue("SignatureAddress").jsonPrimitive.content)
+        ring.verifyManifest(
+            signer = signer(),
+            digests = declared.map { it.getValue("Hash").jsonPrimitive.content },
+            signature = body.getValue("ManifestSignature").jsonPrimitive.content.encodeToByteArray(),
+        )
+
+        val photos = fixtureKey("photos-link")
+        try {
+            assertEquals(
+                "new.txt",
+                ring.decryptName(
+                    parent = photos,
+                    encryptedName = create.getValue("Name").jsonPrimitive.content.encodeToByteArray(),
+                    signer = signer(),
+                ),
+                "the service is told a name the folder's own key opens",
+            )
+
+            val nodeKey = ring.unlockChild(
+                parent = photos,
+                lockedKey = create.getValue("NodeKey").jsonPrimitive.content.encodeToByteArray(),
+                encryptedPassphrase = create.getValue("NodePassphrase").jsonPrimitive.content.encodeToByteArray(),
+                passphraseSignature = create.getValue("NodePassphraseSignature").jsonPrimitive.content.encodeToByteArray(),
+                signer = signer(),
+            )
+            try {
+                val attributes = ring.decryptXattr(
+                    node = nodeKey,
+                    encryptedXattr = body.getValue("XAttr").jsonPrimitive.content.encodeToByteArray(),
+                    signer = signer(),
+                )
+                assertEquals(11L, attributes.sizeBytes)
+                assertEquals(listOf(11L), attributes.blockSizes)
+                assertEquals(
+                    "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed",
+                    attributes.digests.getValue("SHA1"),
+                    "the attributes carry the plaintext digest of what was written",
+                )
+                assertEquals(writtenAt.toString(), attributes.modificationTime)
+
+                val contentKey = ring.unwrapContentKey(
+                    nodeKey,
+                    create.getValue("ContentKeyPacket").jsonPrimitive.content,
+                )
+                assertContentEquals(
+                    content,
+                    cipher.decryptBlock(contentKey, payload),
+                    "the block was encrypted with the key the create advertised, so a download opens it",
+                )
+            } finally {
+                ring.close(nodeKey)
+            }
+        } finally {
+            ring.close(photos)
+        }
+    }
+
+    /**
+     * The attributes the last commit sealed, opened the way a download opens them.
+     *
+     * A revision's `XAttr` is encrypted to the file's own key and signed by the address key, so reading it back needs
+     * both: the created node's key out of the folder that holds it, and the signer. That is the whole check — a value
+     * this test can read is a value a later download can read.
+     */
+    private fun attributesOfTheCommit(create: JsonObject, commit: JsonObject): ProtonExtendedAttributes {
+        val parent = fixtureKey("photos-link")
+        try {
+            val nodeKey = ring.unlockChild(
+                parent = parent,
+                lockedKey = create.getValue("NodeKey").jsonPrimitive.content.encodeToByteArray(),
+                encryptedPassphrase = create.getValue("NodePassphrase").jsonPrimitive.content.encodeToByteArray(),
+                passphraseSignature = create.getValue("NodePassphraseSignature").jsonPrimitive.content.encodeToByteArray(),
+                signer = signer(),
+            )
+            try {
+                return ring.decryptXattr(
+                    node = nodeKey,
+                    encryptedXattr = commit.getValue("XAttr").jsonPrimitive.content.encodeToByteArray(),
+                    signer = signer(),
+                )
+            } finally {
+                ring.close(nodeKey)
+            }
+        } finally {
+            ring.close(parent)
+        }
+    }
+
+    @Test
+    fun aWriteCutsThePlaintextIntoBlocksOfFourMebibytes() = runTest {
+        val (_, backend) = connectedBackend()
+        val content = ByteArray(ProtonDriveUpload.BLOCK_SIZE + 1000) { index -> (index % 251).toByte() }
+
+        backend.write("photos/big.bin", content)
+
+        val declared = server.requestsTo("/drive/blocks").single().jsonBody()
+            .getValue("BlockList").jsonArray.map { it.jsonObject }
+        assertEquals(
+            listOf(1, 2),
+            declared.map { it.getValue("Index").jsonPrimitive.int },
+            "4 MiB and a little is two blocks, numbered from 1 as Proton's own clients number them",
+        )
+        for ((position, uploaded) in server.uploadedBlocks.sortedBy { it.index }.withIndex()) {
+            assertTrue(
+                ring.verifyBlock(declared[position].getValue("Hash").jsonPrimitive.content, uploaded.blockPayload()),
+                "block ${uploaded.index} arrived as the digest its request declared",
+            )
+        }
+
+        val attributes = attributesOfTheCommit(
+            server.requestsTo("/drive/shares/share-1/files").single().jsonBody(),
+            server.requestsTo("/drive/shares/share-1/files/created-file-1/revisions/created-revision-1")
+                .single().jsonBody(),
+        )
+        assertEquals(
+            listOf(ProtonDriveUpload.BLOCK_SIZE.toLong(), 1000L),
+            attributes.blockSizes,
+            "the layout the attributes declare is the cut the blocks were made with",
+        )
+        assertEquals((ProtonDriveUpload.BLOCK_SIZE + 1000).toLong(), attributes.sizeBytes)
+    }
+
+    @Test
+    fun aWriteOfNothingIsAFileWithNoBlocks() = runTest {
+        val (_, backend) = connectedBackend()
+
+        backend.write("photos/empty.txt", ByteArray(0))
+
+        assertTrue(
+            server.requestsTo("/drive/blocks").isEmpty(),
+            "an empty file asks for no block place, as the SDK's own chunk count does",
+        )
+        assertTrue(server.uploadedBlocks.isEmpty())
+        val create = server.requestsTo("/drive/shares/share-1/files").single().jsonBody()
+        val commit = server.requestsTo(
+            "/drive/shares/share-1/files/created-file-1/revisions/created-revision-1",
+        ).single().jsonBody()
+        val attributes = attributesOfTheCommit(create, commit)
+        assertEquals(0L, attributes.sizeBytes)
+        assertTrue(attributes.blockSizes.isEmpty(), "no blocks, no sizes: ${attributes.blockSizes}")
+        assertEquals(
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            attributes.digests.getValue("SHA1"),
+            "the digest of nothing, which is what a download of an empty file compares against",
+        )
+        ring.verifyManifest(
+            signer = signer(),
+            digests = emptyList(),
+            signature = commit.getValue("ManifestSignature").jsonPrimitive.content.encodeToByteArray(),
+        )
+    }
+
+    @Test
+    fun aWriteOverAnExistingFileIsANewRevisionOfTheSameLink() = runTest {
+        val (gateway, backend) = connectedBackend()
+        val content = "hello world".encodeToByteArray()
+
+        backend.write("photos/wattsync-report.txt", content)
+
+        assertTrue(
+            server.requestsTo("/drive/shares/share-1/files").isEmpty(),
+            "an existing file is revised rather than created a second time at one name",
+        )
+        val draft = server.requestsTo("/drive/shares/share-1/files/report-link/revisions").single()
+        assertEquals("POST", draft.method)
+        assertEquals(
+            "revision-1",
+            draft.jsonBody().getValue("CurrentRevisionID").jsonPrimitive.content,
+            "the new revision names the one it supersedes, which is what makes the update atomic",
+        )
+        assertEquals(
+            1,
+            server.requestsTo("/drive/shares/share-1/files/report-link/revisions/draft-revision-1").size,
+            "the commit goes to the draft the service answered",
+        )
+        assertEquals("report-link", gateway.node("photos/wattsync-report.txt")?.uid)
+
+        val nodeKey = fixtureKey("report-link")
+        try {
+            val contentKey = ring.unwrapContentKey(
+                nodeKey,
+                server.fixtures.linkAt("report-link")!!.getValue("FileProperties").jsonObject
+                    .getValue("ContentKeyPacket").jsonPrimitive.content,
+            )
+            assertContentEquals(
+                content,
+                cipher.decryptBlock(contentKey, server.uploadedBlocks.single().blockPayload()),
+                "a new revision is encrypted with the content key the file already had, or its earlier versions " +
+                    "would stop opening",
+            )
+        } finally {
+            ring.close(nodeKey)
+        }
+    }
+
+    @Test
+    fun aWriteTheServiceRefusesRecordsNothing() = runTest {
+        val (gateway, backend) = connectedBackend()
+        server.failNextStatus = 404
+
+        assertFailsWith<ProtonDriveError.NotFound> {
             backend.write("photos/new.txt", byteArrayOf(1))
+        }
+
+        assertNull(gateway.node("photos/new.txt"), "nothing is recorded before the service has answered")
+        assertFalse(backend.exists("photos/new.txt"))
+    }
+
+    @Test
+    fun aFolderIsCreatedUnderTheFolderThatHoldsItAndCanBeWrittenInto() = runTest {
+        val (_, backend) = connectedBackend()
+
+        backend.createDirectory("photos/album/2024")
+
+        val creates = server.requestsTo("/drive/shares/share-1/folders")
+        assertEquals(2, creates.size, "each missing level is one create")
+        assertEquals("photos-link", creates[0].jsonBody().getValue("ParentLinkID").jsonPrimitive.content)
+        assertEquals(
+            MockProtonDriveServer.CREATED_FOLDER_ID,
+            creates[1].jsonBody().getValue("ParentLinkID").jsonPrimitive.content,
+            "the second level is created in the first, whose id the service answered rather than one the client guessed",
+        )
+        assertTrue(
+            creates.all { create ->
+                create.jsonBody().getValue("NodeHashKey").jsonPrimitive.content
+                    .startsWith("-----BEGIN PGP MESSAGE-----")
+            },
+            "a folder is created with the hash key its own children are indexed under",
+        )
+        assertTrue(backend.metadata("photos/album/2024").isDirectory)
+
+        backend.write("photos/album/inside.txt", "hello world".encodeToByteArray())
+
+        assertEquals(
+            MockProtonDriveServer.CREATED_FOLDER_ID,
+            server.requestsTo("/drive/shares/share-1/files").single().jsonBody()
+                .getValue("ParentLinkID").jsonPrimitive.content,
+            "a file is written into a folder this run created, which needs that folder's key rather than a listing",
+        )
+    }
+
+    @Test
+    fun aFolderThatIsAlreadyThereIsAnsweredRatherThanCreatedAgain() = runTest {
+        val (gateway, _) = connectedBackend()
+
+        gateway.createFolder("photos")
+        gateway.createFolder("photos/album")
+        gateway.createFolder("photos/album")
+
+        assertEquals(
+            1,
+            server.requestsTo("/drive/shares/share-1/folders").size,
+            "a path that already holds a folder is the tree the caller asked for",
+        )
+        assertTrue(gateway.node("photos/album")?.isDirectory == true)
+    }
+
+    @Test
+    fun aWriteIntoAFolderThatIsNotThereIsRefusedRatherThanGuessedAt() = runTest {
+        val (gateway, _) = connectedBackend()
+
+        assertFailsWith<ProtonDriveError.NotFound> { gateway.upload("nowhere/a.txt", byteArrayOf(1)) }
+        assertFailsWith<ProtonDriveError.NotFound> { gateway.createFolder("nowhere/album") }
+        assertFailsWith<ProtonDriveError.Malformed> { gateway.upload("photos", byteArrayOf(1)) }
+        assertFailsWith<ProtonDriveError.Malformed> { gateway.createFolder("photos/wattsync-report.txt") }
+        assertFailsWith<ProtonDriveError.Malformed> {
+            gateway.upload("photos/wattsync-report.txt/deeper.txt", byteArrayOf(1))
         }
     }
 
@@ -427,7 +777,8 @@ class DriveProtonDriveGatewayTest {
                 signer = signer(),
                 shareId = "share-1",
                 rootLinkId = "root-link",
-                cipher = JniProtonContentCipher(),
+                cipher = cipher,
+                signatureAddress = address,
             )
 
             val failure = assertFailsWith<ProtonDriveError.Malformed> { broken.connect() }
@@ -450,7 +801,8 @@ class DriveProtonDriveGatewayTest {
             signer = signer,
             shareId = "share-1",
             rootLinkId = "root-link",
-            cipher = JniProtonContentCipher(),
+            cipher = cipher,
+            signatureAddress = address,
         )
 
         assertFailsWith<ProtonKeyException> { broken.connect() }

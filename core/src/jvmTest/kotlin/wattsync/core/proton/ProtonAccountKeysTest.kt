@@ -94,6 +94,12 @@ private class FakeProtonKeyring(
     override fun verifyBlock(declaredDigest: String, encrypted: ByteArray): Boolean =
         throw AssertionError("the joining never checks a block")
 
+    override fun blockDigest(encrypted: ByteArray): String =
+        throw AssertionError("the joining never digests a block")
+
+    override fun contentDigest(plaintext: ByteArray): String =
+        throw AssertionError("the joining never digests a file")
+
     override fun verifyManifest(
         signer: ProtonKeyHandle,
         digests: List<String>,

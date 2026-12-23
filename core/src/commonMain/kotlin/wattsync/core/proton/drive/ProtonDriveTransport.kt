@@ -1,12 +1,20 @@
 package wattsync.core.proton.drive
 
 import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.contentType
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
@@ -42,8 +50,15 @@ import wattsync.core.paths.Paths
  * renewed once and the request is sent again, and a renewal that cannot happen (or a second refusal) is
  * [ProtonDriveError.InvalidSession]. That used to live in the SDK's host half, which #117 deleted.
  *
- * What is *not* here is as deliberate: no decryption (the keyring does that), no path bookkeeping (`ProtonPathResolver`
- * does that), no writes yet (they land with the gateway that needs them), and no state beyond the client it was given.
+ * The writes keep one rule the reads do not need: a request that carries a body is never replayed. The `401` rule above
+ * renews the session and sends the request again, which is right for a listing and wrong for an upload — the bytes are
+ * already on their way, and a replay would store a block twice or commit a revision to a session Proton has just
+ * refused. So a body-bearing request whose answer is `401` is refused as [ProtonDriveError.InvalidSession] rather than
+ * repeated, and only the reads are [replayable].
+ *
+ * What is *not* here is as deliberate: no decryption (the keyring does that), no key or name construction (an upload
+ * arrives with every value already built), no path bookkeeping (`ProtonPathResolver` does that), no decision about *when*
+ * a write happens (`DriveProtonDriveGateway` and its rules own that), and no state beyond the client it was given.
  */
 class ProtonDriveTransport(
     private val http: HttpClient,
@@ -63,6 +78,17 @@ class ProtonDriveTransport(
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
+    }
+
+    /**
+     * The writer's JSON, beside the reader's above.
+     *
+     * A request writes every field it has, because Proton distinguishes an absent key from an explicit `null` in the
+     * places an upload names its signer and its content-key signature: a body whose fields an encoder default dropped
+     * would be a body this client did not mean to send.
+     */
+    private val outgoing = Json {
+        encodeDefaults = true
     }
 
     /** The API root without its trailing slash, so a path can be appended as it is written. */
@@ -184,6 +210,151 @@ class ProtonDriveTransport(
             )
         }
         return page
+    }
+
+    /**
+     * Create a file and the draft revision its blocks are uploaded into.
+     *
+     * Everything encrypted arrives already encrypted: the name, the node key and its passphrase, the content-key packet,
+     * and the signatures over the two the service checks. A transport that made any of them would be a second place a
+     * file's identity is decided, so it carries values rather than producing them. The answer names the draft revision
+     * that [requestBlockUpload] and [commitRevision] are then addressed with.
+     */
+    suspend fun createFile(shareId: String, request: ProtonCreateFileDto): ProtonCreatedFileDto {
+        val path = sharePath(shareId, "/files")
+        val answer = write(path, HttpMethod.Post, request, ProtonCreateFileDto.serializer())
+        return decode(answer, CreatedFileEnvelope.serializer(), path).file
+    }
+
+    /**
+     * Create a folder, with the hash key its own children's names are indexed by.
+     *
+     * `NodeHashKey` is the one value a folder needs that a file does not: names in it hash under a secret its key
+     * carries, so creating a folder is what makes the names below it comparable.
+     */
+    suspend fun createFolder(shareId: String, request: ProtonCreateFolderDto): String {
+        val path = sharePath(shareId, "/folders")
+        val answer = write(path, HttpMethod.Post, request, ProtonCreateFolderDto.serializer())
+        return decode(answer, CreatedFolderEnvelope.serializer(), path).folder.linkId
+    }
+
+    /**
+     * Open a draft revision on a file that already exists.
+     *
+     * This is what makes an update an update rather than a second file at the same name: two links telling the same
+     * story is a tree where every later lookup answers with whichever one the service happens to list first.
+     */
+    suspend fun createRevision(shareId: String, fileId: String, request: ProtonCreateRevisionDto): String {
+        val path = filePath(shareId, fileId, "/revisions")
+        val answer = write(path, HttpMethod.Post, request, ProtonCreateRevisionDto.serializer())
+        return decode(answer, RevisionEnvelope.serializer(), path).revision.revisionId
+    }
+
+    /**
+     * Ask the service where a draft revision's blocks may be put.
+     *
+     * One link per block, each with its own token and its own index: the storage host is not the API host, and the token
+     * is the only thing that entitles this account to write a byte there.
+     */
+    suspend fun requestBlockUpload(request: ProtonRequestUploadDto): List<ProtonBlockUploadLinkDto> {
+        val path = BLOCK_UPLOAD_REQUEST_PATH
+        return decode(
+            write(path, HttpMethod.Post, request, ProtonRequestUploadDto.serializer()),
+            BlockUploadEnvelope.serializer(),
+            path,
+        ).links
+    }
+
+    /**
+     * Store one block's ciphertext where [link] says.
+     *
+     * The body is `multipart/form-data` with a single `Block` field named `blob`, which is the shape Proton's own
+     * clients send and the storage host accepts. Nothing checks the bytes against a digest here: the digest is declared
+     * when the block's place is requested and covered by the manifest that [commitRevision] commits, so the check
+     * belongs to whoever reads the file back.
+     */
+    suspend fun uploadBlock(link: ProtonBlockUploadLinkDto, ciphertext: ByteArray) {
+        call(
+            path = link.bareUrl,
+            replayable = false,
+            read = { response -> response.bodyAsText() },
+        ) { session ->
+            http.request(absolute(link.bareUrl)) {
+                method = HttpMethod.Post
+                sessionHeaders(session)
+                header(BLOCK_TOKEN_HEADER, link.token)
+                setBody(
+                    MultiPartFormDataContent(
+                        formData {
+                            append(
+                                "Block",
+                                ciphertext,
+                                Headers.build {
+                                    append(HttpHeaders.ContentType, ContentType.Application.OctetStream.toString())
+                                    append(HttpHeaders.ContentDisposition, "filename=\"blob\"")
+                                },
+                            )
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Commit a draft revision, which makes it the file's active one.
+     *
+     * Everything that says what the file *is* travels here: the manifest signature over the block digests, the sealed
+     * extended attributes carrying the plaintext size and layout, and the address that made both. Until this answers the
+     * revision is a draft and the file still reads as its previous version, which is why nothing is recorded on this
+     * side before the service has answered.
+     */
+    suspend fun commitRevision(
+        shareId: String,
+        fileId: String,
+        revisionId: String,
+        request: ProtonCommitRevisionDto,
+    ) {
+        write(
+            revisionPath(shareId, fileId, revisionId),
+            HttpMethod.Put,
+            request,
+            ProtonCommitRevisionDto.serializer(),
+        )
+    }
+
+    /** A share-scoped path, which is the root every read and write below hangs from. */
+    private fun sharePath(shareId: String, suffix: String): String =
+        "/drive/shares/${Paths.percentEncodeSegment(shareId)}$suffix"
+
+    private fun filePath(shareId: String, fileId: String, suffix: String): String =
+        sharePath(shareId, "/files/${Paths.percentEncodeSegment(fileId)}$suffix")
+
+    private fun revisionPath(shareId: String, fileId: String, revisionId: String): String =
+        filePath(shareId, fileId, "/revisions/${Paths.percentEncodeSegment(revisionId)}")
+
+    /**
+     * One body-bearing request, answered as the text the service sent.
+     *
+     * The body is written with [outgoing] rather than the reader's JSON, and the request is not [replayable]: see the
+     * class documentation for why a write is never sent twice.
+     */
+    private suspend fun <B> write(
+        path: String,
+        method: HttpMethod,
+        body: B,
+        bodySerializer: KSerializer<B>,
+    ): String = call(
+        path = path,
+        replayable = false,
+        read = { response -> response.bodyAsText() },
+    ) { session ->
+        http.request("$origin$path") {
+            this.method = method
+            sessionHeaders(session)
+            contentType(ContentType.Application.Json)
+            setBody(outgoing.encodeToString(bodySerializer, body))
+        }
     }
 
     private suspend fun <T> get(path: String, serializer: KSerializer<T>): T = call(
@@ -315,6 +486,9 @@ class ProtonDriveTransport(
 
         /** Proton's header for the token that entitles the account to a block. */
         const val BLOCK_TOKEN_HEADER: String = "pm-storage-token"
+
+        /** Where a draft revision asks for places to put its blocks; unversioned in Proton's own API. */
+        private const val BLOCK_UPLOAD_REQUEST_PATH: String = "/drive/blocks"
 
         private const val TOO_MANY_REQUESTS = 429
         private const val UNAUTHORIZED = 401

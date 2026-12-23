@@ -64,6 +64,23 @@ abstract class BackendConformance {
         assertEquals(0L, backend.metadata("empty.bin").sizeBytes)
     }
 
+    /**
+     * The smallest file there is, written and read back.
+     *
+     * One byte is the case every "empty is special" branch gets wrong in the other direction: an empty file is no blocks
+     * at all, and a backend that reused that branch for a length of one would answer nothing. The size it reports has to
+     * be the one byte too, because a length is what a comparison decides with.
+     */
+    @Test
+    fun aOneByteFileRoundtrips() = runTest {
+        val content = byteArrayOf(7)
+
+        backend.write("one-byte.bin", content)
+
+        assertContentEquals(content, backend.read("one-byte.bin"))
+        assertEquals(1L, backend.metadata("one-byte.bin").sizeBytes)
+    }
+
     @Test
     fun listReturnsTheWholeTreeWithRelativePaths() = runTest {
         backend.write("tree/a.txt", byteArrayOf(1))

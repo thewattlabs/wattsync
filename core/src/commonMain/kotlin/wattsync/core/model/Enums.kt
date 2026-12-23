@@ -6,6 +6,7 @@ enum class BackendType {
     FILEN_IO,
     SFTP,
     MEGA_IO,
+    PROTON_DRIVE,
 }
 
 enum class SyncMode {

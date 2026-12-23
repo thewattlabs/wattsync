@@ -11,6 +11,18 @@ import wattsync.core.model.SftpAuthMode
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
 import wattsync.core.mega.MegaBackend
+import wattsync.core.proton.JniProtonContentCipher
+import wattsync.core.proton.JniProtonKeyring
+import wattsync.core.proton.ProtonAccountKeys
+import wattsync.core.proton.ProtonAuthClient
+import wattsync.core.proton.ProtonCoreClient
+import wattsync.core.proton.ProtonLogin
+import wattsync.core.proton.SecretStoreProtonSessionStore
+import wattsync.core.proton.JniProtonSrp
+import wattsync.core.proton.SrpProtonSessionSource
+import wattsync.core.proton.drive.ProtonDriveTransport
+import wattsync.core.proton.drive.openDrive
+import wattsync.app.proton.ProtonBuildIdentity
 import wattsync.core.spi.Backend
 import wattsync.core.vault.JniVaultCrypto
 import wattsync.core.vault.VaultBackend
@@ -31,6 +43,7 @@ internal enum class BackendKind {
     FILEN,
     SFTP,
     MEGA,
+    PROTON,
 }
 
 internal fun backendKindFor(type: BackendType): BackendKind = when (type) {
@@ -39,6 +52,7 @@ internal fun backendKindFor(type: BackendType): BackendKind = when (type) {
     BackendType.FILEN_IO -> BackendKind.FILEN
     BackendType.SFTP -> BackendKind.SFTP
     BackendType.MEGA_IO -> BackendKind.MEGA
+    BackendType.PROTON_DRIVE -> BackendKind.PROTON
 }
 
 /**
@@ -161,6 +175,51 @@ class BackendFactory(private val services: AppServices) {
             }
             SftpBackend(config).also { backend -> closeables.add { backend.close() } }
         }
+        BackendKind.PROTON -> {
+            val email = endpoint.username?.takeIf { it.isNotBlank() }
+                ?: throw MissingCredentialException("Proton email is missing for the $side side")
+            val password = passwordFor(credentials, side)
+                ?: services.secrets.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
+                ?: throw MissingCredentialException(
+                    "Proton password is missing for the $side side; enter it and save it in Keystore",
+                )
+            val identity = ProtonBuildIdentity.identity()
+            val auth = ProtonAuthClient(services.http, JniProtonSrp(), identity)
+            val sessions = SrpProtonSessionSource(
+                auth,
+                SecretStoreProtonSessionStore(services.secrets, protonSessionKey(email)),
+                ProtonLogin(email, password, twoFactorFor(credentials, side)),
+            )
+            val ring = JniProtonKeyring()
+            try {
+                val core = ProtonCoreClient(services.http, identity)
+                val session = sessions.current()
+                val keys = core.userKeys(session)
+                val salts = core.keySalts(session)
+                val addresses = core.addresses(session)
+                val account = ProtonAccountKeys(ring).unlock(keys, salts, addresses, password.encodeToByteArray())
+                val address = account.defaultAddress()
+                val signer = address.keys.firstOrNull()?.handle
+                    ?: throw MissingCredentialException(
+                        "the Proton address ${address.email} has no unlocked key for the $side side",
+                    )
+                val transport = ProtonDriveTransport(services.http, identity, sessions)
+                val connection = transport.openDrive(
+                    keyring = ring,
+                    cipher = JniProtonContentCipher(),
+                    signer = signer,
+                    signatureAddress = address.email,
+                    rootPath = endpoint.rootPath,
+                )
+                closeables.add { connection.close() }
+                closeables.add { account.close() }
+                closeables.add { ring.close() }
+                connection.backend
+            } catch (e: Exception) {
+                ring.close()
+                throw e
+            }
+        }
         BackendKind.MEGA -> {
             val email = endpoint.username?.takeIf { it.isNotBlank() }
                 ?: throw MissingCredentialException("MEGA email is missing for the $side side")
@@ -197,6 +256,17 @@ class BackendFactory(private val services: AppServices) {
         } else {
             credentials.targetPrivateKeyPassphrase
         }
+
+    /**
+     * Where one Proton account's session is kept.
+     *
+     * Keyed by the email rather than by the pair, because a session belongs to the account: two pairs on one domain
+     * share a login, and two accounts in the app must not overwrite each other's tokens. Proton rotates a refresh token
+     * when it is used, so a session is not something to share between *different* clients of one account either — each
+     * pair keeps its own copy, which is why this is a key and not a shared object.
+     */
+    private fun protonSessionKey(email: String): String =
+        "${SecretStoreProtonSessionStore.DEFAULT_KEY}.${email.lowercase()}"
 
     private companion object {
         const val MEGA_CACHE_DIR = "mega-staging"

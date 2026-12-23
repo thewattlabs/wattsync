@@ -117,6 +117,25 @@ fun EndpointEditor(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            BackendType.PROTON_DRIVE -> {
+                Text(
+                    "Proton Drive, end-to-end encrypted, through this app's own client. Experimental: " +
+                        "never run against a real account yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                    label = { Text("Proton account email") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint.rootPath,
+                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
+                    label = { Text("Folder inside the drive (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             BackendType.SFTP -> {
                 OutlinedTextField(
                     value = endpoint.location,
@@ -196,6 +215,10 @@ fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, side: Str
         }
         BackendType.FILEN_IO -> {
             SecretField(state.password, "$side filen.io password")
+            SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
+        }
+        BackendType.PROTON_DRIVE -> {
+            SecretField(state.password, "$side Proton password")
             SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
         }
         BackendType.SFTP -> when (endpoint.authMode) {

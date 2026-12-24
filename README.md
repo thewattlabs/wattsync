@@ -26,6 +26,9 @@ See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery ph
   previous target is parked and only removed once the new version is in place. filen uploads a new version under
   its own id and only then trashes the one it replaced, and its deletions use the account trash, not permanent
   delete.
+- **A retry never repeats what it cannot repeat.** Transport failures are retried with backoff, but an operation whose
+  answer was lost is repeated only when repeating it is harmless — a move that may already have happened is reported
+  rather than re-run into a "not found" — and a server that stops answering hits a deadline instead of holding the run.
 - **One run per pair.** A file lock serialises manual and scheduled runs.
 - **Secrets** live in the Android Keystore (StrongBox preferred) and are never written to the transfer log; app
   backups and cleartext traffic are disabled, and WebDAV requires `https://` before Basic credentials are sent.

@@ -1,26 +1,36 @@
 package wattsync.app.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import wattsync.core.model.SftpAuthMode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import wattsync.app.FingerprintState
+import wattsync.app.R
 import wattsync.app.StoredEndpoint
 import wattsync.app.defaultEndpoint
+import wattsync.app.folderDisplayName
+import wattsync.app.portError
 import wattsync.app.toEndpoint
-import wattsync.app.label
 import wattsync.core.model.BackendPreset
 import wattsync.core.model.BackendType
+import wattsync.core.model.SftpAuthMode
 
 @Composable
 fun EndpointEditor(
@@ -28,154 +38,191 @@ fun EndpointEditor(
     endpoint: StoredEndpoint,
     onChange: (StoredEndpoint) -> Unit,
     onPickLocal: () -> Unit,
-    presets: List<BackendPreset> = emptyList(),
+    presets: List<BackendPreset>,
+    portText: String,
+    onPortTextChange: (String) -> Unit,
+    fingerprintState: FingerprintState?,
+    onFetchFingerprint: () -> Unit,
 ) {
-    Column {
-        Text(label, style = MaterialTheme.typography.titleMedium)
+    val context = LocalContext.current
+    var pendingPreset by remember { mutableStateOf<BackendPreset?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = MaterialTheme.typography.titleSmall)
         if (presets.isNotEmpty()) {
-            Text("Use a saved preset:", style = MaterialTheme.typography.bodySmall)
-            presets.chunked(2).forEach { row ->
-                Row {
-                    row.forEach { preset ->
+            Text(stringResource(R.string.editor_apply_preset), style = MaterialTheme.typography.bodySmall)
+            Column {
+                presets.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { preset ->
+                            FilterChip(
+                                selected = endpoint == preset.toEndpoint(),
+                                onClick = { pendingPreset = preset },
+                                label = { Text(preset.name) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Column {
+            BackendType.entries.chunked(3).forEach { types ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    types.forEach { type ->
                         FilterChip(
-                            selected = false,
-                            onClick = { onChange(preset.toEndpoint()) },
-                            label = { Text(preset.name) },
+                            selected = endpoint.type == type,
+                            onClick = {
+                                onChange(defaultEndpoint(type))
+                                onPortTextChange(defaultEndpoint(type).port.toString())
+                            },
+                            label = { Text(type.label()) },
                         )
                     }
                 }
             }
         }
-        BackendType.entries.chunked(2).forEach { types ->
-            Row {
-                types.forEach { type ->
-                    FilterChip(
-                        selected = endpoint.type == type,
-                        onClick = { onChange(defaultEndpoint(type)) },
-                        label = { Text(type.label()) },
+        when (endpoint.type) {
+            BackendType.LOCAL -> {
+                Button(onClick = onPickLocal) {
+                    Text(stringResource(R.string.endpoint_pick_folder))
+                }
+                if (endpoint.location.isNotBlank()) {
+                    Text(
+                        text = stringResource(
+                            R.string.endpoint_folder_chosen,
+                            folderDisplayName(context, endpoint.location),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
-            }
-        }
-        when (endpoint.type) {
-            BackendType.LOCAL -> Button(onClick = onPickLocal) {
-                Text(if (endpoint.location.isBlank()) "Pick local folder" else "Local folder selected")
             }
             BackendType.WEBDAV -> {
                 OutlinedTextField(
                     value = endpoint.location,
                     onValueChange = { onChange(endpoint.copy(location = it)) },
-                    label = { Text("WebDAV URL") },
+                    label = { Text(stringResource(R.string.endpoint_webdav_url)) },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
                 OutlinedTextField(
                     value = endpoint.username.orEmpty(),
                     onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
-                    label = { Text("WebDAV username (optional)") },
+                    label = { Text(stringResource(R.string.endpoint_webdav_username)) },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
             }
             BackendType.FILEN_IO -> {
-                Text(
-                    "Native filen.io API with end-to-end encryption (auth v2/v3).",
-                    style = MaterialTheme.typography.bodySmall,
-                )
                 OutlinedTextField(
                     value = endpoint.username.orEmpty(),
                     onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
-                    label = { Text("filen.io email") },
+                    label = { Text(stringResource(R.string.endpoint_filen_email)) },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
-                OutlinedTextField(
-                    value = endpoint.rootPath,
-                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                    label = { Text("Root path (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                RootPathField(endpoint, onChange)
             }
             BackendType.MEGA_IO -> {
-                Text(
-                    "MEGA account, through the official MEGA SDK (end-to-end encrypted).",
-                    style = MaterialTheme.typography.bodySmall,
-                )
                 OutlinedTextField(
                     value = endpoint.username.orEmpty(),
                     onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
-                    label = { Text("MEGA email") },
+                    label = { Text(stringResource(R.string.endpoint_mega_email)) },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
-                OutlinedTextField(
-                    value = endpoint.rootPath,
-                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                    label = { Text("Folder inside the drive (optional)") },
-                    supportingText = {
-                        Text(
-                            "A folder another account shares with you is " +
-                                "in-shares/<owner>/<folder>, and is read-only.",
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                RootPathField(endpoint, onChange, supporting = stringResource(R.string.endpoint_mega_shares))
             }
             BackendType.PROTON_DRIVE -> {
                 Text(
-                    "Proton Drive, end-to-end encrypted, through this app's own client. Experimental: " +
-                        "never run against a real account yet.",
+                    stringResource(R.string.endpoint_proton_experimental),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
                     value = endpoint.username.orEmpty(),
                     onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
-                    label = { Text("Proton account email") },
+                    label = { Text(stringResource(R.string.endpoint_proton_email)) },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
-                OutlinedTextField(
-                    value = endpoint.rootPath,
-                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                    label = { Text("Folder inside the drive (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                RootPathField(endpoint, onChange)
             }
             BackendType.SFTP -> {
                 OutlinedTextField(
                     value = endpoint.location,
                     onValueChange = { onChange(endpoint.copy(location = it)) },
-                    label = { Text("SFTP host") },
+                    label = { Text(stringResource(R.string.endpoint_sftp_host)) },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
                 OutlinedTextField(
-                    value = endpoint.port.toString(),
-                    onValueChange = {
-                        onChange(endpoint.copy(port = it.toIntOrNull()?.coerceIn(1, 65535) ?: 22))
+                    value = portText,
+                    onValueChange = { text ->
+                        onPortTextChange(text.filter { it.isDigit() })
+                        text.toIntOrNull()?.takeIf { it in 1..65535 }?.let { port ->
+                            onChange(endpoint.copy(port = port))
+                        }
                     },
-                    label = { Text("SFTP port") },
+                    label = { Text(stringResource(R.string.endpoint_sftp_port)) },
+                    isError = portError(portText) != null,
+                    supportingText = portError(portText)?.let { error ->
+                        { Text(stringResource(error)) }
+                    },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
                 OutlinedTextField(
                     value = endpoint.username.orEmpty(),
                     onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
-                    label = { Text("SFTP username") },
+                    label = { Text(stringResource(R.string.endpoint_sftp_username)) },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
-                OutlinedTextField(
-                    value = endpoint.rootPath,
-                    onValueChange = { onChange(endpoint.copy(rootPath = it)) },
-                    label = { Text("Remote root path") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                RootPathField(endpoint, onChange, label = stringResource(R.string.endpoint_sftp_root))
                 OutlinedTextField(
                     value = endpoint.hostKeyFingerprint.orEmpty(),
                     onValueChange = { onChange(endpoint.copy(hostKeyFingerprint = it.ifBlank { null })) },
-                    label = { Text("SHA-256 host key fingerprint (hex)") },
+                    label = { Text(stringResource(R.string.endpoint_sftp_fingerprint)) },
+                    supportingText = {
+                        Column {
+                            Text(
+                                stringResource(R.string.endpoint_sftp_fingerprint_help),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            fingerprintState?.message?.let {
+                                Text(it.asString(), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row {
-                    SftpAuthMode.entries.forEach { authMode ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(
+                        onClick = onFetchFingerprint,
+                        enabled = !fingerprintState?.running.orFalse() && endpoint.location.isNotBlank(),
+                        label = {
+                            Text(
+                                when {
+                                    fingerprintState?.running == true -> stringResource(R.string.editor_test_running)
+                                    else -> stringResource(R.string.action_fetch)
+                                },
+                            )
+                        },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SftpAuthMode.entries.forEach { mode ->
                         FilterChip(
-                            selected = endpoint.authMode == authMode,
-                            onClick = { onChange(endpoint.copy(authMode = authMode)) },
+                            selected = endpoint.authMode == mode,
+                            onClick = { onChange(endpoint.copy(authMode = mode)) },
                             label = {
-                                Text(if (authMode == SftpAuthMode.PASSWORD) "Password" else "Private key")
+                                Text(
+                                    stringResource(
+                                        if (mode == SftpAuthMode.PASSWORD) {
+                                            R.string.endpoint_auth_password
+                                        } else {
+                                            R.string.endpoint_auth_key
+                                        },
+                                    ),
+                                )
                             },
                         )
                     }
@@ -183,59 +230,45 @@ fun EndpointEditor(
             }
         }
     }
+
+    pendingPreset?.let { preset ->
+        AlertDialog(
+            onDismissRequest = { pendingPreset = null },
+            title = { Text(stringResource(R.string.editor_preset_confirm_title)) },
+            text = { Text(stringResource(R.string.editor_preset_confirm_body, preset.name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onChange(preset.toEndpoint())
+                        onPortTextChange(preset.port.toString())
+                        pendingPreset = null
+                    },
+                ) { Text(stringResource(R.string.editor_preset_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPreset = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
 }
 
+private fun Boolean?.orFalse(): Boolean = this == true
+
 @Composable
-fun VaultSection(
-    label: String,
-    enabled: Boolean,
-    onEnabledChange: (Boolean) -> Unit,
-    passphrase: TextFieldState,
-    passphraseLabel: String,
+private fun RootPathField(
+    endpoint: StoredEndpoint,
+    onChange: (StoredEndpoint) -> Unit,
+    supporting: String? = null,
+    label: String = stringResource(R.string.endpoint_root_optional),
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = enabled, onCheckedChange = onEnabledChange)
-        Text(label)
-    }
-    if (enabled) {
-        SecretField(passphrase, passphraseLabel)
-    }
-}
-
-@Composable
-fun CredentialFields(endpoint: StoredEndpoint, state: CredentialState, side: String) {
-    when (endpoint.type) {
-        BackendType.LOCAL -> Unit
-        BackendType.WEBDAV -> if (endpoint.username != null) {
-            SecretField(state.password, "$side WebDAV password")
-        }
-        BackendType.MEGA_IO -> {
-            SecretField(state.password, "$side MEGA password")
-            SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
-        }
-        BackendType.FILEN_IO -> {
-            SecretField(state.password, "$side filen.io password")
-            SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
-        }
-        BackendType.PROTON_DRIVE -> {
-            SecretField(state.password, "$side Proton password")
-            SecretField(state.twoFactorCode, "$side 2FA code (manual runs only, not saved)")
-        }
-        BackendType.SFTP -> when (endpoint.authMode) {
-            SftpAuthMode.PASSWORD -> SecretField(state.password, "$side SFTP password")
-            SftpAuthMode.PRIVATE_KEY -> {
-                SecretField(state.privateKey, "$side SFTP private key (PEM)")
-                SecretField(state.privateKeyPassphrase, "$side private key passphrase (optional)")
-            }
-        }
-    }
-}
-
-@Composable
-private fun SecretField(state: TextFieldState, label: String) {
-    OutlinedSecureTextField(
-        state = state,
+    OutlinedTextField(
+        value = endpoint.rootPath,
+        onValueChange = { onChange(endpoint.copy(rootPath = it)) },
         label = { Text(label) },
+        supportingText = supporting?.let { { Text(it, style = MaterialTheme.typography.bodySmall) } },
         modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
     )
 }

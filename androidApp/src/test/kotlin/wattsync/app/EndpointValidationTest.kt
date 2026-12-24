@@ -1,5 +1,8 @@
 package wattsync.app
 
+import wattsync.app.ui.UiText
+import wattsync.app.ui.changeFeedSupport
+import wattsync.app.ui.text
 import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
 import kotlin.test.Test
@@ -36,19 +39,17 @@ class EndpointValidationTest {
 
     @Test
     fun localEndpointRequiresAPickedFolder() {
-        assertEquals("Pick a local folder.", endpointError(StoredEndpoint()))
+        assertEquals(R.string.endpoint_pick_folder, endpointError(StoredEndpoint()))
         assertNull(endpointError(StoredEndpoint(location = "content://tree/abc")))
     }
 
     @Test
     fun webdavRequiresHttps() {
         assertNull(endpointError(webdav()))
-        assertEquals(
-            "WebDAV credentials and files must not travel over plain HTTP; use an https:// URL.",
-            endpointError(webdav("http://dav.example.test/root")),
-        )
-        assertEquals("Enter a valid WebDAV HTTPS URL.", endpointError(webdav("dav.example.test")))
-        assertEquals("Enter a valid WebDAV HTTPS URL.", endpointError(webdav("")))
+        assertEquals(R.string.endpoint_webdav_url_error, endpointError(webdav("http://dav.example.test/root")))
+        assertEquals(R.string.endpoint_webdav_url_error, endpointError(webdav("dav.example.test")))
+        assertEquals(R.string.endpoint_webdav_url_error, endpointError(webdav("")))
+        assertEquals(R.string.endpoint_webdav_url_error, endpointError(webdav("https://")))
     }
 
     @Test
@@ -60,22 +61,22 @@ class EndpointValidationTest {
             filen().copy(rootPath = "..\\windows"),
             mega().copy(rootPath = "../escape"),
         )
-        cases.forEach { assertEquals("Root path must not contain '..'.", endpointError(it)) }
+        cases.forEach { assertEquals(R.string.endpoint_root_error, endpointError(it)) }
         assertNull(endpointError(filen().copy(rootPath = "/safe/.../name")))
     }
 
     @Test
     fun filenRequiresAnAccountEmail() {
         assertNull(endpointError(filen()))
-        assertEquals("Enter the filen.io account email.", endpointError(filen(username = null)))
-        assertEquals("Enter the filen.io account email.", endpointError(filen(username = "  ")))
+        assertEquals(R.string.endpoint_filen_email_error, endpointError(filen(username = null)))
+        assertEquals(R.string.endpoint_filen_email_error, endpointError(filen(username = "  ")))
     }
 
     @Test
     fun megaRequiresAnAccountEmail() {
         assertNull(endpointError(mega()))
-        assertEquals("Enter the MEGA account email.", endpointError(mega(username = null)))
-        assertEquals("Enter the MEGA account email.", endpointError(mega(username = "  ")))
+        assertEquals(R.string.endpoint_mega_email_error, endpointError(mega(username = null)))
+        assertEquals(R.string.endpoint_mega_email_error, endpointError(mega(username = "  ")))
     }
 
     @Test
@@ -83,20 +84,44 @@ class EndpointValidationTest {
         assertNull(endpointError(sftp()))
         assertNull(endpointError(sftp(hostKeyFingerprint = fingerprint.uppercase())))
         assertNull(endpointError(sftp(hostKeyFingerprint = fingerprint.chunked(2).joinToString(":"))))
-        assertEquals("Enter the SFTP host.", endpointError(sftp(host = "")))
-        assertEquals("Enter the SFTP username.", endpointError(sftp(username = null)))
+        assertEquals(R.string.endpoint_sftp_host_error, endpointError(sftp(host = "")))
+        assertEquals(R.string.endpoint_sftp_username_error, endpointError(sftp(username = null)))
         assertEquals(
-            "Enter the 64-character SHA-256 host key fingerprint.",
+            R.string.endpoint_sftp_fingerprint_error,
             endpointError(sftp(hostKeyFingerprint = null)),
         )
         assertEquals(
-            "Enter the 64-character SHA-256 host key fingerprint.",
+            R.string.endpoint_sftp_fingerprint_error,
             endpointError(sftp(hostKeyFingerprint = "abcd")),
         )
         assertEquals(
-            "Enter the 64-character SHA-256 host key fingerprint.",
+            R.string.endpoint_sftp_fingerprint_error,
             endpointError(sftp(hostKeyFingerprint = "z".repeat(64))),
         )
+    }
+
+    @Test
+    fun sftpPortMustBeInRange() {
+        assertNull(portError("22"))
+        assertNull(portError("1"))
+        assertNull(portError("65535"))
+        assertEquals(R.string.endpoint_sftp_port_error, portError("0"))
+        assertEquals(R.string.endpoint_sftp_port_error, portError("65536"))
+        assertEquals(R.string.endpoint_sftp_port_error, portError(""))
+        assertEquals(R.string.endpoint_sftp_port_error, portError("ssh"))
+        assertEquals(R.string.endpoint_sftp_port_error, endpointError(sftp().copy(port = 70000)))
+    }
+
+    @Test
+    fun intervalMustBeAWholeNumberOfMinutesAtLeastFifteen() {
+        assertNull(intervalError("15"))
+        assertNull(intervalError("60"))
+        assertNull(intervalError(" 90 "))
+        assertEquals(R.string.editor_interval_error, intervalError("14"))
+        assertEquals(R.string.editor_interval_error, intervalError("0"))
+        assertEquals(R.string.editor_interval_error, intervalError(""))
+        assertEquals(R.string.editor_interval_error, intervalError("abc"))
+        assertEquals(R.string.editor_interval_error, intervalError("1.5"))
     }
 
     @Test
@@ -110,59 +135,71 @@ class EndpointValidationTest {
     }
 
     @Test
+    fun onlyTheBackendsThatAskForACodeNeedAPersonPresent() {
+        assertFalse(StoredEndpoint(type = BackendType.LOCAL).requiresInteractiveCode())
+        assertFalse(webdav().requiresInteractiveCode())
+        assertFalse(sftp().requiresInteractiveCode())
+        assertTrue(filen().requiresInteractiveCode())
+        assertTrue(mega().requiresInteractiveCode())
+        assertTrue(
+            StoredEndpoint(type = BackendType.PROTON_DRIVE, username = "user@example.test").requiresInteractiveCode(),
+        )
+    }
+
+    @Test
     fun anonymousEndpointsNeverReportMissingCredentials() {
         listOf(
             StoredEndpoint(type = BackendType.LOCAL),
             StoredEndpoint(type = BackendType.WEBDAV, location = "https://dav.example.test"),
         ).forEach {
-            assertNull(credentialsError(it, "", "", required = true, side = "Source"))
+            assertNull(credentialsError(it, "", "", required = true, sideName = "Source"))
         }
     }
 
     @Test
     fun filenRequiresAPasswordOnceCredentialsAreSaved() {
         assertEquals(
-            "Source filen.io password is required.",
-            credentialsError(filen(), "", "", required = true, side = "Source"),
+            text(R.string.cred_password_required, "Source"),
+            credentialsError(filen(), "", "", required = true, sideName = "Source"),
         )
-        assertNull(credentialsError(filen(), "secret", "", required = true, side = "Source"))
-        assertNull(credentialsError(filen(), "", "", required = false, side = "Source"))
+        assertNull(credentialsError(filen(), "secret", "", required = true, sideName = "Source"))
+        assertNull(credentialsError(filen(), "", "", required = false, sideName = "Source"))
     }
 
     @Test
     fun megaRequiresAPasswordOnceCredentialsAreSaved() {
         assertEquals(
-            "Target MEGA password is required.",
-            credentialsError(mega(), "", "", required = true, side = "Target"),
+            text(R.string.cred_password_required, "Target"),
+            credentialsError(mega(), "", "", required = true, sideName = "Target"),
         )
-        assertNull(credentialsError(mega(), "secret", "", required = true, side = "Target"))
-        assertNull(credentialsError(mega(), "", "", required = false, side = "Target"))
+        assertNull(credentialsError(mega(), "secret", "", required = true, sideName = "Target"))
+        assertNull(credentialsError(mega(), "", "", required = false, sideName = "Target"))
     }
 
     @Test
     fun sftpRequiresTheFieldMatchingItsAuthMode() {
         assertEquals(
-            "Target SFTP password is required.",
-            credentialsError(sftp(), "", "", required = true, side = "Target"),
+            text(R.string.cred_password_required, "Target"),
+            credentialsError(sftp(), "", "", required = true, sideName = "Target"),
         )
-        assertNull(credentialsError(sftp(), "secret", "", required = true, side = "Target"))
+        assertNull(credentialsError(sftp(), "secret", "", required = true, sideName = "Target"))
         assertNull(
             credentialsError(
                 sftp(authMode = SftpAuthMode.PRIVATE_KEY),
                 "",
                 "-----BEGIN KEY-----",
                 required = true,
-                side = "Target",
+                sideName = "Target",
             ),
         )
         assertEquals(
-            "Target SFTP private key is required.",
+            text(R.string.cred_private_key_required, "Target"),
             credentialsError(
                 sftp(authMode = SftpAuthMode.PRIVATE_KEY),
                 "secret",
                 "",
                 required = true,
-                side = "Target",
+                sideName = "Target",
             ),
         )
     }
@@ -181,12 +218,23 @@ class EndpointValidationTest {
     }
 
     @Test
-    fun everyBackendHasADistinctDisplayLabel() {
-        val labels = BackendType.entries.map { it.label() }
-        assertEquals(BackendType.entries.size, labels.toSet().size)
-        assertEquals("filen.io", BackendType.FILEN_IO.label())
-        assertEquals("SFTP", BackendType.SFTP.label())
-        assertEquals("MEGA", BackendType.MEGA_IO.label())
-        assertEquals("Proton Drive", BackendType.PROTON_DRIVE.label())
+    fun everyBackendAnswersWhetherItHasAChangeFeed() {
+        val support = BackendType.entries.associateWith { it.changeFeedSupport() }
+        assertEquals(BackendType.entries.size, support.size)
+        assertTrue(support.getValue(BackendType.WEBDAV).incremental)
+        assertTrue(support.getValue(BackendType.MEGA_IO).incremental)
+        assertTrue(support.getValue(BackendType.PROTON_DRIVE).incremental)
+        assertFalse(support.getValue(BackendType.LOCAL).incremental)
+        assertFalse(support.getValue(BackendType.SFTP).incremental)
+        assertFalse(support.getValue(BackendType.FILEN_IO).incremental)
+        support.values.filterNot { it.incremental }.forEach { feedless ->
+            assertTrue(feedless.reason?.isNotBlank() == true, "a feedless backend has to say why")
+        }
+    }
+
+    @Test
+    fun credentialErrorsCarryTheirSide() {
+        val error = credentialsError(mega(), "", "", required = true, sideName = "Source")
+        assertEquals(UiText.Res(R.string.cred_password_required, listOf("Source")), error)
     }
 }

@@ -9,8 +9,8 @@ import wattsync.core.log.DebugLog
 import wattsync.core.log.NoOpDebugLog
 import wattsync.core.log.RunRecord
 import wattsync.core.log.RunStatus
+import wattsync.core.log.TransferLogStore
 import wattsync.core.model.EndpointRef
-import wattsync.core.model.PassphraseHandling
 import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
@@ -27,12 +27,12 @@ class MissingCredentialException(message: String) : BackendException(message)
 class PairRunner(
     private val services: AppServices,
     private val debugLog: DebugLog = NoOpDebugLog,
+    private val logStore: TransferLogStore = services.transferLog,
 ) {
 
     constructor(context: Context, debugLog: DebugLog = NoOpDebugLog) :
         this(AppServices.of(context), debugLog)
 
-    private val logStore = services.transferLog
     private val runRecordStore = services.runRecords
     private val stateStore = services.syncState
     private val cursors = services.changeCursors
@@ -70,7 +70,6 @@ class PairRunner(
                 mode = pair.mode,
                 conflictPolicy = pair.conflictPolicy,
                 deletionPolicy = pair.deletionPolicy,
-                passphraseHandling = PassphraseHandling.CACHED_IN_SECRET_STORE,
                 schedule = pair.schedule,
                 allowMassDeletion = pair.allowMassDeletion,
                 createdAt = Clock.System.now(),

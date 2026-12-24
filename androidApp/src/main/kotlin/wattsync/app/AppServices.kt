@@ -13,6 +13,9 @@ import wattsync.core.state.FileBackendPresetStore
 import wattsync.core.state.FileChangeCursorStore
 import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.PairRunLock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * The app's durable stores, created once per process.
@@ -26,6 +29,18 @@ import wattsync.core.sync.PairRunLock
  * instead of building a second pool with its own timeouts.
  */
 class AppServices private constructor(val context: Context) {
+
+    /**
+     * A process-lived scope for cleanups that must outlive the screen that started them.
+     *
+     * Closing a backend is suspending because a socket close is, and a view model being torn down is not a reason to
+     * block the main thread for it: `onCleared` hands the close to this scope and returns.
+     */
+    val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        RunNotifier.ensureChannel(context)
+    }
 
     val pairs = PairStore(context)
     val transferLog = FileTransferLogStore(File(context.filesDir, TRANSFER_LOG_FILE))

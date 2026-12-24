@@ -17,12 +17,18 @@ There is no wattsync cloud. A sync pair is a private arrangement between you and
 - **Cryptomator vaults**: point a side at an existing Cryptomator vault, or let wattsync create one, and it syncs the
   decrypted view while storing ciphertext. Vaults created here open in Cryptomator, and Cryptomator's vaults open here.
 - **Scheduled runs** through Android's WorkManager, with the constraints Android offers — connected or unmetered network,
-  optionally only while charging — plus a "run now" action whenever you want one.
-- **A record of what happened**: per-run summaries, a transfer log per pair, and a debug log you can turn on when
-  something needs diagnosing.
+  optionally only while charging — plus a "run now" action whenever you want one. A run you started shows what it is
+  copying and can be stopped; a scheduled run that fails, or that stops itself, says so in a notification.
+- **Pairs you can change your mind about**: edit a pair in place without losing its saved credentials or its sync state,
+  pause its schedule without deleting it, and remove it knowing exactly what goes with it.
+- **Check before you commit**: test either side of a pair from the editor, and fetch an SFTP server's host key to compare
+  with the one your administrator published, instead of being asked to type 64 hexadecimal characters.
+- **A record of what happened**: per-run summaries with conflicts and bytes, a transfer log you can filter to one pair
+  and open down to the digests, and a debug log you can turn on when something needs diagnosing.
 
-Pairs are configured per pair rather than globally: mode, conflict policy, deletion policy, encryption per side, how the
-vault passphrase is handled, and the schedule all belong to that pair. Endpoint presets save a configuration you reuse.
+Pairs are configured per pair rather than globally: mode, conflict policy, deletion policy, encryption per side and the
+schedule all belong to that pair. Endpoint presets save a configuration you reuse. The app follows the system's light or
+dark setting, and Settings → About shows the version and the third-party notices.
 
 ## What it will not do
 
@@ -57,10 +63,12 @@ messages — useful, and private to your device unless you share it.
 
 ## Status
 
-Early development. There is no tagged release, and the app has no on-device runtime test suite yet. Cryptomator vaults
-and the API clients are tested against published specifications, provider reference implementations and recorded
-servers; the MEGA and Proton Drive adapters have not been exercised against real accounts, and no live filen account is
-used in testing. Treat it accordingly: keep backups, start with a folder you could afford to lose.
+Early development. There is no tagged release. Cryptomator vaults and the API clients are tested against published
+specifications, provider reference implementations and recorded servers; the MEGA and Proton Drive adapters have not been
+exercised against real accounts, and no live filen account is used in testing. The app's own screens are covered by unit
+tests and by one on-device flow that drives the pair editor; everything else on the device — notifications, the
+foreground behaviour of a long run, TalkBack — is verified by hand. Treat it accordingly: keep backups, start with a
+folder you could afford to lose.
 
 What is known to be missing or limited is listed in [SPECS.md](SPECS.md#13-known-limitations).
 

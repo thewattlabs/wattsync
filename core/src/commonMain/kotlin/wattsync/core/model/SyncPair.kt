@@ -26,7 +26,6 @@ data class SyncPair(
     val mode: SyncMode,
     val conflictPolicy: ConflictPolicy,
     val deletionPolicy: DeletionPolicy,
-    val passphraseHandling: PassphraseHandling,
     val schedule: Schedule?,
     val enabled: Boolean = true,
     val allowMassDeletion: Boolean = false,

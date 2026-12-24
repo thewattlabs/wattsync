@@ -84,6 +84,7 @@ class BackendFactory(private val services: AppServices) {
         side: String,
         credentials: RunCredentials = RunCredentials(),
         allowVaultCreation: Boolean = false,
+        vaultPassphrase: String? = null,
     ): OpenedBackend {
         val closeables = mutableListOf<suspend () -> Unit>()
         try {
@@ -93,7 +94,7 @@ class BackendFactory(private val services: AppServices) {
             val vault = VaultManager.resolve(
                 inner,
                 JniVaultCrypto(),
-                services.secrets.get(vaultSecretKey(pair.id, side)),
+                vaultPassphrase ?: services.secrets.get(vaultSecretKey(pair.id, side)),
                 createIfMissing = allowVaultCreation && pair.vaultMode == VaultMode.CREATE_NEW,
             )
             return OpenedBackend(VaultBackend(inner, vault), closeables.toList())

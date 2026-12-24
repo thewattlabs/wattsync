@@ -216,8 +216,9 @@ Kotlin stdlib/coroutines/serialization, Ktor (client-core/okhttp; `ktor-client-c
 only and not shipped) and its OkHttp/Okio transports (Copyright Square, Inc.), Compose
 Multiplatform, androidx documentfile/activity/lifecycle/work — each Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). Apache-2.0 notice retention is satisfied by this
-file together with each artifact's own distributed notices; there is no in-app credits screen
-yet, so this file is what carries them in the shipped APK. The checked-in
+file together with each artifact's own distributed notices; the build copies this file into the
+APK assets and Settings → About displays it, so what ships and what is written here are one file.
+The checked-in
 gradle/wrapper/gradle-wrapper.jar is Apache-2.0, Copyright Gradle Inc., and embeds its own
 notice.
 

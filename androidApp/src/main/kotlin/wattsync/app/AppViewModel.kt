@@ -1,27 +1,45 @@
 package wattsync.app
 
 import android.app.Application
-import android.content.ClipData
-import android.content.Intent
-import androidx.core.content.FileProvider
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import wattsync.app.ui.UiAction
+import wattsync.app.ui.UiMessage
+import wattsync.app.ui.UiText
+import wattsync.app.ui.UiText.Count
+import wattsync.app.ui.UiText.Raw
+import wattsync.app.ui.text
 import wattsync.core.log.DebugLevel
 import wattsync.core.log.DebugLogEntry
 import wattsync.core.log.RunRecord
 import wattsync.core.log.RunStatus
 import wattsync.core.log.TransferLogEntry
-import wattsync.core.sync.RunAlreadyInProgressException
+import wattsync.core.spi.listChildren
 import wattsync.core.model.BackendPreset
 import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
+import wattsync.core.sync.PairHistory
+import wattsync.core.sync.RunAlreadyInProgressException
 
+/**
+ * Everything the screens read and every action they can take.
+ *
+ * Two rules shaped it. Messages are [UiText] rather than sentences, so the view model holds no English and the device's
+ * locale decides the wording. And a run is a [Job] the user can stop: progress is reported as the log grows, because
+ * that is the only count a run can honestly give before it has finished discovering the work.
+ */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context = application
@@ -29,6 +47,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val pairStore = services.pairs
     private val logStore = services.transferLog
     private val secretStore = services.secrets
+    private val runRecordStore = services.runRecords
 
     val pairs = mutableStateListOf<StoredPair>()
     val logEntries = mutableStateListOf<TransferLogEntry>()
@@ -36,14 +55,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val debugLogEnabled = mutableStateOf(services.debugLogEnabled)
     val presets = mutableStateListOf<BackendPreset>()
     val runRecords = mutableStateListOf<RunRecord>()
+    val lastRunByPair = mutableStateMapOf<String, RunRecord>()
     val totalRuns = mutableStateOf(0)
     val successfulRuns = mutableStateOf(0)
     val failedRuns = mutableStateOf(0)
     val totalBytesTransferred = mutableStateOf(0L)
     val runningPairId = mutableStateOf<String?>(null)
-    val lastSummary = mutableStateOf<String?>(null)
-    val errorMessage = mutableStateOf<String?>(null)
-    val warningMessage = mutableStateOf<String?>(null)
+    val progress = mutableStateOf<RunProgress?>(null)
+
+    val messages = MutableSharedFlow<UiMessage>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    private var runJob: Job? = null
+    private var refreshJob: Job? = null
 
     init {
         pairs.addAll(pairStore.load())
@@ -51,23 +78,134 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (debugLogEnabled.value) refreshDebugLog()
         refreshPresets()
         refreshDashboard()
+        refreshJob = viewModelScope.launch {
+            while (isActive) {
+                delay(REFRESH_INTERVAL_MS)
+                refreshDashboard()
+                refreshLog()
+            }
+        }
+    }
+
+    val editor = mutableStateOf<PairEditorState?>(null)
+    val connectionTest = mutableStateOf<ConnectionTestState?>(null)
+    val fingerprintFetch = mutableStateOf<FingerprintState?>(null)
+
+    fun notificationsAllowed(): Boolean = RunNotifier.canNotify(context)
+
+    fun beginEditing(pair: StoredPair?) {
+        editor.value = PairEditorState.from(pair)
+        connectionTest.value = null
+        fingerprintFetch.value = null
+    }
+
+    fun endEditing() {
+        editor.value = null
+        connectionTest.value = null
+        fingerprintFetch.value = null
+    }
+
+    fun saveEditor() {
+        val state = editor.value ?: return
+        savePair(state.toRequest())
+        endEditing()
+    }
+
+    fun testEndpoint(
+        endpoint: StoredEndpoint,
+        side: String,
+        credentials: RunCredentials,
+        vault: Boolean,
+        vaultPassphrase: String?,
+    ) {
+        connectionTest.value = ConnectionTestState(running = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val probe = StoredPair(
+                id = CONNECTION_TEST_ID,
+                name = CONNECTION_TEST_ID,
+                sourceTreeUri = endpoint.location,
+                targetUrl = endpoint.location,
+                username = endpoint.username,
+                deletionPolicy = wattsync.core.model.DeletionPolicy.KEEP_ON_TARGET,
+                sourceVault = vault && side == PairRunner.SOURCE_SIDE,
+                targetVault = vault && side == PairRunner.TARGET_SIDE,
+            )
+            var opened: OpenedBackend? = null
+            try {
+                opened = BackendFactory(services).open(
+                    pair = probe,
+                    endpoint = endpoint,
+                    side = side,
+                    credentials = credentials,
+                    allowVaultCreation = false,
+                    vaultPassphrase = vaultPassphrase,
+                )
+                opened.backend.listChildren("")
+                connectionTest.value = ConnectionTestState(false, text(R.string.editor_test_ok))
+            } catch (e: Exception) {
+                connectionTest.value =
+                    ConnectionTestState(false, text(R.string.editor_test_failed, describe(e)))
+            } finally {
+                runCatching { opened?.close() }
+            }
+        }
+    }
+
+    fun fetchSftpFingerprint(host: String, port: Int) {
+        fingerprintFetch.value = FingerprintState(running = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val value = wattsync.core.sftp.SftpHostKeyProbe.fetchFingerprint(host, port)
+                fingerprintFetch.value = FingerprintState(
+                    running = false,
+                    fingerprint = value,
+                    message = text(R.string.endpoint_sftp_fetch_ok, value),
+                )
+            } catch (e: Exception) {
+                fingerprintFetch.value = FingerprintState(
+                    running = false,
+                    message = text(R.string.endpoint_sftp_fetch_failed, describe(e)),
+                )
+            }
+        }
     }
 
     fun refreshDashboard() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val records = services.runRecords.recentRuns(limit = DASHBOARD_RUN_LIMIT)
+                val records = runRecordStore.recentRuns(limit = DASHBOARD_RUN_LIMIT)
                 runRecords.clear()
                 runRecords.addAll(records)
+                lastRunByPair.clear()
+                records.forEach { record ->
+                    if (!lastRunByPair.containsKey(record.syncPairId)) {
+                        lastRunByPair[record.syncPairId] = record
+                    }
+                }
                 totalRuns.value = records.size
                 successfulRuns.value = records.count { it.status == RunStatus.SUCCESS }
                 failedRuns.value = records.count { it.status == RunStatus.FAILED }
                 totalBytesTransferred.value = records.sumOf { it.uploadedBytes + it.downloadedBytes }
             } catch (e: Exception) {
-                errorMessage.value = "Could not read the run history: ${e.message ?: "unknown error"}"
+                emit(text(R.string.error_read_runs, describe(e)))
             }
         }
     }
+
+    fun refreshLog() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val entries = logStore.allEntries().sortedByDescending { it.timestamp }.take(LOG_ENTRY_LIMIT)
+                logEntries.clear()
+                logEntries.addAll(entries)
+            } catch (e: Exception) {
+                emit(text(R.string.error_read_log, describe(e)))
+            }
+        }
+    }
+
+    fun logEntriesFor(pairId: String?): List<TransferLogEntry> =
+        if (pairId == null) logEntries.toList() else logEntries.filter { it.syncPairId == pairId }
 
     fun savePreset(endpoint: StoredEndpoint, name: String) {
         val preset = endpoint.toPreset(
@@ -79,8 +217,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 services.presets.put(preset)
                 refreshPresets()
+                emit(text(R.string.msg_saved, preset.name))
             } catch (e: Exception) {
-                errorMessage.value = "Could not save the preset: ${e.message ?: "unknown error"}"
+                emit(text(R.string.error_save_preset, describe(e)))
             }
         }
     }
@@ -88,10 +227,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun removePreset(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val name = presets.firstOrNull { it.id == id }?.name.orEmpty()
                 services.presets.remove(id)
                 refreshPresets()
+                emit(text(R.string.msg_preset_deleted, name))
             } catch (e: Exception) {
-                errorMessage.value = "Could not delete the preset: ${e.message ?: "unknown error"}"
+                emit(text(R.string.error_delete_preset, describe(e)))
             }
         }
     }
@@ -103,15 +244,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 presets.clear()
                 presets.addAll(stored)
             } catch (e: Exception) {
-                errorMessage.value = "Could not read the presets: ${e.message ?: "unknown error"}"
+                emit(text(R.string.error_read_presets, describe(e)))
             }
         }
     }
 
-    fun addPair(request: AddPairRequest) {
+    fun savePair(request: AddPairRequest) {
+        val existing = request.id?.let { id -> pairs.firstOrNull { it.id == id } }
         val pair = StoredPair(
-            id = UUID.randomUUID().toString(),
-            name = request.name,
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            name = request.name.trim(),
             sourceTreeUri = request.source.location,
             targetUrl = request.target.location,
             username = request.target.username,
@@ -119,6 +261,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             mode = request.mode,
             conflictPolicy = request.conflictPolicy,
             schedule = request.schedule,
+            enabled = request.enabled,
             allowMassDeletion = request.allowMassDeletion,
             sourceVault = request.sourceVault,
             targetVault = request.targetVault,
@@ -126,86 +269,151 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sourceEndpoint = request.source,
             targetEndpoint = request.target,
         )
-        pairs.add(pair)
+        if (existing == null) {
+            pairs.add(pair)
+        } else {
+            val index = pairs.indexOfFirst { it.id == pair.id }
+            if (index >= 0) pairs[index] = pair
+        }
         pairStore.save(pairs.toList())
         viewModelScope.launch(Dispatchers.IO) {
-            if (request.sourceVault && request.sourceVaultPassphrase != null) {
-                secretStore.put(
-                    vaultSecretKey(pair.id, PairRunner.SOURCE_SIDE),
-                    request.sourceVaultPassphrase,
-                )
+            storeVaultPassphrases(pair, request)
+            storeCredentials(
+                pair.id,
+                request.source,
+                PairRunner.SOURCE_SIDE,
+                request.credentials,
+                source = true,
+                save = request.saveCredentials,
+            )
+            storeCredentials(
+                pair.id,
+                request.target,
+                PairRunner.TARGET_SIDE,
+                request.credentials,
+                source = false,
+                save = request.saveCredentials,
+            )
+            PairScheduler.apply(context, pair)
+            if (pair.scheduled && !RunNotifier.canNotify(context)) {
+                emit(text(R.string.msg_notifications_off))
             }
-            if (request.targetVault && request.targetVaultPassphrase != null) {
-                secretStore.put(
-                    vaultSecretKey(pair.id, PairRunner.TARGET_SIDE),
-                    request.targetVaultPassphrase,
-                )
-            }
-            storeCredentials(pair.id, request.source, PairRunner.SOURCE_SIDE, request.credentials, true, request.saveCredentials)
-            storeCredentials(pair.id, request.target, PairRunner.TARGET_SIDE, request.credentials, false, request.saveCredentials)
+            emit(text(R.string.msg_pair_saved, pair.name))
         }
-        PairScheduler.schedule(context, pair)
+    }
+
+    fun setPairEnabled(id: String, enabled: Boolean) {
+        val pair = pairs.firstOrNull { it.id == id } ?: return
+        val updated = pair.copy(enabled = enabled)
+        val index = pairs.indexOfFirst { it.id == id }
+        if (index >= 0) pairs[index] = updated
+        pairStore.save(pairs.toList())
+        PairScheduler.apply(context, updated)
+        emit(text(if (enabled) R.string.msg_resumed else R.string.msg_paused, updated.name))
     }
 
     fun removePair(id: String) {
+        val pair = pairs.firstOrNull { it.id == id } ?: return
+        if (runningPairId.value == pair.id) {
+            emit(text(R.string.msg_run_in_progress))
+            return
+        }
         pairs.removeAll { it.id == id }
         pairStore.save(pairs.toList())
         PairScheduler.cancel(context, id)
         viewModelScope.launch(Dispatchers.IO) {
-            secretStore.remove(secretKey(id))
-            secretStore.remove(vaultSecretKey(id, PairRunner.SOURCE_SIDE))
-            secretStore.remove(vaultSecretKey(id, PairRunner.TARGET_SIDE))
-            for (side in listOf(PairRunner.SOURCE_SIDE, PairRunner.TARGET_SIDE)) {
-                for (kind in CredentialKind.entries) {
-                    secretStore.remove(credentialSecretKey(id, side, kind))
-                }
+            serverKeysFor(pair.id).forEach { key -> secretStore.remove(key) }
+            try {
+                forgetHistory(pair.id)
+            } catch (e: RunAlreadyInProgressException) {
+                emit(text(R.string.msg_run_in_progress))
+            } catch (e: Exception) {
+                emit(text(R.string.error_clear_history, describe(e)))
             }
+            refreshLog()
+            refreshDashboard()
+            emit(text(R.string.msg_removed, pair.name))
         }
     }
 
     fun runPair(pair: StoredPair, credentials: RunCredentials, saveCredentials: Boolean) {
-        if (runningPairId.value != null) return
+        if (runningPairId.value != null) {
+            emit(text(R.string.pairs_run_running_other))
+            return
+        }
         runningPairId.value = pair.id
-        errorMessage.value = null
-        warningMessage.value = null
-        lastSummary.value = null
-        viewModelScope.launch(Dispatchers.IO) {
+        progress.value = RunProgress(pairId = pair.id)
+        runJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                storeCredentials(pair.id, pair.sourceConfig(), PairRunner.SOURCE_SIDE, credentials, true, saveCredentials)
-                storeCredentials(pair.id, pair.targetConfig(), PairRunner.TARGET_SIDE, credentials, false, saveCredentials)
-                lastSummary.value = PairRunner(services, services.debugLog()).run(pair, credentials)
+                storeCredentials(
+                    pair.id,
+                    pair.sourceConfig(),
+                    PairRunner.SOURCE_SIDE,
+                    credentials,
+                    source = true,
+                    save = saveCredentials,
+                )
+                storeCredentials(
+                    pair.id,
+                    pair.targetConfig(),
+                    PairRunner.TARGET_SIDE,
+                    credentials,
+                    source = false,
+                    save = saveCredentials,
+                )
+                val reporting = ProgressReportingLog(logStore) { entry ->
+                    progress.value = progress.value?.withEntry(entry)
+                }
+                val summary = PairRunner(services, services.debugLog(), reporting).run(pair, credentials)
+                emit(
+                    UiMessage(
+                        text = text(R.string.msg_run_finished, pair.name, summary),
+                        action = UiAction.OPEN_LOG,
+                        actionLabel = text(R.string.action_view_log),
+                    ),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                emit(UiMessage(text(R.string.msg_run_cancelled)))
+                throw e
             } catch (e: RunAlreadyInProgressException) {
-                warningMessage.value = "This pair is already running (scheduled run in progress)."
+                emit(text(R.string.msg_run_in_progress))
             } catch (e: Exception) {
-                errorMessage.value = e.message ?: "Run failed"
+                emit(
+                    UiMessage(
+                        text = Raw(describe(e)),
+                        action = UiAction.OPEN_LOG,
+                        actionLabel = text(R.string.action_view_log),
+                    ),
+                )
             } finally {
                 runningPairId.value = null
+                progress.value = null
                 refreshLog()
                 refreshDashboard()
             }
         }
     }
 
+    fun cancelRun() {
+        runJob?.cancel()
+    }
+
     fun clearHistory(pair: StoredPair) {
         if (runningPairId.value == pair.id) {
-            warningMessage.value = "A sync run for this pair is in progress; clear the history after it finishes."
+            emit(text(R.string.msg_run_in_progress))
             return
         }
-        errorMessage.value = null
-        warningMessage.value = null
-        lastSummary.value = null
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                PairRunner(services, services.debugLog()).clearHistory(pair.id)
-                lastSummary.value =
-                    "Cleared the sync history of \"${pair.name}\"; the next run is a full sync."
+                forgetHistory(pair.id)
+                emit(text(R.string.msg_cleared_history, pair.name))
             } catch (e: RunAlreadyInProgressException) {
-                warningMessage.value =
-                    "A sync run for this pair is in progress; clear the history after it finishes."
+                emit(text(R.string.msg_run_in_progress))
             } catch (e: Exception) {
-                errorMessage.value = "Could not clear the sync history: ${e.message ?: "unknown error"}"
+                emit(text(R.string.error_clear_history, describe(e)))
             } finally {
                 refreshLog()
+                refreshDashboard()
             }
         }
     }
@@ -220,12 +428,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val entries = services.debugLog()
-                    .entries(minLevel, limit = 500)
+                    .entries(minLevel, limit = DEBUG_ENTRY_LIMIT)
                     .sortedByDescending { it.timestamp }
                 debugLogEntries.clear()
                 debugLogEntries.addAll(entries)
             } catch (e: Exception) {
-                errorMessage.value = "Could not read the debug log: ${e.message ?: "unknown error"}"
+                emit(text(R.string.error_read_debug, describe(e)))
             }
         }
     }
@@ -236,38 +444,74 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 services.debugLog().clear()
                 refreshDebugLog()
             } catch (e: Exception) {
-                errorMessage.value = "Could not clear the debug log: ${e.message ?: "unknown error"}"
+                emit(text(R.string.error_clear_debug, describe(e)))
             }
         }
     }
 
-    fun exportDebugLog(): Intent? {
+    fun exportDebugLog(): android.content.Intent? {
         val file = services.debugLogFile
         if (!file.exists()) return null
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        return Intent(Intent.ACTION_SEND).apply {
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        return android.content.Intent(android.content.Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "wattsync debug log")
-            clipData = ClipData.newRawUri(file.name, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "wattsync debug log")
+            clipData = android.content.ClipData.newRawUri(file.name, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
-    fun refreshLog() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val entries = logStore.allEntries().sortedByDescending { it.timestamp }.take(200)
-                logEntries.clear()
-                logEntries.addAll(entries)
-            } catch (e: Exception) {
-                errorMessage.value = "Could not read the transfer log: ${e.message ?: "unknown error"}"
+    fun lastRunFor(pairId: String): RunRecord? = lastRunByPair[pairId]
+
+    fun hasRunInProgress(): Boolean = runningPairId.value != null
+
+    override fun onCleared() {
+        refreshJob?.cancel()
+        super.onCleared()
+    }
+
+    private suspend fun forgetHistory(pairId: String) {
+        PairHistory.clear(
+            pairId,
+            services.runLock,
+            services.syncState,
+            logStore,
+            runRecordStore,
+            services.changeCursors,
+        )
+    }
+
+    private fun serverKeysFor(pairId: String): List<String> = buildList {
+        add(secretKey(pairId))
+        add(vaultSecretKey(pairId, PairRunner.SOURCE_SIDE))
+        add(vaultSecretKey(pairId, PairRunner.TARGET_SIDE))
+        for (side in listOf(PairRunner.SOURCE_SIDE, PairRunner.TARGET_SIDE)) {
+            for (kind in CredentialKind.entries) {
+                add(credentialSecretKey(pairId, side, kind))
             }
         }
     }
 
-    companion object {
-        const val DASHBOARD_RUN_LIMIT = 100
+    private suspend fun storeVaultPassphrases(pair: StoredPair, request: AddPairRequest) {
+        if (pair.sourceVault) {
+            request.sourceVaultPassphrase?.let {
+                secretStore.put(vaultSecretKey(pair.id, PairRunner.SOURCE_SIDE), it)
+            }
+        } else {
+            secretStore.remove(vaultSecretKey(pair.id, PairRunner.SOURCE_SIDE))
+        }
+        if (pair.targetVault) {
+            request.targetVaultPassphrase?.let {
+                secretStore.put(vaultSecretKey(pair.id, PairRunner.TARGET_SIDE), it)
+            }
+        } else {
+            secretStore.remove(vaultSecretKey(pair.id, PairRunner.TARGET_SIDE))
+        }
     }
 
     private suspend fun storeCredentials(
@@ -291,13 +535,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             BackendType.WEBDAV -> if (endpoint.username != null && password != null) {
                 secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
             }
-            BackendType.FILEN_IO -> if (password != null) {
-                secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
-            }
-            BackendType.MEGA_IO -> if (password != null) {
-                secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
-            }
-            BackendType.PROTON_DRIVE -> if (password != null) {
+            BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> if (password != null) {
                 secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
             }
             BackendType.SFTP -> when (endpoint.authMode) {
@@ -317,5 +555,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun emit(message: UiMessage) {
+        messages.tryEmit(message)
+    }
+
+    private fun emit(message: UiText) {
+        messages.tryEmit(UiMessage(message))
+    }
+
+    companion object {
+        const val DASHBOARD_RUN_LIMIT = 100
+        const val LOG_ENTRY_LIMIT = 500
+        const val DEBUG_ENTRY_LIMIT = 500
+        const val REFRESH_INTERVAL_MS = 20_000L
+        const val CONNECTION_TEST_ID = "connection-test"
+
+        fun describe(e: Exception): String = e.message ?: e::class.simpleName ?: "unknown error"
     }
 }

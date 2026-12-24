@@ -32,6 +32,44 @@ class MockWebDavServer {
     /** How many requests reached a path, scripted or not. */
     val requests = mutableListOf<String>()
 
+    /** Every request as `METHOD path`, which is how a test counts the requests of one kind. */
+    val methodRequests = mutableListOf<String>()
+
+    /**
+     * Whether `If-None-Match` is honoured on a `PROPFIND`.
+     *
+     * Turning it off is how the suite measures the fallback: a server that ignores the header answers the listing, and the
+     * delta has to come out the same.
+     */
+    var conditionalRequests: Boolean = true
+
+    /** Whether the collection advertises and answers `sync-collection` (RFC 6578). */
+    var syncCollection: Boolean = true
+
+    /** Refuses every token, the way a server that lost its change history does. */
+    var refuseSyncTokens: Boolean = false
+
+    /** Answers a report with the `507` RFC 6578 uses for "this holds only part of what changed". */
+    var truncateReports: Boolean = false
+
+    private var version: Int = 0
+    private val touched = mutableListOf<Pair<Int, String>>()
+    private var oldestTokenVersion: Int = 0
+
+    /** The token this server would hand out now. */
+    fun currentSyncToken(): String = "token-$version"
+
+    /**
+     * Forgets every token issued so far, as a server does when its change history is purged.
+     *
+     * The version moves on as well, because a server that has just refused every old token still has to issue one it
+     * will accept next time — a purge that also broke the fresh token would be a server no client could ever resume from.
+     */
+    fun forgetSyncHistory() {
+        version += 1
+        oldestTokenVersion = version
+    }
+
     val port: Int get() = server.address.port
 
     init {
@@ -48,6 +86,7 @@ class MockWebDavServer {
         lastAuthorization = exchange.requestHeaders.getFirst("Authorization")
         val path = exchange.requestURI.path
         requests += path
+        methodRequests += exchange.requestMethod + " " + path
         try {
             scriptedAnswers[path]?.removeFirstOrNull()?.let { answer ->
                 respond(exchange, answer.status, answer.retryAfter)
@@ -64,6 +103,7 @@ class MockWebDavServer {
                 "DELETE" -> handleDelete(exchange, path)
                 "MKCOL" -> handleMkcol(exchange, path)
                 "MOVE" -> handleMove(exchange, path)
+                "REPORT" -> handleReport(exchange, path)
                 else -> respond(exchange, 405)
             }
         } catch (e: Exception) {
@@ -75,17 +115,22 @@ class MockWebDavServer {
 
     private fun handlePropfind(exchange: HttpExchange, path: String) {
         val depth = exchange.requestHeaders.getFirst("Depth") ?: "1"
+        val ifNoneMatch = exchange.requestHeaders.getFirst("If-None-Match")
         exchange.requestBody.readBytes()
-        if (!files.containsKey(path) && !dirs.contains(path)) {
+        if (!exists(path)) {
             respond(exchange, 404)
+            return
+        }
+        if (conditionalRequests && ifNoneMatch != null && ifNoneMatch == etagOf(path)) {
+            exchange.sendResponseHeaders(304, -1)
             return
         }
         val body = buildString {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
             append("<D:multistatus xmlns:D=\"DAV:\">")
-            appendResponse(path, dirs.contains(path), files[path]?.size?.toLong())
+            appendResponse(path, !files.containsKey(path), files[path]?.size?.toLong())
             if (depth != "0") {
-                for (dir in dirs) {
+                for (dir in allDirectories()) {
                     if (dir != path && parentOf(dir) == path) {
                         appendResponse(dir, true, null)
                     }
@@ -104,6 +149,108 @@ class MockWebDavServer {
         exchange.responseBody.use { it.write(bytes) }
     }
 
+    /**
+     * A `sync-collection` report.
+     *
+     * The model is a version counter and the paths each change touched: a token is a version, so a report answers "what
+     * does this path look like now" for every path touched after the token, and `404` for the ones that no longer exist.
+     * That is the net effect of the changes rather than a replay of them, which is what RFC 6578 asks for and what makes a
+     * file that changed twice answer once.
+     */
+    private fun handleReport(exchange: HttpExchange, path: String) {
+        val body = exchange.requestBody.readBytes().decodeToString()
+        if (!syncCollection) {
+            respond(exchange, 405)
+            return
+        }
+        val token = TOKEN_PATTERN.find(body)?.groupValues?.get(1).orEmpty()
+        val from = if (token.isEmpty()) {
+            0
+        } else {
+            val parsed = VERSION_PATTERN.find(token)?.groupValues?.get(1)?.toIntOrNull()
+            if (parsed == null || refuseSyncTokens || parsed < oldestTokenVersion || parsed > version) {
+                respond(exchange, 403)
+                return
+            }
+            parsed
+        }
+        val changed = if (token.isEmpty()) {
+            pathsUnder(path)
+        } else {
+            touched.filter { (at, _) -> at > from }.map { (_, target) -> target }.distinct()
+        }
+        val reported = changed
+            .filter { exists(it) }
+            .filterNot { candidate -> changed.any { other -> other != candidate && candidate.startsWith("$other/") } }
+        val gone = if (token.isEmpty()) {
+            emptyList()
+        } else {
+            changed.filterNot { exists(it) }
+        }
+        val xml = buildString {
+            append("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+            append("<D:multistatus xmlns:D=\"DAV:\">")
+            for (member in reported.sorted()) appendResponse(member, !files.containsKey(member), files[member]?.size?.toLong())
+            for (member in gone.sorted()) {
+                append("<D:response><D:href>").append(encodedHref(member)).append("</D:href>")
+                append("<D:status>HTTP/1.1 404 Not Found</D:status></D:response>")
+            }
+            if (truncateReports) {
+                append("<D:response><D:href>").append(encodedHref(path)).append("</D:href>")
+                append("<D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response>")
+            }
+            append("<D:sync-token>").append(currentSyncToken()).append("</D:sync-token>")
+            append("</D:multistatus>")
+        }
+        val bytes = xml.encodeToByteArray()
+        exchange.responseHeaders.add("Content-Type", "application/xml; charset=utf-8")
+        exchange.sendResponseHeaders(207, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    private fun pathsUnder(path: String): List<String> {
+        val prefix = if (path == "/") "/" else "$path/"
+        return (files.keys + allDirectories()).filter { it != path && it.startsWith(prefix) }.sorted()
+    }
+
+    /** Whether [path] is there, as a file or as a directory. */
+    private fun exists(path: String): Boolean = files.containsKey(path) || allDirectories().contains(path)
+
+    /**
+     * Every directory the tree holds, including the ones a file's own path implies.
+     *
+     * A test that seeds `files` directly does not declare the folders above them, and a server that listed only the
+     * folders somebody had sent a `MKCOL` for would answer a listing that disagrees with its own files.
+     */
+    private fun allDirectories(): Set<String> {
+        val all = dirs.toMutableSet()
+        for (path in files.keys) {
+            var parent = parentOf(path)
+            while (parent.isNotEmpty() && all.add(parent)) {
+                parent = parentOf(parent)
+            }
+        }
+        return all
+    }
+
+    /**
+     * A file's etag is its content, so a rename keeps it and a write to the same bytes keeps it too; a collection's etag
+     * folds in its children's, which is what makes a change to a deeply nested file change every directory above it and so
+     * lets a conditional walk stop early.
+     */
+    private fun etagOf(path: String): String? = when {
+        files.containsKey(path) -> "\"etag-" + files.getValue(path).contentHashCode() + "\""
+        allDirectories().contains(path) -> {
+            val children = (files.keys + allDirectories()).filter { it != path && parentOf(it) == path }.sorted()
+            val folded = children.joinToString("|") { "$it=${etagOf(it)}" }
+            "\"etag-col-" + folded.hashCode() + "\""
+        }
+        else -> null
+    }
+
+    private fun encodedHref(path: String): String =
+        path.split('/').joinToString("/") { wattsync.core.paths.Paths.percentEncodeSegment(it) }
+
     private fun StringBuilder.appendResponse(href: String, isDir: Boolean, size: Long?) {
         val encodedHref = href.split('/').joinToString("/") { wattsync.core.paths.Paths.percentEncodeSegment(it) }
         val displayName = href.substringAfterLast('/')
@@ -114,11 +261,15 @@ class MockWebDavServer {
         append("<D:displayname>").append(displayName).append("</D:displayname>")
         if (size != null) {
             append("<D:getcontentlength>").append(size).append("</D:getcontentlength>")
-            append("<D:getetag>\"etag-").append(href.hashCode()).append("\"</D:getetag>")
         }
+        etagOf(href)?.let { append("<D:getetag>").append(it).append("</D:getetag>") }
         append("<D:getlastmodified>Mon, 01 Jan 2024 00:00:00 GMT</D:getlastmodified>")
         if (isDir) {
             append("<D:resourcetype><D:collection/></D:resourcetype>")
+            if (syncCollection) {
+                append("<D:supported-report-set><D:supported-report><D:report>")
+                append("<D:sync-collection/></D:report></D:supported-report></D:supported-report-set>")
+            }
         } else {
             append("<D:resourcetype/>")
         }
@@ -138,14 +289,23 @@ class MockWebDavServer {
     private fun handlePut(exchange: HttpExchange, path: String) {
         files[path] = exchange.requestBody.readBytes()
         dirs.add(parentOf(path))
+        record(path)
         respond(exchange, 201)
+    }
+
+    /** One change, at a version of its own, which is what a token counts. */
+    private fun record(vararg paths: String) {
+        version += 1
+        for (path in paths) touched += version to path
     }
 
     private fun handleDelete(exchange: HttpExchange, path: String) {
         val existed = files.remove(path) != null || dirs.remove(path)
         val prefix = "$path/"
+        val removed = files.keys.filter { it.startsWith(prefix) } + dirs.filter { it.startsWith(prefix) }
         files.keys.filter { it.startsWith(prefix) }.forEach { files.remove(it) }
         dirs.removeIf { it.startsWith(prefix) }
+        if (existed) record(path, *removed.toTypedArray())
         respond(exchange, if (existed) 204 else 404)
     }
 
@@ -155,6 +315,7 @@ class MockWebDavServer {
             return
         }
         dirs.add(path)
+        record(path)
         respond(exchange, 201)
     }
 
@@ -176,6 +337,7 @@ class MockWebDavServer {
         }
         files[destPath] = bytes
         dirs.add(parentOf(destPath))
+        record(path, destPath)
         respond(exchange, 201)
     }
 
@@ -187,5 +349,10 @@ class MockWebDavServer {
     private fun parentOf(path: String): String {
         val parent = path.substringBeforeLast('/', "")
         return parent.ifEmpty { "/" }
+    }
+
+    private companion object {
+        val TOKEN_PATTERN = Regex("<(?:D:|d:)?sync-token>([^<]*)</")
+        val VERSION_PATTERN = Regex("^token-(\\d+)$")
     }
 }

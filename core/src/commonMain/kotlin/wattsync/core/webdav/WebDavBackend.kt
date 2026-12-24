@@ -8,6 +8,7 @@ import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpMethod
+import kotlinx.coroutines.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -20,6 +21,7 @@ import wattsync.core.net.retrying
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ChangeFeed
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -57,6 +59,18 @@ class WebDavBackend(
         val path = afterScheme.substringAfter('/', "")
         if (path.isEmpty()) "/" else "/" + path.trimEnd('/')
     }
+
+    /**
+     * The changes this backend can report without walking the tree it already walked.
+     *
+     * The feed is the incremental path; [list] stays exactly as it is, because the contract says `list` is recursive
+     * and the engines use a scan as their reconciliation. See [WebDavChangeFeed] for what a "cursor" has to be when the
+     * server keeps no event log.
+     */
+    override val changeFeed: ChangeFeed = WebDavChangeFeed(this)
+
+    /** Whether the collection advertises `sync-collection`, asked once and remembered for this backend's lifetime. */
+    private var syncCollection: Boolean? = null
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
@@ -254,6 +268,141 @@ class WebDavBackend(
         return parseRetryAfter(raw, now)
     }
 
+    /**
+     * One directory's own entry and its direct children, or `null` when the server says the collection is unchanged.
+     *
+     * The conditional header is the whole of tier 1: an etag on a collection changes when something under it changes, so
+     * a `304` is the server saying "this subtree is the one you recorded" and the walk stops there instead of descending
+     * into it. A server that ignores `If-None-Match` answers `207` with the listing, which is the safe direction — it
+     * costs what a scan costs and never claims a change did not happen.
+     *
+     * `If-Modified-Since` is deliberately *not* sent as a fallback. An HTTP date has one-second resolution, so a change
+     * made in the same second as the recorded time answers `304`, and a feed that misses a change is a file that never
+     * syncs; a listing that arrives when it could have been skipped is one request. The issue that asked for the
+     * fallback asked for a cheaper run, not for a silent one.
+     */
+    internal suspend fun feedListing(path: String, ifNoneMatch: String?): WebDavListing? {
+        val response = send(path, HttpMethod.parse("PROPFIND"), "PROPFIND $path") {
+            header("Depth", "1")
+            header("Content-Type", "application/xml; charset=\"utf-8\"")
+            if (ifNoneMatch != null) header("If-None-Match", ifNoneMatch)
+            setBody(PROPFIND_BODY)
+        }
+        val status = response.status.value
+        if (status == NOT_MODIFIED) return null
+        if (status == 404) throw NotFoundException("not found: $path")
+        if (status !in 200..299) throw BackendException("PROPFIND $path failed: HTTP $status")
+        val entries = DavParser.parseMultistatus(response.body<String>())
+        val self = entries.firstOrNull { relativePath(it.href) == path }
+        val children = entries
+            .mapNotNull { entry -> relativePath(entry.href)?.let { it to entry } }
+            .filter { (relative, _) -> relative.isNotEmpty() && relative != path }
+            .filter { (relative, _) -> Paths.parent(relative) == path }
+            .map { (_, entry) -> entry }
+        return WebDavListing(self = self, children = children)
+    }
+
+    /** Every path under the root, unconditionally, as the entry the cursor records. */
+    internal suspend fun feedSnapshot(): Map<String, WebDavFeedEntry> {
+        val out = LinkedHashMap<String, WebDavFeedEntry>()
+        val pending = ArrayDeque<String>()
+        pending.add("")
+        while (pending.isNotEmpty()) {
+            val dir = pending.removeFirst()
+            val listing = feedListing(dir, ifNoneMatch = null) ?: continue
+            val self = listing.self
+            out[dir] = if (self != null) {
+                entryOf(self)
+            } else {
+                WebDavFeedEntry(etag = null, sizeBytes = null, modifiedAtEpochMillis = null, isDirectory = true)
+            }
+            for (child in listing.children) {
+                val relative = relativePath(child.href) ?: continue
+                out[relative] = entryOf(child)
+                if (child.isCollection) pending.add(relative)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Whether this collection advertises `sync-collection` (RFC 6578).
+     *
+     * Asked once, from the server's own `supported-report-set`, rather than by trying a `REPORT` and reading the failure:
+     * a collection that does not support it answers `403` or `405` to a `REPORT`, and RFC 6578 reserves `403` for a token
+     * it refuses — so a client that used a failed `REPORT` as its probe could not tell "this server has no sync" from
+     * "this cursor is stale", which are the two answers that lead it in opposite directions.
+     */
+    internal suspend fun syncCollectionSupported(): Boolean {
+        syncCollection?.let { return it }
+        val supported = try {
+            val response = send("", HttpMethod.parse("PROPFIND"), "PROPFIND (report probe)") {
+                header("Depth", "0")
+                header("Content-Type", "application/xml; charset=\"utf-8\"")
+                setBody(SUPPORTED_REPORT_BODY)
+            }
+            val status = response.status.value
+            status in 200..299 && response.body<String>().contains("sync-collection")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+        syncCollection = supported
+        return supported
+    }
+
+    /**
+     * A `sync-collection` report, or `null` when this server will not answer one.
+     *
+     * [syncToken] is the token of the previous report; `null` asks for the initial sync, which returns every member plus
+     * a token — that is what makes a bootstrap one request instead of a walk. A token the server refuses is a
+     * [WebDavCursorInvalid]: RFC 6578 answers `403`, `409` or `507` for one it will not resume from, and answering
+     * "nothing changed" would leave every later run blind.
+     */
+    internal suspend fun syncReport(syncToken: String?): WebDavSyncReport? {
+        val response = send("", HttpMethod.parse("REPORT"), "REPORT sync-collection") {
+            header("Depth", "infinity")
+            header("Content-Type", "application/xml; charset=\"utf-8\"")
+            setBody(syncReportBody(syncToken))
+        }
+        val status = response.status.value
+        if (status == 403 || status == 409 || status == 507) {
+            throw WebDavCursorInvalid(
+                cursor = syncToken ?: "",
+                message = "the server refused the change token with HTTP $status; the tree has to be walked again",
+            )
+        }
+        if (status == 405 || status == 501) {
+            syncCollection = false
+            return null
+        }
+        if (status == 404) throw NotFoundException("not found: the backend root refused a sync report")
+        if (status !in 200..299) throw BackendException("REPORT sync-collection failed: HTTP $status")
+        val parsed = DavParser.parseSyncReport(response.body<String>())
+        val members = parsed.members.mapNotNull { member ->
+            val path = relativePath(member.href) ?: return@mapNotNull null
+            WebDavSyncMember(path, member.entry?.let { entryOf(it) })
+        }
+        return WebDavSyncReport(token = parsed.token, members = members, truncated = parsed.truncated)
+    }
+
+    /** What the cursor records about one entry, so a later report can be compared with it. */
+    internal fun entryOf(entry: DavEntry): WebDavFeedEntry = WebDavFeedEntry(
+        etag = entry.etag,
+        sizeBytes = entry.contentLength,
+        modifiedAtEpochMillis = entry.modifiedAtEpochMillis,
+        isDirectory = entry.isCollection,
+    )
+
+    private fun syncReportBody(syncToken: String?): String =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+            "<D:sync-collection xmlns:D=\"DAV:\">" +
+            "<D:sync-token>" + (syncToken ?: "") + "</D:sync-token>" +
+            "<D:sync-level>infinite</D:sync-level>" +
+            "<D:prop><D:getetag/><D:getlastmodified/><D:getcontentlength/><D:resourcetype/></D:prop>" +
+            "</D:sync-collection>"
+
     private fun requireSuccess(status: Int, operation: String) {
         if (status == 404) throw NotFoundException("$operation: HTTP 404")
         if (status !in 200..299) throw BackendException("$operation failed: HTTP $status")
@@ -274,7 +423,7 @@ class WebDavBackend(
         return "$rootUrl/$encoded"
     }
 
-    private fun relativePath(href: String): String? {
+    internal fun relativePath(href: String): String? {
         val rawPath = if (href.startsWith("http://") || href.startsWith("https://")) {
             val afterScheme = href.substringAfter("://")
             "/" + afterScheme.substringAfter('/', "")
@@ -295,6 +444,12 @@ class WebDavBackend(
     }
 
     companion object {
+        internal const val NOT_MODIFIED = 304
+
+        private val SUPPORTED_REPORT_BODY =
+            """<?xml version="1.0" encoding="utf-8"?>""" +
+                """<propfind xmlns="DAV:"><prop><supported-report-set/></prop></propfind>"""
+
         private val PROPFIND_BODY =
             """<?xml version="1.0" encoding="utf-8"?>""" +
                 """<propfind xmlns="DAV:"><prop><getetag/><getlastmodified/><getcontentlength/><resourcetype/><displayname/></prop></propfind>"""

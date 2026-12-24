@@ -87,10 +87,7 @@ object BackendCoverageRegistry {
             backend = "wattsync.core.webdav.WebDavBackend",
             measuredBy = "wattsync.core.webdav.WebDavBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
-            changeFeed = ChangeFeedCoverage.None(
-                "WebDAV has no change API in the profile every server shares; a vendor extension would " +
-                    "make the feed a per-server feature, and a scan is what the protocol actually offers",
-            ),
+            changeFeed = ChangeFeedCoverage.Has("wattsync.core.webdav.WebDavChangeFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.sftp.SftpBackend",

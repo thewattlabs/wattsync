@@ -12,8 +12,28 @@ data class DavEntry(
     val modifiedAtEpochMillis: Long? get() = parseHttpDate(lastModified)
 }
 
+/**
+ * One member of a `sync-collection` report.
+ *
+ * A member is either a resource the server is describing ([entry], with the properties the request asked for) or one it
+ * is reporting as gone ([entry] is `null` and [notFound] is `true`). The two are distinguished by the response's own
+ * status rather than by missing properties, because a server is allowed to omit `getetag` — and "no etag" and "not
+ * there" must never be the same answer.
+ */
+data class DavSyncMember(val href: String, val entry: DavEntry?, val notFound: Boolean)
+
+/**
+ * A parsed `sync-collection` report (RFC 6578).
+ *
+ * [token] is the token to send next; [truncated] is the report's own answer that it holds only part of what changed,
+ * which is what stops a page from being read as a statement about the whole tree.
+ */
+data class DavSyncReport(val token: String?, val members: List<DavSyncMember>, val truncated: Boolean)
+
 expect object DavParser {
     fun parseMultistatus(xml: String): List<DavEntry>
+
+    fun parseSyncReport(xml: String): DavSyncReport
 }
 
 private val MONTHS = mapOf(

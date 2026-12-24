@@ -32,10 +32,11 @@ class MegaBackend(
     /**
      * MEGA's sequence number as a feed, except where the sequence number cannot speak.
      *
-     * `sc` counts this account's own tree, so it answers "did anything change?" for a pair rooted in that tree and says
-     * nothing about the contents of a folder another account shares in. A pair rooted inside a mount therefore gets no feed
-     * at all and scans, as it always did: a feed that answered "unchanged" for somebody else's tree would be the one bug
-     * this whole contract exists to prevent.
+     * A pair rooted inside a mount gets no feed at all and scans, as it always did. That is a decision, not a limit of the
+     * counter: `sc` does advance for changes made inside a share we hold, because those nodes and their action packets reach
+     * this account like any other. What is thin is this adapter's in-share resolution, which real accounts have never
+     * exercised (#47), and a page that answered "unchanged" for somebody else's folder would hide exactly the change no test
+     * here can see. The condition comes off when that checklist has.
      */
     override val changeFeed: ChangeFeed? = if (MegaMounts.parse(gatewayRoot) != null) {
         null

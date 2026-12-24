@@ -16,7 +16,7 @@
 //! What a manifest covers is the *data* blocks, and on the current SDK the thumbnail's digest as well — it is pushed into
 //! the same array before the check. The v1 revision body this client reads carries one thumbnail digest in a field of its
 //! own (`ThumbnailHash`), with nothing saying where it sits in the concatenation, so a revision that has one is refused
-//! by the caller rather than verified against a guess; see [`crate::proton`]'s note in `docs/plan.md` for the endpoint
+//! by the caller rather than verified against a guess; see [`crate::proton`]'s note in `SPECS.md` for the endpoint
 //! that would settle it.
 
 use base64::Engine;

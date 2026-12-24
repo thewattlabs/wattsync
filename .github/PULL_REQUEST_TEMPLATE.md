@@ -21,3 +21,5 @@
 - [ ] Dependencies that need a newer AGP or `compileSdk` are a deliberate migration, with the pins, Dependabot
       ignores and CI updated together
 - [ ] The change is licensed under the project's [AGPL-3.0 License](../LICENSE)
+- [ ] The documents that describe this behaviour are updated: [README](../README.md), [SPECS](../SPECS.md),
+      [CONTRIBUTING](../CONTRIBUTING.md) or [AGENTS](../AGENTS.md)

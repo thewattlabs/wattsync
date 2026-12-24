@@ -1,0 +1,310 @@
+# wattsync — technical and security specification
+
+This document describes how wattsync is built, why it is built that way, and what it guarantees. It is written for
+someone reviewing the code, auditing the security posture or adding a backend. For what the app does for a user, read
+[README.md](README.md); for how to contribute, read [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Everything here is a claim about the code in this repository. When a claim stops being true, it is a defect — fix the
+document in the same change that fixes the code.
+
+## 1. Product scope
+
+wattsync synchronises folders between two storage endpoints. A **pair** names two endpoints and the rules that govern
+that pair; the app runs pairs manually or on a schedule.
+
+- **Modes**: two-way sync, and one-way backup.
+- **Per-pair policy**: conflict policy (`NEWEST_WINS`, `SOURCE_WINS`, `TARGET_WINS`, `KEEP_BOTH`, `MANUAL`), deletion
+  policy (`PROPAGATE`, `KEEP_ON_TARGET`, `VERSIONED`), encryption per side (plain, or a Cryptomator vault), passphrase
+  handling (`CACHED_IN_SECRET_STORE`, `PROMPT_BEFORE_RUN`), an optional schedule, and an opt-in for mass deletion.
+- **Shipping target**: Android. The shared module already compiles for the JVM, and desktop and web shells are not
+  built.
+
+## 2. Module layout
+
+| Path | Language | Contents |
+| --- | --- | --- |
+| `crypto-core/` | Rust | Cryptomator vault format 8, filen v3, Proton key hierarchy / SRP / block and manifest crypto, JNI and Wasm bindings |
+| `core/` | Kotlin Multiplatform | Sync engines, backend SPI, backends, vault layer, state, transfer log, secrets, HTTP policy |
+| `androidApp/` | Kotlin, Compose | UI, pair configuration, scheduling, Keystore wiring, SAF access, MEGA adapter |
+| `scripts/` | shell | `build-mega-sdk.sh`, which builds the pinned MEGA SDK for Android |
+
+`core` source sets, and what belongs in each:
+
+| Source set | Contents |
+| --- | --- |
+| `commonMain` | Everything platform-neutral: engines, SPI, HTTP-speaking backends (WebDAV, filen, MEGA, Proton), vault, paths, state, log, policy |
+| `jvmSharedMain` | Code both JVM and Android need that depends on JVM-only libraries: SFTP (JSch), file-backed state and log, atomic file replace, pair lock, JNI bridges |
+| `jvmMain` | JVM-only: `NioLocalBackend`, StAX DAV parser |
+| `androidMain` | Android-only: `SafLocalBackend`, XmlPullParser DAV parser, Keystore secret store |
+| `commonTest`, `jvmTest` | The contract suite and the integration suite (see §12) |
+
+## 3. Backend SPI
+
+`wattsync.core.spi.Backend` is a path-addressed view of one storage side. Paths are relative to the backend's root,
+`/`-separated, never leading `/`.
+
+| Operation | Contract |
+| --- | --- |
+| `list(path)` | **Recursive**: every descendant, directories included. Throws when the path does not exist or cannot be read. |
+| `metadata(path)` | Size, modification time, etag, directory flag. `NotFoundException` when absent. |
+| `read` / `write` | Whole-file byte arrays, with the replacement rule below. |
+| `delete(path, recursive)` | Deleting an absent path is a no-op; deleting a non-empty directory with `recursive = false` throws. |
+| `move`, `createDirectory` | Idempotent enough for the engines' retry and staging logic. |
+| `changeFeed` | Optional. `null` means "scan"; a non-null feed must name a cursor and pages. |
+
+Three invariants are load-bearing and are enforced by tests, not documentation:
+
+1. **Absent and unknown are different answers.** A missing path is `NotFoundException`. A path that exists but cannot be
+   read throws something else. Anything that turns an unknown into an absence (`catch { emptyList() }`, `?: emptyList()`,
+   a `null` treated as "gone") is forbidden — it is the shape that once deleted user data.
+2. **`write` replaces.** Writing over an existing file leaves one file with the new content — never a duplicate, never a
+   parked leftover. A backend that appends a second entry makes every later scan see two files at one path.
+3. **Remote roots are confinement boundaries.** A pair's configured root is the only place the engines may read or
+   delete; each backend enforces it.
+
+Helper extensions in the same file implement the two composite operations every backend needs, so that no backend
+invents its own version: `writeReplacing` (staged write, then move, with cleanup on failure) and `moveParkingExisting`
+(park the previous target, move the new file in, delete the parked copy only after the move succeeded — restoring it if
+the move fails).
+
+### Coverage registry
+
+`BackendCoverageRegistry` (in `commonMain`) lists every backend and what measures it. `BackendCoverageTest` reflects
+over the JVM classpath and `AndroidBackendCoverageTest` over the app's classpath, so a new backend cannot be added
+without either a conformance subclass or a written reason. Exactly one entry is an `OTHER_PLATFORM` gap:
+`SafLocalBackend`, which no JVM test can load.
+
+### Change feeds
+
+`ChangeFeed` returns a page of `Change`s (`Created`, `Updated`, `Deleted`, `Moved` with both ends) plus a cursor and a
+`complete` flag. `complete = false` means "this page is a window"; `DeletionSafety.requireCompleteChangeCoverage`
+refuses to act on deletions from such a page, and a run degrades to a full scan. The engines persist one cursor per
+pair and per side and fall back to the scan when a cursor is refused.
+
+| Backend | Feed |
+| --- | --- |
+| Proton Drive | Drive's event log per volume; a refused cursor forces a scan |
+| WebDAV | `sync-collection` (RFC 6578) where advertised, otherwise conditional `PROPFIND` against recorded collection etags |
+| MEGA | Account sequence number `sc`: unchanged means nothing changed; moved means "scan once" |
+| Local, SFTP, filen, vault | None, with the reason recorded in the registry |
+
+A cursor is opaque to the engines: it may be a token, a version or an encoded snapshot of the previous tree, and the
+backend decides.
+
+## 4. Engines
+
+**`BackupEngine`** (one-way). Hashes the source, compares against the transfer log, uploads what differs. Deletion
+follows the pair's policy: `PROPAGATE` deletes on the target, `KEEP_ON_TARGET` never deletes, `VERSIONED` copies the
+previous target into `.wattsync-versions/` before replacing it.
+
+**`TwoWaySyncEngine`** (state-based). Keeps a per-path baseline of size, modification time and hash
+(`SyncStateStore`), computes each side's change set (created / modified / deleted / unchanged), and applies the pair's
+conflict and deletion policies. Delete propagation only happens against a baseline, never on a first run. A move within
+the root is a rename; a move out of it is a deletion for that pair.
+
+**`DeletionSafety`** holds the valves every delete path must pass through:
+
+- an incomplete scan aborts the run (`requireCompleteScan`);
+- an incomplete or out-of-root change page is refused (`requireCompleteChangeCoverage`);
+- a backup whose source scans empty never empties the target (`requireNonEmptyBackupSource`);
+- a plan that empties a side, or deletes more than 25% of a large one (5-file minimum), needs the per-pair opt-in;
+  emptying a side needs it at any count.
+
+**`PairRunLock`** serialises runs per pair with a file lock, so the manual action and the scheduled worker cannot share
+state, log or temporary paths concurrently. **`PairHistory.clear`** refuses to clear history while a run holds the lock.
+
+**Paths.** `Paths` normalises and validates; `SyncPaths` owns the reserved names — the `.wattsync-tmp-` marker as both
+prefix and suffix, `.wattsync-staged`, `.wattsync-parked` and `.wattsync-versions/` — and `isSystemPath` keeps an orphaned
+scratch file from being synced as a user file.
+
+## 5. Durable state
+
+| State | Where | Guarantee |
+| --- | --- | --- |
+| Transfer log | `FileTransferLogStore`, JSON lines per pair | Append is flushed and fsynced; a truncated final record is tolerated; the log is compacted rather than grown forever |
+| Run history | `FileRunRecordStore` | Same append discipline |
+| Sync baseline | `FileSyncStateStore` | Replaced with an atomic move, never delete-then-rename |
+| Change cursors | `FileChangeCursorStore` | Atomic replace |
+| Backend presets | `FileBackendPresetStore` | Atomic replace |
+| Debug log | `FileDebugLog` | Off by default; rotated at 4 MB with three kept files; never contains credentials |
+
+`AtomicFile` (in `jvmSharedMain`) is the one implementation of "write a file without leaving a half-written one", used
+by all of the above. Nothing "repairs" state by deleting a file the user still needs.
+
+## 6. Cryptomator vaults
+
+Implemented in `crypto-core`, following the published Cryptomator vault format 8 (`SIV_GCM`).
+
+- **Masterkey**: JWE with the KEK derived from the passphrase (scrypt or Argon2id), keys wrapped with AES-KW, with a
+  version MAC. KDF parameters from an untrusted file are clamped (`vault/masterkey.rs`): scrypt cost in range, block
+  size bounded, total memory bounded.
+- **Names**: RFC 5297 AES-SIV, deterministic, with the directory id as associated data; directory ids are
+  `base32(sha1(siv))`; `dir.c9r`, `name.c9s`, `contents.c9r` node types; long names shortened per the format.
+- **Content**: 68-byte header plus chunked AES-256-GCM, 32 KiB chunks, AAD binding the chunk number and header nonce.
+  Content keys are random per file, so incremental logic compares plaintext hashes; the transfer log stores both the
+  plaintext and the ciphertext hash.
+- **Vault config**: JWT signed with HS256 over the raw 64-byte vault key.
+- **Refusals**: a format version this build does not implement is refused rather than guessed at; legacy `SIV_CTRMAC`
+  vaults are refused.
+- **Creation safety**: `VaultManager.create` refuses when a masterkey, vault config or `d/` directory already exists,
+  and writes the masterkey through a staging name plus a move.
+- **Interop**: JVM tests cross-check both directions against `org.cryptomator:cryptofs` — vaults created by Cryptomator
+  unlock and read in wattsync, and the reverse, including shortened names and multi-chunk files.
+
+`VaultBackend` is a decorator: it presents a decrypted view of any backend and is where encryption lives, so the engines
+never know whether a side is encrypted.
+
+## 7. Provider-specific properties
+
+**WebDAV.** PROPFIND/MKCOL/PUT/GET/DELETE/MOVE over Ktor; XML parsed by an expect/actual `DavParser` with DTDs and
+external entities disabled (StAX on JVM, XmlPullParser on Android) because the default JVM configuration made XXE
+reproducible. Response bodies are parsed only for successful statuses. Basic credentials are refused over plain
+`http://` unless `allowInsecureConnection` is set explicitly, and the app's UI only accepts `https://`.
+
+**SFTP.** JSch, password or PEM key, with a **mandatory** pinned SHA-256 host-key fingerprint (64 hex characters over the
+SSH wire encoding) verified before authentication; configured-root confinement; symlinks not followed. A write stages
+into a sibling `<name>.wattsync-tmp-<random>` and renames into place; a rename over an existing target parks the old
+version first, because SFTP version 3 has no portable overwriting rename. `SftpConfig.callTimeoutMillis` is enforced by
+disconnecting the session from a watchdog, because JSch answers a timed-out read with a keep-alive and would otherwise
+wait forever on a wedged server.
+
+**filen.io.** Native v3 API: auth v2 (PBKDF2-HMAC-SHA512) and v3 (Argon2id), master-key history, v3 DEK and RSA-derived
+HMAC name hashes, metadata v2/v3 and data v2/v3, 1 MiB chunks, trash-based deletion, and every mutation under the
+account's `/v3/user/lock` `drive-write` lease. A write over an existing file uploads the new version under a fresh id and
+only then trashes the previous one. A folder that is shared or public-linked is refused, because filen keeps a share's
+per-recipient item list as a separate encrypted copy this app does not rewrite. Legacy auth v1, metadata v1 and file
+encryption v1/v1.5 are refused. filen crypto is verified against vectors that the official Go SDK reproduces.
+
+**MEGA.** The official BSD-2-Clause C++ SDK, pinned and built by `scripts/build-mega-sdk.sh` into
+`androidApp/build/mega`, driven through `MegaApiJava`. `MegaBackend` is written against the small `MegaGateway` node
+interface, so path rules are measured in conformance without the SDK. Login uses the account password once and then the
+session key the SDK dumps, which is stored in Keystore. Folders other accounts share in are reachable read-only through
+`in-shares/<owner>/<folder>` and are never written. The change feed compares the account sequence number `sc`, which the
+SDK delivers in the response to its node fetch — so the feed saves the tree walk, not the fetch.
+
+**Proton Drive.** SRP login (server proof verified before a session is accepted, auth versions below 3 refused), the key
+hierarchy held inside the Rust crate and addressed by opaque handles, revision manifests verified against the uploader's
+address key before a block is fetched, and each block checked against its declared digest before decryption. Session
+tokens live in the `SecretStore` under the pair's own key, and the session type is a class rather than a data class so
+they cannot reach a log line. The build presents an honest identity
+(`x-pm-appversion` from `versionName` and the commit), because Proton requires it.
+
+## 8. Secrets
+
+`SecretStore` is an SPI with two implementations: `InMemorySecretStore` (tests, and the web shell to
+come) and `AndroidKeystoreSecretStore`.
+
+- A single AES-256-GCM key lives in the Android Keystore, **StrongBox when the device has it, TEE otherwise**. It is
+  device-bound, not exportable, excluded from backups and — deliberately — **not bound to user authentication**, because
+  scheduled runs must work unattended. Each entry is `iv || ciphertext`, base64, in private `SharedPreferences`.
+- An entry that no longer decrypts is dropped rather than reused, so a restored or migrated install cannot resurrect a
+  credential that belongs to another key.
+- Entries are scoped per **pair, side and kind**: `PASSWORD`, `SESSION`, `PRIVATE_KEY`, `PRIVATE_KEY_PASSPHRASE`, plus
+  vault passphrases. Two pairs pointing at the same host do not share a credential.
+- Credentials never enter the transfer log, the run records or the debug log. filen 2FA codes are accepted for a manual
+  run and never stored.
+
+Android hardening that goes with it: `android:allowBackup="false"`, `dataExtractionRules`, `usesCleartextTraffic="false"`,
+and a non-exported `FileProvider` for sharing the debug log.
+
+## 9. Network policy
+
+`wattsync.core.net.HttpPolicy` centralises what every HTTP backend must do rather than each inventing it:
+`RetryPolicy` (bounded attempts, exponential backoff with a ceiling, jitter, `Retry-After` honoured, and a classifier
+that decides which failures are retryable), and `ConcurrencyLimiter` for fan-out. Transport failures are retried; an
+operation whose acknowledgement was lost is retried only where repetition is harmless — a move that may already have
+happened is reported instead of being re-run into a "not found".
+
+The app builds one `HttpClient` (OkHttp, via Ktor) with `followRedirects = false` so a server cannot redirect a request
+elsewhere, `expectSuccess = false`, and explicit connect (30 s), socket (120 s) and request (30 min, for large uploads)
+timeouts.
+
+## 10. Supply chain
+
+- **Gradle wrapper** pinned with `distributionSha256Sum`; `validateDistributionUrl` alone only checks the URL, so the
+  sum moves together with `distributionUrl`.
+- **GitHub Actions** pinned to commit SHAs with the readable version in a trailing comment.
+- **Dependabot** proposes updates weekly for Gradle, Cargo and Actions. Majors that change behaviour are held back and
+  need a reviewed migration: AGP 10, Gradle 10, Ktor 4, Compose 2, androidx.lifecycle 3, and `cryptofs` 2.10+ (which
+  needs a newer test runtime than the Java 21 toolchain provides).
+- **Rust dependencies** are gated by `cargo deny` in CI: advisories, licences, bans and sources. `Cargo.lock` is
+  committed.
+- **Licences**: wattsync is AGPL-3.0; every bundled third-party component (notably the MEGA SDK) keeps its own licence
+  and its notices are in [NOTICE](NOTICE).
+- The toolchain pins are Kotlin 2.5.0, AGP 9.5.3, Gradle 9.9.4, `compileSdk` 37.1 with `targetSdk` 37, and `minSdk` 28
+  (the floor `libmega.so` is compiled for), with Java 17 bytecode from a JDK 21 toolchain.
+
+## 11. Build and CI
+
+Two workflows, both on `ubuntu-latest`, both read-only on repository contents:
+
+**`crypto-core`** — `cargo fmt --check`, `cargo clippy --all-features --all-targets -D warnings`, `cargo check
+--all-features` (which compiles both binding features), `cargo test --all-features`, and `cargo deny`.
+
+**`core`** — installs JDK 21, the Android SDK/NDK, `cargo-ndk`, the MEGA SDK toolchain (CMake 3.28, NDK r27b, vcpkg,
+cached) and runs `:core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug`. It then
+**inspects the packaged APK** and fails when: any of the four `libwattsync_crypto.so` ABIs is missing; `libmega.so` is
+missing for `arm64-v8a` or `x86_64`; a Proton native library is packaged again; `minSdkVersion` is not 28; or the dex
+does not contain `com/jcraft/jsch/JSch` and `core`'s Android classes. That last check exists because a dependency that is
+only on the compile classpath fails here rather than on a user's device.
+
+`-PskipNativeCrypto=true` produces an explicitly crypto-less build. `verifyMegaSdk` fails the build when the MEGA library
+or the SWIG bindings are absent, so "the app silently lost MEGA support" is not a state CI can reach.
+
+There is no CodeQL workflow in the tree at the moment; GitHub issue #26 tracks restoring it, blocked on a CodeQL release
+that accepts Kotlin 2.5.
+
+## 12. Testing strategy
+
+| Suite | What it proves |
+| --- | --- |
+| `crypto-core` unit tests + `tests/primitives.rs` | Every primitive against published vectors: RFC 5297 SIV, vault format 8, filen v3, Proton keys/SRP/blocks/manifests |
+| `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
+| `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway |
+| `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, validation, stored-pair serialization, Android backend coverage |
+| `:androidApp:lintDebug` | Android lint, including the sources of the modules the app depends on |
+
+The gap is stated rather than implied: no on-device or emulator runtime test exists, no live filen or MEGA or Proton
+account is used in CI, and the MEGA and Proton adapters have only ever run against recordings and in-memory gateways.
+
+## 13. Known limitations
+
+These are documented behaviours, not unknown defects.
+
+**Compatibility and scope**
+
+- Only Cryptomator `SIV_GCM` vaults; legacy `SIV_CTRMAC` is refused. Legacy filen formats (auth v1, metadata v1, file
+  encryption v1/v1.5) are refused.
+- Whole files are held in memory during a transfer; streaming is not implemented. Symlinks are skipped.
+- Runs are serialised per pair, not globally: two different pairs can run at the same time.
+
+**Provider limits**
+
+- SFTP and filen overwrites are staged rather than atomic at the protocol level: an interrupted run can leave a parked
+  copy or unacknowledged remote chunks, but cannot lose the previous version. Nothing resumes an interrupted filen
+  upload across runs.
+- filen: a folder shared during a run is refused from the next run, because the share probe runs once per folder per run;
+  2FA is manual only, so a scheduled run needs an account without interactive 2FA.
+- MEGA: the change feed needs `fetchNodes` first, cannot report *what* changed, and is not offered to a pair rooted
+  inside an in-share. Nothing has been verified against a real MEGA account.
+- Proton Drive: a revision carrying a thumbnail, or uploaded by another member of a shared volume, is refused because the
+  manifest cannot be verified for it; per-block detached signatures are deliberately not verified, since Proton's own
+  client stopped trusting them and the revision manifest is the integrity root.
+
+**Observability**
+
+- The optional debug log is off by default. It records file paths, server host names and error messages — never
+  credentials — stays in app-private storage unless shared, and rotates at 4 MB with three files kept.
+
+## 14. Reporting a vulnerability
+
+Report privately through GitHub's **Security → Report a vulnerability** on this repository. Do not open a public issue
+and do not include real credentials or working exploits in any public channel. Please include the component, the commit,
+the impact you expect and a minimal reproduction.
+
+In scope: the Rust crypto core and its bindings, credential handling and Keystore use, transports (TLS validation, WebDAV
+parsing, SFTP host-key pinning, provider clients), and any case where a run deletes, truncates or overwrites data it
+should have kept. The limitations in §13 are known and documented; report them only if the impact is greater than
+described.
+
+There are no tagged releases. Only `main` is supported, and fixes land there without backporting.

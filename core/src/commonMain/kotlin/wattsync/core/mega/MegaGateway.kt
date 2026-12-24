@@ -74,5 +74,15 @@ interface MegaGateway {
     /** Moves [sourcePath] to [targetPath], replacing whatever is there. */
     suspend fun move(sourcePath: String, targetPath: String)
 
+    /**
+     * MEGA's own `sc` sequence number: the account-wide counter its clients use to ask "did anything change?".
+     *
+     * It is the one thing a client can ask without fetching the tree, which is why the change feed is built on it. What
+     * it covers is the account's own node tree — [MegaBackend]'s feed says so where the numbers are used, and the short
+     * version is that it cannot speak for a folder another account shares in, because those are nodes in somebody else's
+     * tree.
+     */
+    suspend fun sequenceNumber(): Long
+
     suspend fun close()
 }

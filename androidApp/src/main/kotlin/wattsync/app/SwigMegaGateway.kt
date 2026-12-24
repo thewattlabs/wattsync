@@ -147,6 +147,20 @@ class SwigMegaGateway(
         sdk.describe(normalized)
     }
 
+    /**
+     * MEGA's `sc` counter, which is the whole of the change fast path: unchanged means nothing in this account's tree
+     * changed, so a run can answer "nothing to do" without a `fetchNodes` or a walk.
+     *
+     * It counts this account's own nodes. A folder another account shares in lives in *their* tree, which is why
+     * `MegaBackend` offers no feed to a pair rooted inside a mount rather than answering "unchanged" for somebody else's
+     * data.
+     */
+    override suspend fun sequenceNumber(): Long = withContext(Dispatchers.IO) {
+        ensureConnected()
+        api.sequenceNumber?.toLongOrNull()
+            ?: throw BackendException("MEGA reported no sequence number for this session")
+    }
+
     override suspend fun children(path: String): List<MegaNode> = withContext(Dispatchers.IO) {
         ensureConnected()
         val normalized = Paths.normalize(path)

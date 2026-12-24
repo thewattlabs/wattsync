@@ -36,6 +36,31 @@ class FakeMegaGateway : MegaGateway {
     var closed = false
         private set
 
+    /**
+     * MEGA's `sc` counter, which every mutation here moves the way the server moves it.
+     *
+     * [changeElsewhere] is the other client: it moves the counter without touching anything in this fake, which is
+     * exactly what the feed cannot tell apart from a real change.
+     */
+    var sc: Long = 1
+        private set
+
+    /** How many `fetchNodes` a run asked for, which is what [connect] stands in for. */
+    var connectCalls: Int = 0
+        private set
+
+    /** How many listings [children] answered, which is what a walk of the tree costs. */
+    var childrenCalls: Int = 0
+        private set
+
+    fun changeElsewhere() {
+        sc += 1
+    }
+
+    private fun changed() {
+        sc += 1
+    }
+
     /** Mounts what [owner] shares as [name], with [content] seeded as `relative path` to text. */
     fun share(owner: String, name: String, content: Map<String, String> = emptyMap()): String {
         val mounted = FakeShare(owner, name)
@@ -48,9 +73,12 @@ class FakeMegaGateway : MegaGateway {
     }
 
     override suspend fun connect() {
+        connectCalls += 1
         connectFailure?.let { throw BackendException(it) }
         connected = true
     }
+
+    override suspend fun sequenceNumber(): Long = sc
 
     override suspend fun node(path: String): MegaNode? {
         val normalized = Paths.normalize(path)
@@ -62,6 +90,7 @@ class FakeMegaGateway : MegaGateway {
     }
 
     override suspend fun children(path: String): List<MegaNode> {
+        childrenCalls += 1
         val normalized = Paths.normalize(path)
         if (normalized == failChildrenFor) {
             throw BackendException("injected listing failure for $normalized")
@@ -92,12 +121,14 @@ class FakeMegaGateway : MegaGateway {
         if (normalized.isEmpty()) throw BackendException("cannot write the MEGA root")
         if (directories.contains(normalized)) throw BackendException("not a file: $path")
         files[normalized] = content
+        changed()
     }
 
     override suspend fun createFolder(path: String) {
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) return
         directories.add(normalized)
+        changed()
     }
 
     override suspend fun remove(path: String) {
@@ -105,6 +136,7 @@ class FakeMegaGateway : MegaGateway {
         val prefix = "$normalized/"
         directories.removeAll { it == normalized || it.startsWith(prefix) }
         files.keys.removeAll { it == normalized || it.startsWith(prefix) }
+        changed()
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
@@ -125,6 +157,7 @@ class FakeMegaGateway : MegaGateway {
         } else {
             files[target] = files.remove(source) ?: throw NotFoundException("not found: $sourcePath")
         }
+        changed()
     }
 
     override suspend fun close() {

@@ -111,10 +111,7 @@ object BackendCoverageRegistry {
             backend = "wattsync.core.mega.MegaBackend",
             measuredBy = "wattsync.core.mega.MegaBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
-            changeFeed = ChangeFeedCoverage.None(
-                "the MEGA SDK does expose a sequence number for the account, so this backend can have a " +
-                    "feed; nothing reads it yet, and #122 is where that lands",
-            ),
+            changeFeed = ChangeFeedCoverage.Has("wattsync.core.mega.MegaChangeFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.proton.ProtonDriveBackend",

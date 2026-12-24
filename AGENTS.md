@@ -14,9 +14,10 @@ WebDAV, SFTP, filen.io, MEGA and Proton Drive, optionally through Cryptomator va
 | `core/` | Kotlin Multiplatform: engines, backend SPI, backends, vault layer, state, log, secrets, HTTP policy |
 | `androidApp/` | Compose UI, pair configuration, WorkManager scheduling, Keystore and SAF wiring, MEGA adapter |
 | `SPECS.md` | Architecture, guarantees, security model, known limitations |
+| `DESIGN.md` | Colour and type tokens, surface and interaction patterns, the screen layouts |
 
-`README.md`, `SPECS.md`, `CONTRIBUTING.md` and this file are the whole documentation set. If you are looking for more, it
-does not exist — ask, or write it in the right one.
+`README.md`, `SPECS.md`, `DESIGN.md`, `CONTRIBUTING.md` and this file are the whole documentation set. If you are
+looking for more, it does not exist — ask, or write it in the right one.
 
 ## 2. The invariants
 
@@ -39,7 +40,7 @@ does not exist — ask, or write it in the right one.
 
 ## 3. Documentation is part of the change
 
-The four documents state behaviour, and behaviour changes with the code. A document that describes something the code no
+The documents state behaviour, and behaviour changes with the code. A document that describes something the code no
 longer does is a defect, not a chore for later:
 
 | Change | Update |
@@ -47,6 +48,7 @@ longer does is a defect, not a chore for later:
 | What a user can do, or what the app requires | `README.md` |
 | Architecture, contracts, security properties, limitations | `SPECS.md` |
 | Build, test, review or submission process | `CONTRIBUTING.md` |
+| How a screen looks, what a token is, which pattern a surface follows | `DESIGN.md` |
 | An invariant, a boundary or a rule agents must follow | this file |
 
 Two consequences worth spelling out. **Do not write a reference to a document that does not exist** — comments and KDoc

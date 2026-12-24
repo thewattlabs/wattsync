@@ -27,4 +27,27 @@ class FormattingTest {
         assertEquals("3.0 TiB", formatBytes(1024L * 1024 * 1024 * 1024 * 3))
         assertEquals("1024.0 TiB", formatBytes(1024L * 1024 * 1024 * 1024 * 1024))
     }
+
+    @Test
+    fun aShortPathIsLeftAlone() {
+        val path = "Photos/2024/holiday.jpg"
+        assertEquals(path, middleEllipsize(path))
+    }
+
+    @Test
+    fun aLongPathKeepsItsEndAndDropsItsMiddle() {
+        val path = "a-very-long-folder-name/nested/deeper/still/holiday-photo.jpg"
+        val elided = middleEllipsize(path)
+        assertEquals(LOG_PATH_CHARS, elided.length)
+        assertEquals(true, elided.startsWith("a-very-long-folder-n"))
+        assertEquals(true, elided.endsWith("holiday-photo.jpg"))
+        assertEquals(true, elided.contains("\u2026"))
+    }
+
+    @Test
+    fun theElidedLengthIsWhatTheRowAsksFor() {
+        val path = "one/two/three/four/five/six/seven/eight/nine/ten/eleven/twelve.jpg"
+        assertEquals(30, middleEllipsize(path, limit = 30).length)
+        assertEquals(12, middleEllipsize(path, limit = 12).length)
+    }
 }

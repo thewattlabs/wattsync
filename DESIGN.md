@@ -7,9 +7,9 @@ is built and what it guarantees, [CONTRIBUTING.md](CONTRIBUTING.md) for the proc
 invariants. This one is the visual and interaction system. It is not a mock-up and not a mood board — it is the set of
 decisions that a screen must not make up for itself.
 
-**Status: target, not yet adopted.** The code today is described by [SPECS.md](SPECS.md) §15. §8 below records, slice by
-slice, how far the code has caught up; the pull request that lands a slice updates its row. Where this document and the
-code disagree, the code is what users see, and the row is the honest statement of the gap.
+**Status: adopted.** Every slice in §8 has landed and its row says what the code does; the pull request that landed a
+slice moved its row, and [SPECS.md](SPECS.md) §15 describes the same behaviour in prose. Where this document and the code
+disagree, the code is what users see, and the row is the honest statement of the gap.
 
 ## 1. What this document decides
 
@@ -287,16 +287,16 @@ What the code does, as of this document:
 
 | Slice | State |
 | --- | --- |
-| The token set as the theme (§3) | Not adopted: `Theme.kt` carries Material defaults plus dynamic colour |
-| The shared components (§4.2–§4.4) | Not adopted |
-| Three destinations (§4.1) | Not adopted: five tabs |
-| Sync as state-first cards (§5) | Not adopted |
-| A pair detail screen (§5) | Not adopted: the card carries the actions |
-| The editor's validation and sections (§4.6) | Not adopted: a form validates on open |
-| Activity with the log folded in (§5) | Not adopted: two tabs |
-| Settings as a list, About as a screen (§5) | Not adopted: three chips |
-| Dynamic type and contrast (§7) | Partial: strings and semantics are in place; the type scale is not |
-| Motion (§3.5) | Not adopted |
+| The token set as the theme (§3) | Adopted: `Theme.kt` is the palette, the five type steps, three shapes and the 150 ms duration, and dynamic colour is off |
+| The shared components (§4.2–§4.4) | Adopted: `StatusPill`, `RowSurface`, `CardSurface`, `Disclosure`, `MonoChip`, `BandProgress`, `EmptyState`, `WarningBanner` |
+| Three destinations (§4.1) | Adopted: `Sync`, `Activity`, `Settings`, with pair detail, files and the editor as full-screen pushes |
+| Sync as state-first cards (§5) | Adopted: 92 dp, a pill in the header, two meta lines and no actions |
+| A pair detail screen (§5) | Adopted: one filled `Run now` / `Cancel`, the rest behind `⋯` |
+| The editor's validation and sections (§4.6) | Adopted: labels above fields, errors on blur, an `Advanced` disclosure, a sticky `Save` |
+| Activity with the log folded in (§5) | Adopted: one stat strip, then `Runs` and `Files` as two segments |
+| Settings as a list, About as a screen (§5) | Adopted: three rows and three screens; the band is on About |
+| Dynamic type and contrast (§7) | Adopted: no fixed height on a text container, 48 dp targets, every status carries its word, and `ThemeContrastTest` pins the ratios |
+| Motion (§3.5) | Adopted: `Motion` holds the duration and the two curves, and the platform's reduced-motion setting collapses them |
 
 The table is the contract: a slice is done when its row says so, and the row is updated by the pull request that lands
 it, in the same change as the code.

@@ -3,52 +3,30 @@
     <string name="app_name">wattsync</string>
 
     <string name="action_cancel">Cancel</string>
-    <string name="action_add">Add</string>
     <string name="action_save">Save</string>
     <string name="action_delete">Delete</string>
     <string name="action_remove">Remove</string>
-    <string name="action_close">Close</string>
     <string name="action_refresh">Refresh</string>
     <string name="action_share">Share</string>
     <string name="action_clear">Clear</string>
     <string name="action_retry">Retry</string>
-    <string name="action_up">Up</string>
     <string name="action_test">Test connection</string>
     <string name="action_fetch">Fetch key</string>
-    <string name="action_cancel_run">Stop</string>
     <string name="action_edit">Edit</string>
     <string name="action_run_now">Run now</string>
     <string name="action_view_log">View log</string>
     <string name="action_create_pair">Create a sync pair</string>
-    <string name="action_open_settings">Open settings</string>
 
-    <string name="nav_pairs">Pairs</string>
-    <string name="nav_files">Files</string>
     <string name="nav_dashboard">Activity</string>
-    <string name="nav_log">Log</string>
     <string name="nav_settings">Settings</string>
 
     <string name="pairs_empty_title">No sync pairs yet</string>
     <string name="pairs_empty_body">A sync pair connects a folder on this device to a remote folder, or two remote folders, and keeps them the same.</string>
-    <string name="pairs_disabled">Paused</string>
-    <string name="pairs_running">Running…</string>
     <string name="pairs_run_running_other">A run is in progress. Only one run at a time.</string>
     <string name="pairs_clear_history">Clear history</string>
-    <string name="pairs_schedule_minutes">Every %1$d minutes</string>
-    <string name="pairs_schedule_unmetered">unmetered networks only</string>
-    <string name="pairs_schedule_charging">while charging only</string>
-    <string name="pairs_endpoint">%1$s %2$s</string>
     <string name="pairs_vault">Cryptomator vault</string>
-    <string name="pairs_vault_sides">Cryptomator vault on %1$s</string>
-    <string name="pairs_vault_created">created on the first run</string>
-    <string name="pairs_mode_backup">Backup, one way</string>
-    <string name="pairs_mode_two_way">Two-way sync</string>
     <string name="pairs_conflicts">Conflicts: %1$s</string>
     <string name="pairs_deletes">Deletions: %1$s</string>
-    <string name="pairs_last_run">Last run: %1$s</string>
-    <string name="pairs_never_run">Never run</string>
-    <string name="pairs_progress_title">%1$d of %2$d files</string>
-    <string name="pairs_progress_current">Working on %1$s</string>
     <string name="pairs_progress_counts">%1$d copied, %2$d deleted, %3$d failed</string>
 
     <string name="remove_title">Remove this sync pair?</string>
@@ -64,10 +42,7 @@
     <string name="editor_name">Name</string>
     <string name="editor_name_error">Give the pair a name.</string>
     <string name="editor_name_duplicate">Another pair already uses this name.</string>
-    <string name="editor_section_endpoints">Folders</string>
-    <string name="editor_section_policies">What happens to files</string>
     <string name="editor_section_schedule">Schedule</string>
-    <string name="editor_section_credentials">Credentials</string>
     <string name="editor_enabled">Run on schedule</string>
     <string name="editor_enabled_help">Off keeps the pair and its settings but runs nothing in the background.</string>
     <string name="editor_apply_preset">Use a saved preset</string>
@@ -108,8 +83,6 @@
     <string name="editor_test_ok">Connected.</string>
     <string name="editor_test_running">Testing…</string>
     <string name="editor_test_failed">Could not connect: %1$s</string>
-    <string name="editor_feed_incremental">%1$s keeps a change feed, so runs ask what changed instead of walking the whole folder.</string>
-    <string name="editor_feed_scan">%1$s has no change feed, so every run walks the whole folder. On a large account that is slow.</string>
     <string name="editor_vault">This folder is a Cryptomator vault</string>
     <string name="editor_vault_passphrase">Vault passphrase</string>
     <string name="editor_vault_create">Create a vault there on the first run</string>
@@ -164,29 +137,13 @@
     <string name="cred_side_source">Source</string>
     <string name="cred_side_target">Target</string>
 
-    <string name="dash_runs">Runs kept</string>
-    <string name="dash_succeeded">Succeeded</string>
     <string name="dash_failed">Failed</string>
-    <string name="dash_caption">Counted over the last %1$d runs. %2$s transferred in them.</string>
-    <string name="dash_recent">Recent runs</string>
-    <string name="dash_empty_title">No runs yet</string>
-    <string name="dash_empty_body">Run a pair from the Pairs tab, or turn its schedule on, and its results appear here.</string>
     <string name="dash_run_counts">%1$d copied, %2$d skipped, %3$d deleted, %4$d failed</string>
-    <string name="dash_run_conflicts">%1$d conflicted</string>
     <string name="dash_run_bytes">%1$s in, %2$s out</string>
-    <string name="dash_show_details">Details</string>
-    <string name="dash_hide_details">Hide details</string>
-    <string name="dash_run_scanned">%1$d files scanned</string>
-    <string name="dash_digests">SHA-256 of the plaintext and of the stored bytes, where the backend reports them.</string>
 
-    <string name="log_title">Transfer log</string>
-    <string name="log_filter_pair">Pair</string>
     <string name="log_filter_all">All pairs</string>
     <string name="log_empty_title">No transfers recorded</string>
     <string name="log_empty_body">Every file a run copies, skips or deletes is recorded here, with the reason when it failed.</string>
-    <string name="log_entry_meta">%1$s · %2$s · %3$s · %4$s</string>
-    <string name="log_digest_plaintext">Plaintext SHA-256: %1$s</string>
-    <string name="log_digest_ciphertext">Stored bytes SHA-256: %1$s</string>
 
     <string name="status_success">Succeeded</string>
     <string name="status_partial">Partly succeeded</string>
@@ -207,7 +164,6 @@
     <string name="presets_empty_body">A preset remembers one side of a pair — the server, the account and the folder — so the next pair does not start from an empty form. Save one while adding a pair.</string>
     <string name="presets_delete_title">Delete this preset?</string>
     <string name="presets_delete_body">\"%1$s\" is removed. Pairs already using it keep their settings.</string>
-    <string name="presets_created">Saved %1$s</string>
 
     <string name="debug_title">Record a debug log</string>
     <string name="debug_help">Off by default. The log records file paths, server names and error messages, and stays on this device unless you share it.</string>
@@ -223,24 +179,17 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_licence_title">Licence</string>
     <string name="about_licence_body">wattsync is free software under the GNU Affero General Public License, version 3. It comes with no warranty. The source is the build you are holding.</string>
-    <string name="about_source">Source code</string>
     <string name="about_notices_title">Third-party notices</string>
     <string name="about_notices_missing">The notices file is missing from this build, which is a packaging defect.</string>
     <string name="about_trademarks">Proton, Proton Mail and Proton Drive are trademarks of Proton AG. filen is a trademark of Filen Cloud Dienste UG. MEGA is a trademark of Mega Limited. wattsync is not affiliated with, sponsored by or endorsed by any of them.</string>
 
-    <string name="files_pick_pair">Browse a pair</string>
-    <string name="files_empty_pairs_title">No pairs to browse</string>
-    <string name="files_empty_pairs_body">Browsing shows one side of a pair read-only. Add a pair first.</string>
     <string name="files_source">Source</string>
     <string name="files_target">Target</string>
     <string name="files_search">Search this side</string>
-    <string name="files_empty_folder">This folder is empty.</string>
     <string name="files_no_match">Nothing matches \"%1$s\".</string>
-    <string name="files_details_title">File details</string>
     <string name="files_details_path">Path: %1$s</string>
     <string name="files_details_size">Size: %1$s</string>
     <string name="files_details_modified">Modified: %1$s</string>
-    <string name="files_modified">Modified %1$s</string>
     <string name="files_root">Root</string>
 
     <string name="notif_channel_runs">Sync runs</string>
@@ -262,7 +211,6 @@
     <string name="msg_run_in_progress">A run for this pair is in progress. Try again when it finishes.</string>
     <string name="msg_notifications_off">Scheduled runs cannot tell you when they fail until notifications are allowed for wattsync.</string>
 
-    <string name="error_prefix">%1$s</string>
     <string name="error_read_runs">Could not read the run history: %1$s</string>
     <string name="error_read_presets">Could not read the presets: %1$s</string>
     <string name="error_save_preset">Could not save the preset: %1$s</string>
@@ -271,22 +219,68 @@
     <string name="error_read_debug">Could not read the debug log: %1$s</string>
     <string name="error_clear_debug">Could not clear the debug log: %1$s</string>
     <string name="error_clear_history">Could not clear the history: %1$s</string>
-    <string name="error_save_pair">Could not save the pair: %1$s</string>
-    <string name="error_unknown">unknown error</string>
     <string name="error_open_side">Could not open the %1$s side: %2$s</string>
     <string name="error_read_folder">Could not read %1$s: %2$s</string>
     <string name="error_search">Search failed: %1$s</string>
 
     <string name="cd_app_icon">wattsync</string>
-    <string name="cd_nav_pairs">Sync pairs</string>
-    <string name="cd_nav_files">Browse files</string>
     <string name="cd_nav_dashboard">Run activity</string>
-    <string name="cd_nav_log">Transfer log</string>
     <string name="cd_nav_settings">Settings</string>
     <string name="cd_folder">Folder</string>
     <string name="cd_file">File</string>
     <string name="cd_add">Add a sync pair</string>
     <string name="cd_back">Back</string>
+
+
+    <string name="nav_sync">Sync</string>
+    <string name="cd_nav_sync">Sync pairs</string>
+    <string name="cd_more">More actions</string>
+    <string name="cd_band">The wattsync colour band</string>
+    <string name="disclosure_show">Show details</string>
+    <string name="disclosure_hide">Hide details</string>
+    <string name="msg_copied">Copied</string>
+
+    <string name="status_running">Running</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_never_run">Never run</string>
+
+    <string name="pairs_card_local">This device · %1$s</string>
+    <string name="pairs_card_remote">%1$s · %2$s</string>
+    <string name="pairs_card_where">%1$s → %2$s</string>
+    <string name="pairs_card_when">%1$s · %2$s</string>
+    <string name="pairs_schedule_short">Every %1$d min</string>
+    <string name="pairs_manual_short">Runs when you start it</string>
+
+    <string name="detail_counts">%1$d copied, %2$d skipped, %3$d deleted, %4$d failed</string>
+    <string name="detail_next_run">Next run within %1$d min</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_browse_files">Browse files</string>
+
+    <string name="activity_segment_runs">Runs</string>
+    <string name="activity_segment_files">Files</string>
+    <string name="activity_strip_runs">Runs, last %1$d</string>
+    <string name="activity_strip_bytes">Transferred</string>
+    <string name="activity_runs_empty_title">No runs yet</string>
+    <string name="activity_runs_empty_body">Every run of every pair appears here with what it copied, skipped and failed. Run a pair from Sync, or turn its schedule on.</string>
+    <string name="activity_run_started">Started</string>
+    <string name="activity_run_finished">Finished</string>
+    <string name="activity_run_duration">Duration</string>
+    <string name="activity_run_scanned">Files scanned</string>
+    <string name="activity_run_counts_label">Files</string>
+    <string name="activity_run_conflicts">Conflicts</string>
+    <string name="activity_run_bytes">%1$s in, %2$s out</string>
+    <string name="log_digest_plaintext_short">Plaintext SHA-256</string>
+    <string name="log_digest_ciphertext_short">Stored bytes SHA-256</string>
+
+    <string name="editor_blocked_2fa">A scheduled run cannot ask for a two-factor code, so a schedule needs a backend that signs in without one.</string>
+    <string name="editor_blocked_credentials">A scheduled run has nobody to type a password.</string>
+    <string name="editor_blocked_saved_password">A scheduled run needs the password saved in the Android Keystore.</string>
+
+    <string name="files_switch_pair">Switch pair</string>
+    <string name="files_no_match_body">Search reads the whole side, not only this folder.</string>
+    <string name="files_empty_folder_named">Nothing in %1$s yet</string>
+    <string name="files_empty_folder_body">Anything synced into this folder appears here, read-only.</string>
 
     <plurals name="file_count">
         <item quantity="one">%1$d file</item>

@@ -165,6 +165,9 @@ tasks.named("preBuild") { dependsOn(verifyMegaSdk, syncNotices) }
 dependencies {
     implementation(project(":core"))
     implementation("org.jetbrains.compose.runtime:runtime:$composeVersion")
+    // The one duration and two curves of DESIGN.md §3.5 land on animation-core's primitives, so the module that owns
+    // them is named here rather than relied on through foundation.
+    implementation("org.jetbrains.compose.animation:animation-core:$composeVersion")
     implementation("org.jetbrains.compose.foundation:foundation:$composeVersion")
     implementation("org.jetbrains.compose.material3:material3:$composeVersion")
     implementation("org.jetbrains.compose.ui:ui:$composeVersion")

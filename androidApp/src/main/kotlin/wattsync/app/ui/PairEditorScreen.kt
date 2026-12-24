@@ -4,23 +4,20 @@ import android.Manifest
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +41,13 @@ import wattsync.core.model.DeletionPolicy
 import wattsync.core.model.SftpAuthMode
 import wattsync.core.model.SyncMode
 
+/**
+ * The pair editor (§4.6).
+ *
+ * A single column of sections — Name, Source, Target, Schedule, Advanced — with the sticky `Save` at the bottom. Nothing
+ * is invalid before the user has touched it: a freshly opened editor shows no red text and no error border, which is the
+ * worst moment the old form had.
+ */
 @Composable
 fun PairEditorScreen(
     appViewModel: AppViewModel,
@@ -52,6 +56,7 @@ fun PairEditorScreen(
 ) {
     val state = appViewModel.editor.value ?: return
     val context = LocalContext.current
+    val touched = remember(state) { mutableStateMapOf<String, Boolean>() }
     var pickingSource by remember { mutableStateOf(true) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -70,10 +75,10 @@ fun PairEditorScreen(
     val sourceSide = stringResource(R.string.cred_side_source)
     val targetSide = stringResource(R.string.cred_side_target)
 
-    val sourceError = endpointError(state.source)
-    val targetError = endpointError(state.target)
-    val sourcePortError = if (state.source.type == BackendType.SFTP) portError(state.sourcePortText) else null
-    val targetPortError = if (state.target.type == BackendType.SFTP) portError(state.targetPortText) else null
+    val sourceProblem = endpointError(state.source)
+    val targetProblem = endpointError(state.target)
+    val sourcePortProblem = if (state.source.type == BackendType.SFTP) portError(state.sourcePortText) else null
+    val targetPortProblem = if (state.target.type == BackendType.SFTP) portError(state.targetPortText) else null
     val intervalProblem = if (state.scheduleEnabled) intervalError(state.intervalText) else null
     val scheduleNeedsSaved = state.scheduleEnabled &&
         (state.source.requiresCredentialInput() || state.target.requiresCredentialInput())
@@ -96,167 +101,268 @@ fun PairEditorScreen(
     }
     val vaultNeedsPassphrase = (state.sourceVault && state.sourcePassphrase.text.isBlank() && state.id == null) ||
         (state.targetVault && state.targetPassphrase.text.isBlank() && state.id == null)
-    val canSave = state.name.isNotBlank() &&
-        !nameTaken &&
-        sourceError == null &&
-        targetError == null &&
-        sourcePortError == null &&
-        targetPortError == null &&
-        intervalProblem == null &&
-        sourceCredentialsError == null &&
-        targetCredentialsError == null &&
-        !state.scheduleBlockedByTwoFactor &&
-        !vaultNeedsPassphrase &&
-        (!scheduleNeedsSaved || state.saveCredentials)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = state.name,
-            onValueChange = { state.name = it },
-            label = { Text(stringResource(R.string.editor_name)) },
-            isError = nameTaken || state.name.isBlank(),
-            supportingText = {
-                when {
-                    nameTaken -> Text(stringResource(R.string.editor_name_duplicate))
-                    state.name.isBlank() -> Text(stringResource(R.string.editor_name_error))
-                }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("pair_name"),
-            singleLine = true,
-        )
+    val blockedRes: Int? = when {
+        state.name.isBlank() -> R.string.editor_name_error
+        nameTaken -> R.string.editor_name_duplicate
+        sourceProblem != null -> sourceProblem
+        targetProblem != null -> targetProblem
+        sourcePortProblem != null -> sourcePortProblem
+        targetPortProblem != null -> targetPortProblem
+        intervalProblem != null -> intervalProblem
+        vaultNeedsPassphrase -> R.string.editor_vault_passphrase_required
+        state.scheduleBlockedByTwoFactor -> R.string.editor_blocked_2fa
+        sourceCredentialsError != null || targetCredentialsError != null -> R.string.editor_blocked_credentials
+        scheduleNeedsSaved && !state.saveCredentials -> R.string.editor_blocked_saved_password
+        else -> null
+    }
+    val canSave = blockedRes == null
 
-        SectionLabel(stringResource(R.string.editor_section_endpoints))
+    Column(modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 8.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            FormTextField(
+                label = stringResource(R.string.editor_name),
+                value = state.name,
+                onValueChange = { state.name = it },
+                error = if (touched["name"] == true) {
+                    when {
+                        nameTaken -> stringResource(R.string.editor_name_duplicate)
+                        state.name.isBlank() -> stringResource(R.string.editor_name_error)
+                        else -> null
+                    }
+                } else {
+                    null
+                },
+                onFocusLost = { touched["name"] = true },
+                testTag = "pair_name",
+            )
 
-        EndpointEditor(
-            label = sourceSide,
-            endpoint = state.source,
-            onChange = { state.source = it },
-            onPickLocal = {
-                pickingSource = true
-                picker.launch(null)
-            },
-            presets = appViewModel.presets,
-            portText = state.sourcePortText,
-            onPortTextChange = { state.sourcePortText = it },
-            fingerprintState = appViewModel.fingerprintFetch.value,
-            onFetchFingerprint = { appViewModel.fetchSftpFingerprint(state.source.location, state.source.port) },
-        )
-        ResFieldError(sourcePortError)
-        ResFieldError(sourceError)
-        VaultBlock(
-            label = stringResource(R.string.editor_vault),
-            enabled = state.sourceVault,
-            onEnabledChange = { state.sourceVault = it },
-            passphraseLabel = stringResource(R.string.editor_vault_passphrase),
-            passphrase = state.sourcePassphrase,
-            createNew = state.vaultCreate,
-            onCreateChange = { state.vaultCreate = it },
-        )
-        CredentialFields(state.source, state.sourceCredentials, sourceSide)
-        TextFieldError(sourceCredentialsError)
-        ConnectionTestRow(appViewModel) {
-            appViewModel.testEndpoint(
+            SectionHeader(sourceSide)
+            EndpointEditor(
                 endpoint = state.source,
-                side = wattsync.app.PairRunner.SOURCE_SIDE,
-                credentials = runCredentials(state.sourceCredentials, state.targetCredentials),
-                vault = state.sourceVault,
-                vaultPassphrase = state.sourcePassphrase.text.toString().ifBlank { null },
+                onChange = { state.source = it },
+                onPickLocal = {
+                    pickingSource = true
+                    picker.launch(null)
+                },
+                presets = appViewModel.presets,
+                portText = state.sourcePortText,
+                onPortTextChange = { state.sourcePortText = it },
+                fingerprintState = appViewModel.fingerprintFetch.value,
+                onFetchFingerprint = {
+                    appViewModel.fetchSftpFingerprint(state.source.location, state.source.port)
+                },
+                endpointErrorText = if (touched["source"] == true) {
+                    sourceProblem?.let { stringResource(it) }
+                } else {
+                    null
+                },
+                portErrorText = if (touched["sourcePort"] == true) {
+                    sourcePortProblem?.let { stringResource(it) }
+                } else {
+                    null
+                },
+                onFieldBlur = { touched["source"] = true },
+                onPortBlur = { touched["sourcePort"] = true },
             )
-        }
+            CredentialFields(
+                endpoint = state.source,
+                state = state.sourceCredentials,
+                side = sourceSide,
+                error = if (touched["sourceCredentials"] == true) sourceCredentialsError else null,
+                onBlur = { touched["sourceCredentials"] = true },
+            )
+            ConnectionTestRow(appViewModel) {
+                appViewModel.testEndpoint(
+                    endpoint = state.source,
+                    side = wattsync.app.PairRunner.SOURCE_SIDE,
+                    credentials = runCredentials(state.sourceCredentials, state.targetCredentials),
+                    vault = state.sourceVault,
+                    vaultPassphrase = state.sourcePassphrase.text.toString().ifBlank { null },
+                )
+            }
 
-        SectionLabel(targetSide)
-        EndpointEditor(
-            label = targetSide,
-            endpoint = state.target,
-            onChange = { state.target = it },
-            onPickLocal = {
-                pickingSource = false
-                picker.launch(null)
-            },
-            presets = appViewModel.presets,
-            portText = state.targetPortText,
-            onPortTextChange = { state.targetPortText = it },
-            fingerprintState = appViewModel.fingerprintFetch.value,
-            onFetchFingerprint = { appViewModel.fetchSftpFingerprint(state.target.location, state.target.port) },
-        )
-        ResFieldError(targetPortError)
-        ResFieldError(targetError)
-        VaultBlock(
-            label = stringResource(R.string.editor_vault),
-            enabled = state.targetVault,
-            onEnabledChange = { state.targetVault = it },
-            passphraseLabel = stringResource(R.string.editor_vault_passphrase),
-            passphrase = state.targetPassphrase,
-            createNew = state.vaultCreate,
-            onCreateChange = { state.vaultCreate = it },
-        )
-        CredentialFields(state.target, state.targetCredentials, targetSide)
-        TextFieldError(targetCredentialsError)
-        ConnectionTestRow(appViewModel) {
-            appViewModel.testEndpoint(
+            SectionHeader(targetSide)
+            EndpointEditor(
                 endpoint = state.target,
-                side = wattsync.app.PairRunner.TARGET_SIDE,
-                credentials = runCredentials(state.sourceCredentials, state.targetCredentials),
-                vault = state.targetVault,
-                vaultPassphrase = state.targetPassphrase.text.toString().ifBlank { null },
+                onChange = { state.target = it },
+                onPickLocal = {
+                    pickingSource = false
+                    picker.launch(null)
+                },
+                presets = appViewModel.presets,
+                portText = state.targetPortText,
+                onPortTextChange = { state.targetPortText = it },
+                fingerprintState = appViewModel.fingerprintFetch.value,
+                onFetchFingerprint = {
+                    appViewModel.fetchSftpFingerprint(state.target.location, state.target.port)
+                },
+                endpointErrorText = if (touched["target"] == true) {
+                    targetProblem?.let { stringResource(it) }
+                } else {
+                    null
+                },
+                portErrorText = if (touched["targetPort"] == true) {
+                    targetPortProblem?.let { stringResource(it) }
+                } else {
+                    null
+                },
+                onFieldBlur = { touched["target"] = true },
+                onPortBlur = { touched["targetPort"] = true },
             )
-        }
+            CredentialFields(
+                endpoint = state.target,
+                state = state.targetCredentials,
+                side = targetSide,
+                error = if (touched["targetCredentials"] == true) targetCredentialsError else null,
+                onBlur = { touched["targetCredentials"] = true },
+            )
+            ConnectionTestRow(appViewModel) {
+                appViewModel.testEndpoint(
+                    endpoint = state.target,
+                    side = wattsync.app.PairRunner.TARGET_SIDE,
+                    credentials = runCredentials(state.sourceCredentials, state.targetCredentials),
+                    vault = state.targetVault,
+                    vaultPassphrase = state.targetPassphrase.text.toString().ifBlank { null },
+                )
+            }
 
-        SectionLabel(stringResource(R.string.editor_section_policies))
-        Text(stringResource(R.string.editor_mode), style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SyncMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = state.mode == mode,
-                    onClick = { state.mode = mode },
-                    label = { Text(mode.label()) },
+            SectionHeader(stringResource(R.string.editor_section_schedule))
+            SwitchRow(
+                label = stringResource(R.string.editor_enabled),
+                supporting = stringResource(R.string.editor_enabled_help),
+                checked = state.enabled,
+                onCheckedChange = { state.enabled = it },
+            )
+            SwitchRow(
+                label = stringResource(R.string.editor_schedule),
+                checked = state.scheduleEnabled,
+                onCheckedChange = { enabled ->
+                    state.scheduleEnabled = enabled
+                    if (enabled && !appViewModel.notificationsAllowed()) {
+                        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+            )
+            if (state.scheduleEnabled) {
+                FormTextField(
+                    label = stringResource(R.string.editor_interval),
+                    value = state.intervalText,
+                    onValueChange = { state.intervalText = it.filter { char -> char.isDigit() } },
+                    error = intervalProblem?.let { stringResource(it) },
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    onFocusLost = { touched["interval"] = true },
+                )
+                CheckboxRow(
+                    label = stringResource(R.string.editor_unmetered),
+                    checked = state.unmeteredOnly,
+                    onCheckedChange = { state.unmeteredOnly = it },
+                )
+                CheckboxRow(
+                    label = stringResource(R.string.editor_charging),
+                    checked = state.requireCharging,
+                    onCheckedChange = { state.requireCharging = it },
+                )
+            }
+
+            Disclosure(key = "editor-advanced") {
+                AdvancedSection(
+                    state = state,
+                    sourceSide = sourceSide,
+                    targetSide = targetSide,
+                    scheduleNeedsSaved = scheduleNeedsSaved,
                 )
             }
         }
-        Text(state.mode.help(), style = MaterialTheme.typography.bodySmall)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.wattsync.card)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            blockedRes?.let { FieldError(stringResource(it)) }
+            PrimaryButton(
+                text = stringResource(R.string.action_save),
+                onClick = {
+                    if (state.saveAsPreset && state.presetName.isNotBlank()) {
+                        appViewModel.savePreset(state.source, state.presetName)
+                    }
+                    appViewModel.saveEditor()
+                    onDone()
+                },
+                enabled = canSave,
+                modifier = Modifier.fillMaxWidth().testTag("pair_save"),
+            )
+        }
+    }
+}
+
+/**
+ * Everything a pair needs once a month: what happens to files, the deletion guards, the vault flags and the saved
+ * credentials. Collapsed by default, so the default view stays short (§2.3, §4.6).
+ */
+@Composable
+private fun AdvancedSection(
+    state: wattsync.app.PairEditorState,
+    sourceSide: String,
+    targetSide: String,
+    scheduleNeedsSaved: Boolean,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FieldLabel(stringResource(R.string.editor_mode))
+        OptionGrid(
+            options = SyncMode.entries.toList(),
+            selected = state.mode,
+            onSelect = { state.mode = it },
+            label = { mode -> mode.label() },
+            columns = 2,
+        )
+        Text(
+            text = state.mode.help(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.wattsync.muted,
+        )
 
         if (state.mode == SyncMode.TWO_WAY) {
-            Text(stringResource(R.string.editor_conflicts), style = MaterialTheme.typography.bodySmall)
-            Column {
-                ConflictPolicy.entries.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { policy ->
-                            FilterChip(
-                                selected = state.conflictPolicy == policy,
-                                onClick = { state.conflictPolicy = policy },
-                                label = { Text(policy.label()) },
-                            )
-                        }
-                    }
-                }
-            }
+            FieldLabel(stringResource(R.string.editor_conflicts))
+            OptionGrid(
+                options = ConflictPolicy.entries.toList(),
+                selected = state.conflictPolicy,
+                onSelect = { state.conflictPolicy = it },
+                label = { policy -> policy.label() },
+                columns = 2,
+            )
             if (state.conflictPolicy == ConflictPolicy.MANUAL) {
                 Text(
-                    stringResource(R.string.editor_conflict_manual_warning),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    text = stringResource(R.string.editor_conflict_manual_warning),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.wattsync.warn,
                 )
             }
         }
 
-        Text(stringResource(R.string.editor_deletes), style = MaterialTheme.typography.bodySmall)
-        Column {
-            DeletionPolicy.entries.forEach { policy ->
-                FilterChip(
-                    selected = state.deletionPolicy == policy,
-                    onClick = { state.deletionPolicy = policy },
-                    label = { Text(policy.label()) },
-                    modifier = Modifier.padding(end = 8.dp, bottom = 4.dp),
-                )
-            }
-        }
-        Text(state.deletionPolicy.help(), style = MaterialTheme.typography.bodySmall)
+        FieldLabel(stringResource(R.string.editor_deletes))
+        OptionGrid(
+            options = DeletionPolicy.entries.toList(),
+            selected = state.deletionPolicy,
+            onSelect = { state.deletionPolicy = it },
+            label = { policy -> policy.label() },
+            columns = 1,
+        )
+        Text(
+            text = state.deletionPolicy.help(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.wattsync.muted,
+        )
         if (state.deletionPolicy != DeletionPolicy.KEEP_ON_TARGET) {
             CheckboxRow(
                 label = stringResource(R.string.editor_allow_mass_deletion),
@@ -266,55 +372,7 @@ fun PairEditorScreen(
             )
         }
 
-        SectionLabel(stringResource(R.string.editor_section_schedule))
-        SwitchRow(
-            label = stringResource(R.string.editor_enabled),
-            supporting = stringResource(R.string.editor_enabled_help),
-            checked = state.enabled,
-            onCheckedChange = { state.enabled = it },
-        )
-        SwitchRow(
-            label = stringResource(R.string.editor_schedule),
-            checked = state.scheduleEnabled,
-            onCheckedChange = { enabled ->
-                state.scheduleEnabled = enabled
-                if (enabled && !appViewModel.notificationsAllowed()) {
-                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            },
-        )
-        if (state.scheduleEnabled) {
-            OutlinedTextField(
-                value = state.intervalText,
-                onValueChange = { state.intervalText = it.filter { char -> char.isDigit() } },
-                label = { Text(stringResource(R.string.editor_interval)) },
-                isError = intervalProblem != null,
-                supportingText = intervalProblem?.let { { Text(stringResource(it)) } },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            CheckboxRow(
-                label = stringResource(R.string.editor_unmetered),
-                checked = state.unmeteredOnly,
-                onCheckedChange = { state.unmeteredOnly = it },
-            )
-            CheckboxRow(
-                label = stringResource(R.string.editor_charging),
-                checked = state.requireCharging,
-                onCheckedChange = { state.requireCharging = it },
-            )
-            if (state.scheduleBlockedByTwoFactor) {
-                val which = if (state.source.requiresInteractiveCode()) sourceSide else targetSide
-                Text(
-                    stringResource(R.string.editor_schedule_2fa, which),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        }
-
-        SectionLabel(stringResource(R.string.editor_section_credentials))
-        if (state.source.requiresCredentialInput() || state.target.requiresCredentialInput()) {
+        if (scheduleNeedsSaved) {
             CheckboxRow(
                 label = stringResource(R.string.editor_save_credentials),
                 supporting = stringResource(R.string.editor_save_credentials_help),
@@ -322,13 +380,37 @@ fun PairEditorScreen(
                 onCheckedChange = { state.saveCredentials = it },
             )
         }
-        if (scheduleNeedsSaved && !state.saveCredentials) {
+        if (state.source.requiresInteractiveCode() || state.target.requiresInteractiveCode()) {
+            val which = if (state.source.requiresInteractiveCode()) sourceSide else targetSide
             Text(
-                stringResource(R.string.editor_save_credentials_help),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+                text = stringResource(R.string.editor_schedule_2fa, which),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (state.scheduleBlockedByTwoFactor) {
+                    MaterialTheme.wattsync.danger
+                } else {
+                    MaterialTheme.wattsync.muted
+                },
             )
         }
+
+        VaultBlock(
+            label = stringResource(R.string.editor_vault),
+            enabled = state.sourceVault,
+            onEnabledChange = { state.sourceVault = it },
+            passphraseLabel = stringResource(R.string.editor_vault_passphrase),
+            passphrase = state.sourcePassphrase,
+            createNew = state.vaultCreate,
+            onCreateChange = { state.vaultCreate = it },
+        )
+        VaultBlock(
+            label = stringResource(R.string.editor_vault),
+            enabled = state.targetVault,
+            onEnabledChange = { state.targetVault = it },
+            passphraseLabel = stringResource(R.string.editor_vault_passphrase),
+            passphrase = state.targetPassphrase,
+            createNew = state.vaultCreate,
+            onCreateChange = { state.vaultCreate = it },
+        )
 
         CheckboxRow(
             label = stringResource(R.string.editor_save_as_preset, sourceSide),
@@ -336,34 +418,10 @@ fun PairEditorScreen(
             onCheckedChange = { state.saveAsPreset = it },
         )
         if (state.saveAsPreset) {
-            OutlinedTextField(
+            FormTextField(
+                label = stringResource(R.string.editor_preset_name),
                 value = state.presetName,
                 onValueChange = { state.presetName = it },
-                label = { Text(stringResource(R.string.editor_preset_name)) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-            Button(
-                onClick = {
-                    if (state.saveAsPreset && state.presetName.isNotBlank()) {
-                        appViewModel.savePreset(state.source, state.presetName)
-                    }
-                    appViewModel.saveEditor()
-                    onDone()
-                },
-                enabled = canSave,
-                modifier = Modifier.testTag("pair_save"),
-            ) { Text(stringResource(R.string.action_save)) }
-            OutlinedButton(onClick = onDone) { Text(stringResource(R.string.action_cancel)) }
-        }
-        if (vaultNeedsPassphrase) {
-            Text(
-                stringResource(R.string.editor_vault_passphrase_required),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
             )
         }
     }
@@ -375,36 +433,18 @@ private fun ConnectionTestRow(appViewModel: AppViewModel, onTest: () -> Unit) {
     Column {
         TextButton(onClick = onTest, enabled = test?.running != true) {
             Text(
-                stringResource(
+                text = stringResource(
                     if (test?.running == true) R.string.editor_test_running else R.string.action_test,
                 ),
             )
         }
         test?.message?.let {
-            Text(it.asString(), style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = it.asString(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.wattsync.muted,
+            )
         }
-    }
-}
-
-@Composable
-private fun ResFieldError(error: Int?) {
-    if (error != null) {
-        Text(
-            stringResource(error),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
-}
-
-@Composable
-private fun TextFieldError(error: UiText?) {
-    if (error != null) {
-        Text(
-            error.asString(),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
     }
 }
 
@@ -435,28 +475,51 @@ private fun CredentialFields(
     endpoint: StoredEndpoint,
     state: CredentialState,
     side: String,
+    error: UiText?,
+    onBlur: () -> Unit,
 ) {
-    when (endpoint.type) {
-        BackendType.LOCAL -> Unit
-        BackendType.WEBDAV -> if (endpoint.username != null) {
-            SecretField(state.password, stringResource(R.string.cred_password, side))
-        }
-        BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> {
-            SecretField(state.password, stringResource(R.string.cred_password, side))
-            SecretField(
-                state = state.twoFactorCode,
-                label = stringResource(R.string.cred_2fa, side),
-                supporting = stringResource(R.string.cred_2fa_help),
+    if (endpoint.requiresCredentialInput()) {
+        val message = error?.asString()
+        when (endpoint.type) {
+            BackendType.LOCAL -> Unit
+            BackendType.WEBDAV -> SecretField(
+                state = state.password,
+                label = stringResource(R.string.cred_password, side),
+                error = message,
+                onFocusLost = onBlur,
             )
-        }
-        BackendType.SFTP -> when (endpoint.authMode) {
-            SftpAuthMode.PASSWORD -> SecretField(state.password, stringResource(R.string.cred_password, side))
-            SftpAuthMode.PRIVATE_KEY -> {
-                SecretField(state.privateKey, stringResource(R.string.cred_private_key, side))
+            BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> {
                 SecretField(
-                    state = state.privateKeyPassphrase,
-                    label = stringResource(R.string.cred_private_key_passphrase, side),
+                    state = state.password,
+                    label = stringResource(R.string.cred_password, side),
+                    error = message,
+                    onFocusLost = onBlur,
                 )
+                SecretField(
+                    state = state.twoFactorCode,
+                    label = stringResource(R.string.cred_2fa, side),
+                    supporting = stringResource(R.string.cred_2fa_help),
+                )
+            }
+            BackendType.SFTP -> when (endpoint.authMode) {
+                SftpAuthMode.PASSWORD -> SecretField(
+                    state = state.password,
+                    label = stringResource(R.string.cred_password, side),
+                    error = message,
+                    onFocusLost = onBlur,
+                )
+                SftpAuthMode.PRIVATE_KEY -> {
+                    SecretField(
+                        state = state.privateKey,
+                        label = stringResource(R.string.cred_private_key, side),
+                        error = message,
+                        onFocusLost = onBlur,
+                    )
+                    SecretField(
+                        state = state.privateKeyPassphrase,
+                        label = stringResource(R.string.cred_private_key_passphrase, side),
+                    )
+                }
             }
         }
     }

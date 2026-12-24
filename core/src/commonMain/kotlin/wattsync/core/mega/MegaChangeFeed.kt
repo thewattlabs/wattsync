@@ -23,7 +23,9 @@ class MegaCursorInvalid(val cursor: String, message: String, cause: Throwable? =
  * that — no `fetchNodes`, no walk, no listing. That single case is the whole win, and it is the case a scheduled backup
  * hits most of the time.
  *
- * If `sc` *has* moved the page says only what it knows: that *something* changed. It is [ChangePage.complete] `false`
+ * If `sc` *has* moved — or if this build cannot read it at all, which is the case for the SDK's Java bindings at the pinned
+ * commit and is why [MegaGateway.sequenceNumber] is nullable — the page says only what it knows: that *something* changed,
+ * or that it cannot tell. It is [ChangePage.complete] `false`
  * with no changes, which makes the run scan once (`DeletionSafety` degrades an incomplete page to a scan rather than
  * reading it as a tree of deletions). MEGA's SDK reports change notifications as events on a listener this adapter does not
  * subscribe to, and nothing on this machine could confirm what those events name at the pinned commit — so rather than
@@ -55,14 +57,12 @@ class MegaChangeFeed(
             )
         }
         val now = gateway.sequenceNumber()
-        if (now == state.sequence) {
-            return ChangePage(encode(accountId, now), emptyList(), complete = true)
-        }
-        return ChangePage(encode(accountId, now), emptyList(), complete = false)
+        val unchanged = now != null && state.sequence != null && now == state.sequence
+        return ChangePage(encode(accountId, now), emptyList(), complete = unchanged)
     }
 
-    private fun encode(account: String, sequence: Long): String =
-        "$PREFIX${Paths.percentEncodeSegment(account)}:$sequence"
+    private fun encode(account: String, sequence: Long?): String =
+        "$PREFIX${Paths.percentEncodeSegment(account)}:${sequence ?: UNKNOWN}"
 
     private fun decode(cursor: String): State {
         if (!cursor.startsWith(PREFIX)) {
@@ -70,16 +70,23 @@ class MegaChangeFeed(
         }
         val separator = cursor.lastIndexOf(':')
         if (separator < PREFIX.length) throw MegaCursorInvalid(cursor, "the cursor carries no sequence number")
-        val sequence = cursor.substring(separator + 1).toLongOrNull()
-            ?: throw MegaCursorInvalid(cursor, "the cursor's sequence number is not a number")
+        val raw = cursor.substring(separator + 1)
+        val sequence = if (raw == UNKNOWN) {
+            null
+        } else {
+            raw.toLongOrNull() ?: throw MegaCursorInvalid(cursor, "the cursor's sequence number is not a number")
+        }
         val account = Paths.percentDecode(cursor.substring(PREFIX.length, separator))
         if (account.isEmpty()) throw MegaCursorInvalid(cursor, "the cursor names no account")
         return State(account, sequence)
     }
 
-    private data class State(val account: String, val sequence: Long)
+    private data class State(val account: String, val sequence: Long?)
 
     private companion object {
         const val PREFIX = "mega1:"
+
+        /** What the cursor records when the gateway could not read `sc`; never equal to a number, so never "unchanged". */
+        const val UNKNOWN = "none"
     }
 }

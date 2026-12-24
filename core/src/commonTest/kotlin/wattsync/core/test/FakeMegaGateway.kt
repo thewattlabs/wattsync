@@ -53,6 +53,9 @@ class FakeMegaGateway : MegaGateway {
     var childrenCalls: Int = 0
         private set
 
+    /** Models a build whose SDK bindings expose no `sc`: the gateway has to say "I cannot tell" rather than guess. */
+    var unavailableSequence: Boolean = false
+
     fun changeElsewhere() {
         sc += 1
     }
@@ -78,7 +81,7 @@ class FakeMegaGateway : MegaGateway {
         connected = true
     }
 
-    override suspend fun sequenceNumber(): Long = sc
+    override suspend fun sequenceNumber(): Long? = sc.takeUnless { unavailableSequence }
 
     override suspend fun node(path: String): MegaNode? {
         val normalized = Paths.normalize(path)

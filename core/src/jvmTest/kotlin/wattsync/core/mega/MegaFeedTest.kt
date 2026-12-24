@@ -95,6 +95,36 @@ class MegaFeedTest {
     }
 
     @Test
+    fun aBuildThatCannotReadTheSequenceNumberScansRatherThanClaimingNothingChanged() = runTest {
+        gateway.files["keep.txt"] = "hello".encodeToByteArray()
+        gateway.connect()
+        val targetRoot = Files.createTempDirectory("wattsync-mega-feed-unknown").toFile()
+        try {
+            val local = NioLocalBackend(targetRoot)
+            val cursors = InMemoryChangeCursorStore()
+            val engine = BackupEngine(MessageDigestHasher(), InMemoryTransferLogStore(), cursors = cursors)
+            val pair = megaToLocalPair()
+            assertEquals(1, engine.run(pair, MegaBackend(gateway, accountId = ACCOUNT), local).uploadedFiles)
+
+            gateway.unavailableSequence = true
+            val cursor = feed().latestCursor()
+            val page = feed().changes(cursor)
+            assertFalse(page.complete, "a counter it cannot read is not a counter that did not move")
+            assertEquals(emptyList(), page.changes)
+
+            gateway.upload("added.txt", "more".encodeToByteArray())
+            val listingsBefore = gateway.childrenCalls
+            val run = engine.run(pair, MegaBackend(gateway, accountId = ACCOUNT), local)
+
+            assertEquals(1, run.uploadedFiles, "an unreadable counter has to end in the scan that finds the file")
+            assertTrue(gateway.childrenCalls > listingsBefore)
+            assertEquals("more", File(targetRoot, "added.txt").readText())
+        } finally {
+            targetRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun aPairRootedInsideSomebodyElsesShareHasNoFeed() = runTest {
         gateway.share(owner = "owner", name = "shared")
 

@@ -261,11 +261,13 @@ that accepts Kotlin 2.5.
 | `crypto-core` unit tests + `tests/primitives.rs` | Every primitive against published vectors: RFC 5297 SIV, vault format 8, filen v3, Proton keys/SRP/blocks/manifests |
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
 | `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway |
-| `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, validation, stored-pair serialization, Android backend coverage |
+| `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, editor round-tripping, stored-pair serialization, Android backend coverage |
+| `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |
 | `:androidApp:lintDebug` | Android lint, including the sources of the modules the app depends on |
 
-The gap is stated rather than implied: no on-device or emulator runtime test exists, no live filen or MEGA or Proton
-account is used in CI, and the MEGA and Proton adapters have only ever run against recordings and in-memory gateways.
+The gap is stated rather than implied: the only on-device test is the add-pair flow, which compiles in CI and runs
+nowhere, no live filen or MEGA or Proton account is used in CI, and the MEGA and Proton adapters have only ever run
+against recordings and in-memory gateways.
 
 ## 13. Known limitations
 
@@ -291,6 +293,19 @@ These are documented behaviours, not unknown defects.
   manifest cannot be verified for it; per-block detached signatures are deliberately not verified, since Proton's own
   client stopped trusting them and the revision manifest is the integrity root.
 
+**The app surface**
+
+- A manual run is not protected by a foreground service. It reports progress and can be stopped, but backgrounding the
+  app during a long transfer leaves it killable by the system; the run then ends mid-file and the next run continues
+  from what is on disk. Scheduled runs do not have this problem, because WorkManager owns them.
+- A successful scheduled run is silent on purpose. Only failures and runs that stop themselves notify; a notification
+  every night is a notification people turn off, and the one that matters goes with it.
+- `MANUAL` conflict resolution records the conflict and leaves both files alone. The app shows the count and the log,
+  and does not offer a resolution screen, so choosing it means reading the log and fixing the file yourself.
+- The deletion valve's description in the editor restates `DeletionSafety.requirePlausiblePlan` in the user's words.
+  Changing the thresholds means changing `editor_allow_mass_deletion_help` with them; a test cannot compare prose with
+  code, so that pair is kept true by review.
+
 **Observability**
 
 - The optional debug log is off by default. It records file paths, server host names and error messages — never
@@ -308,3 +323,64 @@ should have kept. The limitations in §13 are known and documented; report them 
 described.
 
 There are no tagged releases. Only `main` is supported, and fixes land there without backporting.
+
+## 15. The app surface
+
+The Android app is a thin shell over `core`: it owns no sync logic, and everything it decides is either a choice
+`core` models or a choice it must not make on the user's behalf.
+
+**Navigation.** Five tabs — Pairs, Files, Activity, Log, Settings — plus a full-screen pair editor. Tab, editor and
+Settings-section state are held in `rememberSaveable`, so rotation keeps them; the editor's *form* lives in
+`AppViewModel.PairEditorState` for the same reason, because a half-filled form discarded by a rotation is a silent loss.
+Back closes the editor, and inside the file browser it goes up one level before it leaves the app.
+
+**Feedback.** Every result and failure is a `UiMessage` carrying a `UiText` — a resource id plus arguments, or the raw
+string a backend produced. The view model therefore holds no English, and the snackbar resolves the same resources the
+screens do. The single global status line that used to sit above every screen is gone: a message is shown once, can be
+dismissed, and can carry one action (`OPEN_LOG`, `OPEN_DEBUG_LOG`, `OPEN_PAIRS`).
+
+**Run lifecycle.** A manual run is a `Job` the user can stop. Progress is counted from the transfer log as the run
+writes it — copies, deletions, failures, conflicts and the path in flight — because a run discovers its work as it goes
+and has no honest total to divide by before it starts. Only one run is in progress at a time; the other pairs say so
+rather than going quietly dead. A scheduled run's outcomes are reported by `SyncWorker`: a missing credential, a
+deletion-guard refusal and a validation refusal stop the pair and notify immediately, because none of them is fixed by
+retrying; anything else is retried five times and notified when the attempts are spent.
+
+**Pair lifecycle.** A pair can be created, edited, paused and removed. Editing keeps the pair's `id`, so its Keystore
+secrets and sync state keep applying to it. Pausing keeps the schedule and the credentials and only stops
+`WorkManager`, which is why resuming needs nothing re-entered. Removing clears the schedule, the secrets, the run
+history, the transfer log, the sync state and the change cursors together, so no history is left behind with no screen
+that could clear it — and it asks first, naming each of those.
+
+**Notifications.** One channel, `runs`, created at startup; `POST_NOTIFICATIONS` is declared and requested when a
+schedule is first turned on, not at launch. Tapping a notification opens the Pairs tab.
+
+**Presentation.** Every enum the user sees is mapped to a phrase (`SyncMode`, `ConflictPolicy`, `DeletionPolicy`,
+`RunStatus`, `TransferDirection`, `TransferResult`, `DebugLevel`), times are rendered in the device's locale and zone
+with a relative form for recent ones, and a local folder shows the display name `DocumentFile` reports rather than the
+`content://` tree URI the storage layer stores.
+
+**Editor contract.** The form states what the engine will do, which is stricter than it used to be: the mass-deletion
+switch describes the ≥5-and-a-quarter rule *and* the empties-the-side rule; the interval floor is reported as an error
+instead of silently rewriting the value; `MANUAL` carries a warning that the app will not resolve it; a schedule on a
+backend that asks for a one-time code is refused, because a scheduled run has nobody to answer; charge-only scheduling
+is reachable; and each side names whether its backend has a change feed, read from `BackendCoverageRegistry`.
+
+**Connection test and host keys.** An endpoint can be tested before saving: the app opens it, lists the root and closes
+it, reporting the backend's own error on failure, and for a vault side it reports a wrong passphrase as such. SFTP's
+mandatory host-key pinning is fetched through `SftpHostKeyProbe`, which connects as a throwaway user, captures the key
+presented during key exchange and hashes it with the same `SftpConfig.fingerprintSha256` the pin checks use. The app
+shows the value for comparison and says plainly that a key fetched over an untrusted network proves only what that
+network showed.
+
+**Files tab.** Read-only by design — browsing never writes, and never creates a vault — with breadcrumbs, a debounced
+search that cancels its predecessor, a details dialog for files, and modified times shown. Closing a session is handed
+to a process-lived scope rather than blocking the main thread.
+
+**Text, semantics and icons.** Every user-facing string is in `res/values/strings.xml` with plurals, icons are vector
+drawables with `contentDescription`, and checkbox and switch rows are `toggleable` so the label is the target and the
+state is announced. Key controls carry `testTag`s, which the instrumentation test and any future accessibility test use.
+
+**Theme and About.** Light and dark schemes follow the system, with dynamic colour on Android 12+. Settings → About
+shows the version, the licence and the third-party notices, read from the `NOTICE` file the build copies into assets, so
+there is one copy of what the licences require and it cannot drift.

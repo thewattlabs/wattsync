@@ -82,6 +82,7 @@ android {
     }
 
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "wattsync.app"
         // 28 is the highest floor anything we ship actually needs: libmega.so is compiled with
         // -DANDROID_PLATFORM=28 (scripts/build-mega-sdk.sh), and claiming 26 would promise two OS
@@ -110,6 +111,7 @@ android {
 
     sourceSets.getByName("main") {
         jniLibs.srcDir(cryptoJniLibs)
+        assets.srcDir(layout.buildDirectory.dir("generated/notices").get().asFile)
         jniLibs.srcDir(megaWorkDir.resolve("jniLibs"))
         java.srcDir(megaWorkDir.resolve("java"))
         // The listener interfaces the adapter implements are hand-written Kotlin in the SDK tree,
@@ -145,7 +147,20 @@ val verifyMegaSdk = tasks.register("verifyMegaSdk") {
     }
 }
 
-tasks.named("preBuild") { dependsOn(verifyMegaSdk) }
+/**
+ * The third-party notices, copied out of the repository root rather than checked in twice.
+ *
+ * `NOTICE` is the file the licences require to be redistributed, and the About screen reads it from the APK's assets.
+ * A second copy under `src/main/assets` would be a second thing to keep true, which is exactly how a notice goes stale.
+ */
+val syncNotices = tasks.register<Copy>("syncNotices") {
+    group = "build"
+    description = "Copies the repository NOTICE into the APK assets for the About screen"
+    from(rootProject.file("NOTICE"))
+    into(layout.buildDirectory.dir("generated/notices"))
+}
+
+tasks.named("preBuild") { dependsOn(verifyMegaSdk, syncNotices) }
 
 dependencies {
     implementation(project(":core"))
@@ -163,6 +178,9 @@ dependencies {
     // kotlin("test-junit") is unavailable here: AGP's built-in Kotlin provides no `kotlin`
     // dependency helper, so the version has to be written out and kept equal to the root pin.
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.13.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.13.0")
 }
 
 val skipNativeCrypto = providers.gradleProperty("skipNativeCrypto")

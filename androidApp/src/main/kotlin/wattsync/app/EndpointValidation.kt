@@ -1,16 +1,9 @@
 package wattsync.app
 
+import wattsync.app.ui.UiText
+import wattsync.app.ui.text
 import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
-
-fun BackendType.label(): String = when (this) {
-    BackendType.LOCAL -> "Local"
-    BackendType.WEBDAV -> "WebDAV"
-    BackendType.FILEN_IO -> "filen.io"
-    BackendType.SFTP -> "SFTP"
-    BackendType.MEGA_IO -> "MEGA"
-    BackendType.PROTON_DRIVE -> "Proton Drive"
-}
 
 fun defaultEndpoint(type: BackendType) = StoredEndpoint(
     type = type,
@@ -30,30 +23,44 @@ fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {
 
 fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput()
 
-fun endpointError(endpoint: StoredEndpoint): String? {
+/**
+ * Whether signing in needs a code only a person can supply.
+ *
+ * These three ask for a one-time code after the password, so a scheduled run has nobody to answer. The editor refuses
+ * to save a schedule for them instead of letting the pair fail at every interval.
+ */
+fun StoredEndpoint.requiresInteractiveCode(): Boolean = when (type) {
+    BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> true
+    BackendType.LOCAL, BackendType.WEBDAV, BackendType.SFTP -> false
+}
+
+fun endpointError(endpoint: StoredEndpoint): Int? {
     if (endpoint.rootPath.split('/', '\\').any { it == ".." }) {
-        return "Root path must not contain '..'."
+        return R.string.endpoint_root_error
+    }
+    if (endpoint.type == BackendType.SFTP && endpoint.port !in 1..65535) {
+        return R.string.endpoint_sftp_port_error
     }
     return when (endpoint.type) {
-        BackendType.LOCAL -> if (endpoint.location.isBlank()) "Pick a local folder." else null
-        BackendType.WEBDAV -> when {
-            endpoint.location.startsWith("https://") -> null
-            endpoint.location.startsWith("http://") ->
-                "WebDAV credentials and files must not travel over plain HTTP; use an https:// URL."
-            else -> "Enter a valid WebDAV HTTPS URL."
-        }
+        BackendType.LOCAL -> if (endpoint.location.isBlank()) R.string.endpoint_pick_folder else null
+        BackendType.WEBDAV ->
+            if (endpoint.location.startsWith("https://") && endpoint.location.length > "https://".length) {
+                null
+            } else {
+                R.string.endpoint_webdav_url_error
+            }
         BackendType.FILEN_IO -> if (endpoint.username.isNullOrBlank()) {
-            "Enter the filen.io account email."
+            R.string.endpoint_filen_email_error
         } else {
             null
         }
         BackendType.MEGA_IO -> if (endpoint.username.isNullOrBlank()) {
-            "Enter the MEGA account email."
+            R.string.endpoint_mega_email_error
         } else {
             null
         }
         BackendType.PROTON_DRIVE -> if (endpoint.username.isNullOrBlank()) {
-            "Enter the Proton account email."
+            R.string.endpoint_proton_email_error
         } else {
             null
         }
@@ -62,15 +69,20 @@ fun endpointError(endpoint: StoredEndpoint): String? {
                 ?.replace(":", "")
                 ?.replace(" ", "")
             when {
-                endpoint.location.isBlank() -> "Enter the SFTP host."
-                endpoint.username.isNullOrBlank() -> "Enter the SFTP username."
+                endpoint.location.isBlank() -> R.string.endpoint_sftp_host_error
+                endpoint.username.isNullOrBlank() -> R.string.endpoint_sftp_username_error
                 fingerprint == null || fingerprint.length != 64 ||
                     fingerprint.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' } ->
-                    "Enter the 64-character SHA-256 host key fingerprint."
+                    R.string.endpoint_sftp_fingerprint_error
                 else -> null
             }
         }
     }
+}
+
+fun portError(port: String): Int? {
+    val value = port.trim().toIntOrNull() ?: return R.string.endpoint_sftp_port_error
+    return if (value in 1..65535) null else R.string.endpoint_sftp_port_error
 }
 
 fun credentialsError(
@@ -78,37 +90,18 @@ fun credentialsError(
     password: String,
     privateKey: String,
     required: Boolean,
-    side: String,
-): String? {
+    sideName: String,
+): UiText? {
     if (!required) return null
     return when (endpoint.type) {
         BackendType.LOCAL, BackendType.WEBDAV -> null
-        BackendType.FILEN_IO -> if (password.isBlank()) {
-            "$side filen.io password is required."
-        } else {
-            null
-        }
-        BackendType.MEGA_IO -> if (password.isBlank()) {
-            "$side MEGA password is required."
-        } else {
-            null
-        }
-        BackendType.PROTON_DRIVE -> if (password.isBlank()) {
-            "$side Proton password is required."
-        } else {
-            null
-        }
+        BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE ->
+            if (password.isBlank()) text(R.string.cred_password_required, sideName) else null
         BackendType.SFTP -> when (endpoint.authMode) {
-            SftpAuthMode.PASSWORD -> if (password.isBlank()) {
-                "$side SFTP password is required."
-            } else {
-                null
-            }
-            SftpAuthMode.PRIVATE_KEY -> if (privateKey.isBlank()) {
-                "$side SFTP private key is required."
-            } else {
-                null
-            }
+            SftpAuthMode.PASSWORD ->
+                if (password.isBlank()) text(R.string.cred_password_required, sideName) else null
+            SftpAuthMode.PRIVATE_KEY ->
+                if (privateKey.isBlank()) text(R.string.cred_private_key_required, sideName) else null
         }
     }
 }

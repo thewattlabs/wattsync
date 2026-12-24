@@ -42,6 +42,7 @@ data class StoredPair(
     val mode: SyncMode = SyncMode.BACKUP,
     val conflictPolicy: ConflictPolicy = ConflictPolicy.SOURCE_WINS,
     val schedule: Schedule? = null,
+    val enabled: Boolean = true,
     val allowMassDeletion: Boolean = false,
     val sourceVault: Boolean = false,
     val targetVault: Boolean = false,
@@ -59,6 +60,14 @@ data class StoredPair(
         location = targetUrl,
         username = username,
     )
+
+    /**
+     * Whether this pair has a schedule that will actually fire.
+     *
+     * A paused pair keeps everything it needs to start again: the schedule is stored, the credentials stay in the
+     * Keystore and the sync state stays on disk, so resuming is a flag rather than a rebuild.
+     */
+    val scheduled: Boolean get() = enabled && schedule != null
 }
 
 class RunCredentials(
@@ -72,6 +81,12 @@ class RunCredentials(
     val targetTwoFactorCode: String? = null,
 )
 
+/**
+ * What the pair editor produces, for a new pair or for an existing one.
+ *
+ * [id] is the difference: absent means create, present means replace that pair in place so its stored secrets and its
+ * sync state keep applying to it.
+ */
 class AddPairRequest(
     val name: String,
     val source: StoredEndpoint,
@@ -88,6 +103,8 @@ class AddPairRequest(
     val allowMassDeletion: Boolean = false,
     val credentials: RunCredentials,
     val saveCredentials: Boolean,
+    val enabled: Boolean = true,
+    val id: String? = null,
 )
 
 fun vaultSecretKey(pairId: String, side: String) = "vault-passphrase:$pairId:$side"
@@ -96,3 +113,10 @@ fun credentialSecretKey(pairId: String, side: String, kind: CredentialKind) =
     "credential:$pairId:$side:${kind.name}"
 
 fun secretKey(pairId: String) = "webdav-password:$pairId"
+
+const val MIN_INTERVAL_MINUTES = 15L
+
+fun intervalError(minutes: String): Int? {
+    val value = minutes.trim().toLongOrNull() ?: return R.string.editor_interval_error
+    return if (value < MIN_INTERVAL_MINUTES) R.string.editor_interval_error else null
+}

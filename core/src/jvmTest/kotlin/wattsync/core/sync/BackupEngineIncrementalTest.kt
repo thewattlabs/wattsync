@@ -14,7 +14,6 @@ import wattsync.core.model.BackendType
 import wattsync.core.model.ConflictPolicy
 import wattsync.core.model.DeletionPolicy
 import wattsync.core.model.EndpointRef
-import wattsync.core.model.PassphraseHandling
 import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
@@ -48,7 +47,6 @@ class BackupEngineIncrementalTest {
         mode = SyncMode.BACKUP,
         conflictPolicy = ConflictPolicy.SOURCE_WINS,
         deletionPolicy = deletionPolicy,
-        passphraseHandling = PassphraseHandling.PROMPT_BEFORE_RUN,
         schedule = null,
         createdAt = Clock.System.now(),
     )

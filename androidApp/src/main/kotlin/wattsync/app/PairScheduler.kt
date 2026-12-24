@@ -10,10 +10,15 @@ import androidx.work.workDataOf
 import java.util.concurrent.TimeUnit
 
 object PairScheduler {
-    private const val MIN_INTERVAL_MINUTES = 15L
+
+    fun apply(context: Context, pair: StoredPair) {
+        if (pair.scheduled) schedule(context, pair) else cancel(context, pair.id)
+    }
 
     fun schedule(context: Context, pair: StoredPair) {
         val schedule = pair.schedule ?: return
+        if (!pair.enabled) return
+        RunNotifier.ensureChannel(context)
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(
                 if (schedule.requireUnmeteredNetwork) NetworkType.UNMETERED else NetworkType.CONNECTED,
@@ -38,5 +43,5 @@ object PairScheduler {
         WorkManager.getInstance(context).cancelUniqueWork(workName(pairId))
     }
 
-    private fun workName(pairId: String) = "sync-$pairId"
+    fun workName(pairId: String) = "sync-$pairId"
 }

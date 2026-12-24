@@ -82,11 +82,11 @@ interface MegaGateway {
      * version is that it cannot speak for a folder another account shares in, because those are nodes in somebody else's
      * tree.
      *
-     * `null` is the third answer, and it means "this build cannot say": the SDK's header declares `getSequenceNumber`, but
-     * a build whose Java bindings do not expose it has no way to read `sc`. That is not an error and must not be reported
-     * as one — a feed that answered *it* with "nothing changed" would be exactly the silent bug this contract exists to
-     * prevent, and throwing would make every run log a refusal it cannot act on. [MegaChangeFeed] answers it with an
-     * incomplete page, which is the run's existing scan.
+     * `null` is the third answer, and it means "MEGA reported no counter this run can compare": the SDK returns nothing
+     * usable when it has no account state to describe. That is not an error and must not be reported as one — a feed that
+     * answered *it* with "nothing changed" would be exactly the silent bug this contract exists to prevent, and throwing
+     * would make every run log a refusal it cannot act on. [MegaChangeFeed] answers it with an incomplete page, which is
+     * the run's existing scan.
      */
     suspend fun sequenceNumber(): Long?
 

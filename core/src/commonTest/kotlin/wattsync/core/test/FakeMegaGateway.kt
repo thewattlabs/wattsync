@@ -53,7 +53,7 @@ class FakeMegaGateway : MegaGateway {
     var childrenCalls: Int = 0
         private set
 
-    /** Models a build whose SDK bindings expose no `sc`: the gateway has to say "I cannot tell" rather than guess. */
+    /** Models a session MEGA reports no counter for: the gateway has to say "I cannot tell" rather than guess. */
     var unavailableSequence: Boolean = false
 
     fun changeElsewhere() {

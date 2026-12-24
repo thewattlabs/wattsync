@@ -43,6 +43,7 @@ val buildMegaSdk = tasks.register<Exec>("buildMegaSdk") {
     description = "Builds the official MEGA C++ SDK for the shipped Android ABIs"
     inputs.property("megaSdkCommit", megaSdkCommit)
     inputs.property("megaAbis", megaAbis.joinToString(","))
+    inputs.file(rootProject.file("scripts/build-mega-sdk.sh"))
     outputs.dir(megaWorkDir.resolve("jniLibs"))
     outputs.dir(megaWorkDir.resolve("java"))
     doFirst {

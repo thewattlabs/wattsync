@@ -63,7 +63,7 @@ fun LogScreen(appViewModel: AppViewModel, modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(entries, key = { it.id }) { entry ->
+            items(entries) { entry ->
                 TransferRow(entry, appViewModel.pairs.firstOrNull { it.id == entry.syncPairId }?.name)
             }
         }

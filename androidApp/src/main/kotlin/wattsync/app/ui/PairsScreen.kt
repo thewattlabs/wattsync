@@ -2,6 +2,8 @@ package wattsync.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,6 +68,7 @@ fun PairsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairCard(pair: StoredPair, appViewModel: AppViewModel, onEdit: (StoredPair) -> Unit) {
     val context = LocalContext.current
@@ -228,6 +231,8 @@ private fun PairCard(pair: StoredPair, appViewModel: AppViewModel, onEdit: (Stor
                 TextButton(onClick = { onEdit(pair) }, enabled = !running) {
                     Text(stringResource(R.string.action_edit))
                 }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { confirmClear = true }, enabled = !running) {
                     Text(stringResource(R.string.pairs_clear_history))
                 }

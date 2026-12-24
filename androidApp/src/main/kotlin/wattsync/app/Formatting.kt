@@ -50,6 +50,22 @@ fun formatDuration(millis: Long): String {
 }
 
 /**
+ * A long path with its middle removed rather than its end.
+ *
+ * The last segments are what identify a file: a path elided at the end shows a folder the reader already knows and hides
+ * the name they are looking for.
+ */
+fun middleEllipsize(value: String, limit: Int = LOG_PATH_CHARS): String {
+    if (value.length <= limit) return value
+    val head = (limit - 1) / 2
+    val tail = limit - 1 - head
+    return value.take(head) + "…" + value.takeLast(tail)
+}
+
+/** How much of a path a one-line log row shows before its middle is dropped. */
+const val LOG_PATH_CHARS = 44
+
+/**
  * What a picked folder is called to the person who picked it.
  *
  * The stored location of a local folder is a `content://` tree URI, which is what the storage layer needs and not

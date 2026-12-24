@@ -331,15 +331,20 @@ The Android app is a thin shell over `core`: it owns no sync logic, and everythi
 [DESIGN.md](DESIGN.md) describes how it looks and which interaction patterns it follows, and records in its §8 how far
 the code has caught up with that target.
 
-**Navigation.** Five tabs — Pairs, Files, Activity, Log, Settings — plus a full-screen pair editor. Tab, editor and
-Settings-section state are held in `rememberSaveable`, so rotation keeps them; the editor's *form* lives in
+**Navigation.** Three destinations — `Sync`, `Activity`, `Settings` — and everything else is a full-screen push. A pair's
+detail, its read-only file browser, the pair editor and each Settings subpage (`Presets`, `Debug log`, `About`) are
+pushes with a back arrow. `Log` and `Activity` were two views of the same history, so the transfer log is now the `Files`
+segment of `Activity`, and `Files` is one pair's contents rather than a peer of the pairs, so `Browse files` lives in that
+pair's `⋯`. Add-pair is the `+` in Sync's top bar; there is no floating action button. Destination, open detail, open
+files side and Settings subpage are all held in `rememberSaveable`, so rotation keeps them; the editor's *form* lives in
 `AppViewModel.PairEditorState` for the same reason, because a half-filled form discarded by a rotation is a silent loss.
-Back closes the editor, and inside the file browser it goes up one level before it leaves the app.
+Back closes the innermost push, and inside the file browser it goes up one level before it closes the browser.
 
 **Feedback.** Every result and failure is a `UiMessage` carrying a `UiText` — a resource id plus arguments, or the raw
 string a backend produced. The view model therefore holds no English, and the snackbar resolves the same resources the
 screens do. The single global status line that used to sit above every screen is gone: a message is shown once, can be
-dismissed, and can carry one action (`OPEN_LOG`, `OPEN_DEBUG_LOG`, `OPEN_PAIRS`).
+dismissed, and can carry one action (`OPEN_LOG`, `OPEN_DEBUG_LOG`, `OPEN_PAIRS`), which selects the `Files` segment,
+opens the `Debug log` subpage, or returns to Sync respectively.
 
 **Run lifecycle.** A manual run is a `Job` the user can stop. Progress is counted from the transfer log as the run
 writes it — copies, deletions, failures, conflicts and the path in flight — because a run discovers its work as it goes
@@ -355,18 +360,30 @@ history, the transfer log, the sync state and the change cursors together, so no
 that could clear it — and it asks first, naming each of those.
 
 **Notifications.** One channel, `runs`, created at startup; `POST_NOTIFICATIONS` is declared and requested when a
-schedule is first turned on, not at launch. Tapping a notification opens the Pairs tab.
+schedule is first turned on, not at launch. Tapping a notification opens Sync with that pair's detail already
+pushed, which is where the failure it is about can be read.
 
 **Presentation.** Every enum the user sees is mapped to a phrase (`SyncMode`, `ConflictPolicy`, `DeletionPolicy`,
 `RunStatus`, `TransferDirection`, `TransferResult`, `DebugLevel`), times are rendered in the device's locale and zone
 with a relative form for recent ones, and a local folder shows the display name `DocumentFile` reports rather than the
-`content://` tree URI the storage layer stores.
+`content://` tree URI the storage layer stores. A pair's status is one of six phrases chosen in one place
+(`pairStatusPhrase`), and its pill always carries the word: the dot and the tint are a second channel, never the only
+one. A pair card is the state and nothing else — name and pill, where it syncs, when it last did — and its actions live
+on the pair's own screen. `Activity` opens with one stat strip in which only the failure count carries colour, then
+`Runs` and `Files` as two segments that keep their own scroll position; a log entry is one line, and its digests are mono
+chips that appear when the row is expanded.
 
 **Editor contract.** The form states what the engine will do, which is stricter than it used to be: the mass-deletion
 switch describes the ≥5-and-a-quarter rule *and* the empties-the-side rule; the interval floor is reported as an error
 instead of silently rewriting the value; `MANUAL` carries a warning that the app will not resolve it; a schedule on a
 backend that asks for a one-time code is refused, because a scheduled run has nobody to answer; charge-only scheduling
 is reachable; and each side names whether its backend has a change feed, read from `BackendCoverageRegistry`.
+
+Those statements now live inside one collapsed `Advanced` section, together with the direction, the conflict and
+deletion policies, the vault flags and the saved-credential switch, so the default view stays short. Two rules make the
+form honest about what it knows: a label sits above its field, and nothing is invalid before the user has touched it —
+errors appear when a field loses focus, never on open, one per field and in the danger tone. The sticky `Save` bar is
+disabled until the form is valid and prints the first reason it is not, so a disabled button is never a mystery.
 
 **Connection test and host keys.** An endpoint can be tested before saving: the app opens it, lists the root and closes
 it, reporting the backend's own error on failure, and for a vault side it reports a wrong passphrase as such. SFTP's
@@ -375,14 +392,22 @@ presented during key exchange and hashes it with the same `SftpConfig.fingerprin
 shows the value for comparison and says plainly that a key fetched over an untrusted network proves only what that
 network showed.
 
-**Files tab.** Read-only by design — browsing never writes, and never creates a vault — with breadcrumbs, a debounced
-search that cancels its predecessor, a details dialog for files, and modified times shown. Closing a session is handed
-to a process-lived scope rather than blocking the main thread.
+**Files.** Read-only by design — browsing never writes, and never creates a vault — reached from a pair's `⋯` and
+carrying a pair switcher for the case where the reader wants another one. It has breadcrumbs on `surface`, rows with a
+type glyph, a debounced search that cancels its predecessor, a details sheet for files with their size and modified
+time, an empty state that names the folder, and skeleton rows on the first load only. Closing a session is handed to a
+process-lived scope rather than blocking the main thread.
 
 **Text, semantics and icons.** Every user-facing string is in `res/values/strings.xml` with plurals, icons are vector
 drawables with `contentDescription`, and checkbox and switch rows are `toggleable` so the label is the target and the
 state is announced. Key controls carry `testTag`s, which the instrumentation test and any future accessibility test use.
 
-**Theme and About.** Light and dark schemes follow the system, with dynamic colour on Android 12+. Settings → About
-shows the version, the licence and the third-party notices, read from the `NOTICE` file the build copies into assets, so
-there is one copy of what the licences require and it cannot drift.
+**Theme and About.** The palette, the type scale, the three shapes and the one animation duration are the fixed tokens of
+[DESIGN.md](DESIGN.md) §3, held in `androidApp/src/main/kotlin/wattsync/app/ui/Theme.kt`: light and dark schemes follow
+the system setting, and dynamic colour is deliberately *off*, because the contrast pairs and the stepped band are the
+identity and a wallpaper-sampled palette would falsify the ratios the document promises. `accentText`, `codeBg` and the
+band are exposed as extension colours because Material 3 has no role for them. `ThemeContrastTest` asserts the ratios in
+the JVM suite, so a token edited into an unreadable pair fails a test rather than shipping. Settings is a list of rows,
+and About is its own screen: the band under the app name, then the version, the licence and the third-party notices, read
+from the `NOTICE` file the build copies into assets, so there is one copy of what the licences require and it cannot
+drift. A build whose notices are missing says so in a warning banner rather than inside the legal text.

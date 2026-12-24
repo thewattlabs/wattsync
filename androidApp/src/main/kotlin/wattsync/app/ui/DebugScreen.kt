@@ -9,9 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,29 +37,24 @@ fun DebugScreen(appViewModel: AppViewModel, modifier: Modifier = Modifier) {
             supporting = stringResource(R.string.debug_help),
             checked = appViewModel.debugLogEnabled.value,
             onCheckedChange = { appViewModel.setDebugLogEnabled(it) },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
         if (!appViewModel.debugLogEnabled.value) return@Column
-        Text(
+        FieldLabel(
             text = stringResource(R.string.debug_level_title),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = 20.dp),
         )
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            DebugLevel.entries.forEach { level ->
-                FilterChip(
-                    selected = minLevel == level,
-                    onClick = {
-                        minLevel = level
-                        appViewModel.refreshDebugLog(level)
-                    },
-                    label = { Text(level.label()) },
-                )
-            }
-        }
+        OptionGrid(
+            options = DebugLevel.entries,
+            selected = minLevel,
+            onSelect = { level ->
+                minLevel = level
+                appViewModel.refreshDebugLog(level)
+            },
+            label = { level -> level.label() },
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            columns = 2,
+        )
         Row(modifier = Modifier.padding(horizontal = 8.dp)) {
             TextButton(onClick = { appViewModel.refreshDebugLog(minLevel) }) {
                 Text(stringResource(R.string.action_refresh))
@@ -78,62 +70,34 @@ fun DebugScreen(appViewModel: AppViewModel, modifier: Modifier = Modifier) {
             ) { Text(stringResource(R.string.action_share)) }
         }
         if (appViewModel.debugLogEntries.isEmpty()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.debug_empty_title), style = MaterialTheme.typography.titleSmall)
-                Text(stringResource(R.string.debug_empty_body), style = MaterialTheme.typography.bodyMedium)
-            }
+            EmptyState(
+                title = stringResource(R.string.debug_empty_title),
+                body = stringResource(R.string.debug_empty_body),
+            )
             return@Column
         }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(
                 appViewModel.debugLogEntries.size,
-                key = { index -> appViewModel.debugLogEntries[index].timestamp.toEpochMilliseconds().toString() + "-" + index },
+                key = { index ->
+                    appViewModel.debugLogEntries[index].timestamp.toEpochMilliseconds().toString() + "-" + index
+                },
             ) { index ->
                 val entry = appViewModel.debugLogEntries[index]
-                Column {
+                Column(Modifier.fillMaxWidth()) {
                     Text(
-                        "${formatTimestamp(entry.timestamp)} ${entry.level.label()} ${entry.tag}",
+                        text = "${formatTimestamp(entry.timestamp)} ${entry.level.label()} ${entry.tag}",
                         style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.wattsync.muted,
                     )
-                    Text(entry.message, style = MaterialTheme.typography.bodySmall)
-                    entry.throwable?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Text(entry.message, style = MaterialTheme.typography.bodyMedium)
+                    entry.throwable?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
                 }
             }
         }
-    }
-}
-
-@Composable
-fun AboutScreen(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val notices = remember {
-        runCatching {
-            context.assets.open("NOTICE").bufferedReader().use { it.readText() }
-        }.getOrNull()
-    }
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.about_version, wattsync.app.BuildConfig.VERSION_NAME),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Text(stringResource(R.string.about_licence_title), style = MaterialTheme.typography.titleSmall)
-        Text(stringResource(R.string.about_licence_body), style = MaterialTheme.typography.bodyMedium)
-        Text(stringResource(R.string.about_notices_title), style = MaterialTheme.typography.titleSmall)
-        Text(
-            text = notices ?: stringResource(R.string.about_notices_missing),
-            style = MaterialTheme.typography.bodySmall,
-            color = if (notices == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-        )
-        Text(stringResource(R.string.about_trademarks), style = MaterialTheme.typography.bodySmall)
     }
 }

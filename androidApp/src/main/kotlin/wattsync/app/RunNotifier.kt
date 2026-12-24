@@ -51,7 +51,12 @@ object RunNotifier {
     }
 
     private fun post(context: Context, pairId: String, titleRes: Int, pairName: String, reason: String) {
-        if (!canNotify(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         ensureChannel(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra(EXTRA_PAIR_ID, pairId)

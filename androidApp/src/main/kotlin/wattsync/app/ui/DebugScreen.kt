@@ -32,6 +32,7 @@ import wattsync.core.log.DebugLevel
 @Composable
 fun DebugScreen(appViewModel: AppViewModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val shareTitle = stringResource(R.string.debug_share_title)
     var minLevel by remember { mutableStateOf(DebugLevel.DEBUG) }
     Column(modifier.fillMaxSize()) {
         SwitchRow(
@@ -72,12 +73,7 @@ fun DebugScreen(appViewModel: AppViewModel, modifier: Modifier = Modifier) {
             TextButton(
                 onClick = {
                     val intent = appViewModel.exportDebugLog() ?: return@TextButton
-                    context.startActivity(
-                        android.content.Intent.createChooser(
-                            intent,
-                            context.getString(R.string.debug_share_title),
-                        ),
-                    )
+                    context.startActivity(android.content.Intent.createChooser(intent, shareTitle))
                 },
             ) { Text(stringResource(R.string.action_share)) }
         }

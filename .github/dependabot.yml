@@ -27,7 +27,7 @@ updates:
       - dependency-name: "gradle-wrapper"
         versions: [">=10.0.0"]
       # Majors of the HTTP/TLS transport and the UI stack change behaviour, not only versions.
-      # Patches and minors stay automatic; a major needs its own reviewed change (SECURITY.md).
+      # Patches and minors stay automatic; a major needs its own reviewed change (SPECS.md).
       - dependency-name: "io.ktor*"
         versions: [">=4.0.0"]
       - dependency-name: "org.jetbrains.compose*"

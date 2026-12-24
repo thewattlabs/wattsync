@@ -1,89 +1,108 @@
 # wattsync
 
-Privacy-friendly folder and file synchronisation, cloud and local drives, Cryptomator compatible.
+wattsync keeps a folder in two places — on your device and on a drive you already use — both in step, without sending
+anything to a server of ours. It is an Android app for two-way sync and one-way backup between local storage and WebDAV,
+SFTP, filen.io, MEGA and Proton Drive, optionally through an encrypted Cryptomator vault.
 
-Multiplatform app (Android now, desktop and web later) for two-way sync and one-way backup between local storage, WebDAV, filen.io, SFTP and MEGA, with optional Cryptomator vault encryption.
+There is no wattsync cloud. A sync pair is a private arrangement between you and the storage you already pay for or run.
 
-Status: early development, no tagged release yet. The vault format and backends are tested against the published
-specifications, but the app has no stable release and no on-device runtime test suite.
+## What it can do
 
-See [docs/plan.md](docs/plan.md) for the architecture, decisions and delivery phases.
+- **Two-way sync**: changes made on either side are carried to the other. Five conflict policies decide what happens when
+  both sides changed the same file — newest wins, source wins, target wins, keep both, or flag it in the log and leave
+  both sides untouched.
+- **One-way backup**: the source is copied to the target and never modified. You choose whether deletions travel with it,
+  stay behind, or are versioned first.
+- **Any two endpoints you like** — local device folder, WebDAV, SFTP, filen.io, MEGA, Proton Drive — in any combination.
+- **Cryptomator vaults**: point a side at an existing Cryptomator vault, or let wattsync create one, and it syncs the
+  decrypted view while storing ciphertext. Vaults created here open in Cryptomator, and Cryptomator's vaults open here.
+- **Scheduled runs** through Android's WorkManager, with the constraints Android offers — connected or unmetered network,
+  optionally only while charging — plus a "run now" action whenever you want one.
+- **A record of what happened**: per-run summaries, a transfer log per pair, and a debug log you can turn on when
+  something needs diagnosing.
 
-## Repository layout
+Pairs are configured per pair rather than globally: mode, conflict policy, deletion policy, encryption per side, how the
+vault passphrase is handled, and the schedule all belong to that pair. Endpoint presets save a configuration you reuse.
 
-- `crypto-core/` — Rust crate with the Cryptomator vault crypto primitives (JNI bindings for Android/JVM, Wasm bindings for Web)
-- `core/` — Kotlin Multiplatform shared module (sync pair model, backend SPI, transfer log)
-- `androidApp/` — Android app
+## What it will not do
 
-## Safety model
+Moving and deleting files is the part of a sync tool that ruins people's days, so several protections are on by default:
 
-- **Incomplete scans never delete.** A failed listing aborts the run, and a file that cannot be read is treated as
-  unknown rather than deleted. Nothing is removed on the strength of a scan that did not complete.
-- **Deletions are limited.** A run stops instead of deleting an entire folder or more than 25% of one side
-  (minimum 5 files), and a backup whose source scans empty never empties the target. The per-pair
-  "allow mass deletion" option overrides this and is off by default.
-- **Overwrites are staged.** Files are written to a temporary name and moved into place; on SAF and SFTP the
-  previous target is parked and only removed once the new version is in place. filen uploads a new version under
-  its own id and only then trashes the one it replaced, and its deletions use the account trash, not permanent
-  delete.
-- **A retry never repeats what it cannot repeat.** Transport failures are retried with backoff, but an operation whose
-  answer was lost is repeated only when repeating it is harmless — a move that may already have happened is reported
-  rather than re-run into a "not found" — and a server that stops answering hits a deadline instead of holding the run.
-- **One run per pair.** A file lock serialises manual and scheduled runs.
-- **Secrets** live in the Android Keystore (StrongBox preferred) and are never written to the transfer log; app
-  backups and cleartext traffic are disabled, and WebDAV requires `https://` before Basic credentials are sent.
+- **A failed scan stops the run.** If a folder cannot be listed, wattsync aborts instead of assuming its contents were
+  deleted. An unreadable file is unknown, never absent.
+- **Mass deletion is opt-in.** A run that would empty one side, or delete a large share of it, stops and tells you.
+- **Overwrites keep the old copy until the new one is in place.** Files are written under a temporary name and moved into
+  place; providers that cannot replace atomically keep the previous version parked until the new one exists. filen
+  deletions go to the trash, not to permanent delete.
+- **One run per pair.** A manual run and a scheduled run cannot interleave.
+- **Retries never guess.** A request whose answer was lost is repeated only when repeating it is harmless.
 
-## Building
+## Privacy and credentials
 
-Requirements:
+Your credentials are stored in the Android Keystore — a device-bound AES-256 key, StrongBox where the device has it —
+scoped per pair and side, and never written to the transfer log, the run history or the debug log. Android backups and
+cleartext traffic are disabled for the app. WebDAV refuses to send credentials over plain `http://`; the app only accepts
+`https://`. SFTP requires a pinned host key. There is no analytics and no crash reporting; every network call the app
+makes is one a pair asked for.
 
-- JDK 21 (Gradle toolchain, also used by the Kotlin/JVM tests); the Android modules emit Java 17 bytecode
-- Rust stable with the Android targets, `cargo-ndk`, and the Android NDK — the build **fails** without them, because an
-  APK without `libwattsync_crypto.so` would crash as soon as a vault or filen account is used.
-  Pass `-PskipNativeCrypto=true` only when you deliberately want a crypto-less build.
-- Android SDK with `platforms;android-37.1`
-- The app requires **Android 9 (API 28) or newer**: `libmega.so` is compiled with `-DANDROID_PLATFORM=28`, and
-  that is the only floor left. It was 29 while the Proton Drive SDK was linked — that SDK is gone (#117, #120),
-  and with it the 29 it demanded.
-- The [MEGA SDK](https://github.com/meganz/sdk) toolchain for the MEGA backend: NDK r27b in `MEGA_NDK_ROOT`, a
-  bootstrapped [vcpkg](https://github.com/microsoft/vcpkg) in `VCPKG_ROOT`, and CMake 3.28 (CMake 4 breaks the SDK's
-  build). `scripts/build-mega-sdk.sh` builds the pinned SDK for `arm64-v8a` and `x86_64` into `androidApp/build/mega`,
-  and the build **fails** without it, because the app's MEGA adapter is written against those bindings and does not
-  compile without them.
-- No MEGA application key. MEGA stopped requiring one (its SDK documentation was corrected in 2023 and the SDK
-  stopped sending the parameter in 2025), so nothing is needed at build time for MEGA, in debug or in release. A
-  MEGA pair logs in with the account email and password once and then with the session key the SDK dumps, which
-  is kept in Keystore instead of the password — which is what MEGA's documentation recommends, and what makes the
-  SDK's local node cache worth having.
+The optional debug log is off by default. When you turn it on it records file paths, server host names and error
+messages — useful, and private to your device unless you share it.
 
-The Gradle wrapper is pinned by SHA-256, so a build runs the distribution this repository actually reviewed.
+## Requirements
+
+- Android 9 (API 28) or newer.
+- For a MEGA pair: a MEGA account. Login uses the account password once, then the session key MEGA's SDK issues, which is
+  kept in the Keystore.
+- For a Proton Drive pair: a Proton account, with two-factor authentication handled at login.
+
+## Status
+
+Early development. There is no tagged release, and the app has no on-device runtime test suite yet. Cryptomator vaults
+and the API clients are tested against published specifications, provider reference implementations and recorded
+servers; the MEGA and Proton Drive adapters have not been exercised against real accounts, and no live filen account is
+used in testing. Treat it accordingly: keep backups, start with a folder you could afford to lose.
+
+What is known to be missing or limited is listed in [SPECS.md](SPECS.md#13-known-limitations).
+
+## Building it
+
+Building the app is a developer task rather than a user one, and it needs a full native toolchain:
+
+- JDK 21 and the Android SDK with `platforms;android-37.1`
+- Rust stable with the Android targets and `cargo-ndk`, plus the Android NDK — the build **fails** without them, because
+  an APK without the native crypto library would crash as soon as a vault or filen account is used
+- For MEGA: NDK r27b in `MEGA_NDK_ROOT`, a bootstrapped [vcpkg](https://github.com/microsoft/vcpkg) in `VCPKG_ROOT`, and
+  CMake 3.28. `scripts/build-mega-sdk.sh` builds the pinned SDK into `androidApp/build/mega`, and the build fails without
+  it rather than shipping an app that cannot log in to MEGA
 
 ```bash
 cargo test --manifest-path crypto-core/Cargo.toml --all-features
 ./gradlew :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
 ```
 
-Dependency hygiene is enforced in CI: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check`
-(advisories, bans, licences, sources) and Android lint.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the rest: which checks CI enforces, how a change is expected to look, and how to
+report a bug.
 
-## Contributing
+## Documentation
 
-Bug reports, fixes and reviews are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the toolchain, the checks that
-must pass, and what a change is expected to include. For anything larger than a fix, open an issue first.
+| Document | For |
+| --- | --- |
+| [SPECS.md](SPECS.md) | How it is built, what it guarantees, and the security model |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and submitting a change |
+| [AGENTS.md](AGENTS.md) | The invariants automated contributors must not break |
 
-## Security
+## Reporting a security problem
 
-Please report vulnerabilities privately through GitHub's **Security → Report a vulnerability** on this repository,
-not in a public issue. [SECURITY.md](SECURITY.md) describes what is in scope and the documented limitations that are
+Please report vulnerabilities privately through GitHub's **Security → Report a vulnerability** on this repository, not in
+a public issue. [SPECS.md](SPECS.md#14-reporting-a-vulnerability) describes what is in scope and which limitations are
 already known.
 
 ## License
 
-wattsync is released under the [GNU Affero General Public License v3.0](LICENSE),
-Copyright (C) 2026 thewattlabs. Third-party material keeps its own licence; all notices are
-collected in [NOTICE](NOTICE). Runtime dependencies are permissively licensed, which `cargo deny`
-enforces on every build.
+wattsync is released under the [GNU Affero General Public License v3.0](LICENSE), Copyright (C) 2026 thewattlabs.
+Third-party components keep their own licences, collected in [NOTICE](NOTICE); runtime dependencies are permissively
+licensed, and CI enforces it.
 
-wattsync is an independent project. Cryptomator, filen and other names are trademarks of their respective owners;
-this project is not affiliated with, sponsored by or endorsed by them. Compatibility with the Cryptomator vault
-format does not imply any endorsement.
+wattsync is an independent project, not affiliated with, sponsored by or endorsed by Cryptomator, filen, MEGA, Proton or
+any other provider named here. Those names are trademarks of their respective owners, and compatibility with a format or
+an API says nothing about endorsement.

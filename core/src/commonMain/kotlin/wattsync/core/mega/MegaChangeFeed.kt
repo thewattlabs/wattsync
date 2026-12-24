@@ -34,8 +34,8 @@ class MegaCursorInvalid(val cursor: String, message: String, cause: Throwable? =
  * page to a scan rather than reading it as a tree of deletions). MEGA's SDK reports change notifications as events on a
  * listener this adapter does not subscribe to, and `MegaEvent` at the pinned commit carries a type, a number, a handle and
  * a text — `EVENT_NODES_CURRENT` says only that all external changes have been received, never which nodes they touched. So
- * rather than invent a delta, the feed stops here, and `docs/plan.md` records that the fast path is the whole of what this
- * SDK exposes (#122).
+ * rather than invent a delta, the feed stops here, and `SPECS.md` records that the fast path is the whole of what this SDK
+ * exposes (#122).
  *
  * Three things this feed deliberately does **not** claim:
  *

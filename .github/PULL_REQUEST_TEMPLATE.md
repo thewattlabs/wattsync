@@ -22,4 +22,5 @@
       ignores and CI updated together
 - [ ] The change is licensed under the project's [AGPL-3.0 License](../LICENSE)
 - [ ] The documents that describe this behaviour are updated: [README](../README.md), [SPECS](../SPECS.md),
-      [CONTRIBUTING](../CONTRIBUTING.md) or [AGENTS](../AGENTS.md)
+      [DESIGN](../DESIGN.md), [CONTRIBUTING](../CONTRIBUTING.md) or [AGENTS](../AGENTS.md)
+- [ ] A landed slice of [DESIGN](../DESIGN.md) moves its row in that document's adoption table

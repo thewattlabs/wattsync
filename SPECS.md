@@ -327,7 +327,9 @@ There are no tagged releases. Only `main` is supported, and fixes land there wit
 ## 15. The app surface
 
 The Android app is a thin shell over `core`: it owns no sync logic, and everything it decides is either a choice
-`core` models or a choice it must not make on the user's behalf.
+`core` models or a choice it must not make on the user's behalf. This section describes what the app *does*;
+[DESIGN.md](DESIGN.md) describes how it looks and which interaction patterns it follows, and records in its §8 how far
+the code has caught up with that target.
 
 **Navigation.** Five tabs — Pairs, Files, Activity, Log, Settings — plus a full-screen pair editor. Tab, editor and
 Settings-section state are held in `rememberSaveable`, so rotation keeps them; the editor's *form* lives in

@@ -96,6 +96,7 @@ report a bug.
 | Document | For |
 | --- | --- |
 | [SPECS.md](SPECS.md) | How it is built, what it guarantees, and the security model |
+| [DESIGN.md](DESIGN.md) | How the app looks, and the patterns its screens follow |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and submitting a change |
 | [AGENTS.md](AGENTS.md) | The invariants automated contributors must not break |
 

@@ -53,8 +53,9 @@ an allow-list entry.
   directions and should stay that way.
 - **Fail closed.** When in doubt, abort a run rather than delete; distinguish "absent" from "unknown" (see
   [AGENTS.md](AGENTS.md) §2).
-- **Keep documents true.** README, SPECS, CONTRIBUTING and AGENTS state behaviour, so a change that alters behaviour
-  updates the document that describes it in the same pull request.
+- **Keep documents true.** README, SPECS, DESIGN, CONTRIBUTING and AGENTS state behaviour, so a change that alters
+  behaviour updates the document that describes it in the same pull request. A slice of [DESIGN.md](DESIGN.md) also
+  moves its row in that document's adoption table.
 - **Match the surrounding code**: Kotlin official style, `cargo fmt` for Rust, KDoc/`//!` where the why is not obvious, no
   dead code, no dependency without a reason.
 - **Keep the supply chain pinned.** GitHub Actions use commit SHAs with the version in a trailing comment; the Gradle

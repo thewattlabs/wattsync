@@ -23,9 +23,10 @@ class MegaCursorInvalid(val cursor: String, message: String, cause: Throwable? =
  * that — no walk, no listing, no per-file metadata. That single case is the whole win, and it is the case a scheduled
  * backup hits most of the time.
  *
- * What it does **not** save is `fetchNodes`. `sc` describes the state the SDK has fetched, so the adapter reads it after the
- * tree is fetched and a run still pays for that; reading it before the fetch would compare our stored counter with one the
- * SDK has not updated since its cache was loaded, which is a "nothing changed" that a change could hide behind.
+ * What it does **not** save is `fetchNodes`, and the SDK says so itself: the number is *delivered by* the fetch — the command
+ * parser asserts that the counter "must be received in response to the fetch command always" — so no earlier value exists
+ * except the cached one from the previous session, which is the number this client already stores. Reading it early compares a
+ * value with itself, which is a "nothing changed" a change could hide behind.
  *
  * If `sc` *has* moved — or if the gateway reports nothing this run can compare, which is why [MegaGateway.sequenceNumber] is
  * nullable — the page says only what it knows: that *something* changed, or that it cannot tell. It is
@@ -38,9 +39,12 @@ class MegaCursorInvalid(val cursor: String, message: String, cause: Throwable? =
  *
  * Three things this feed deliberately does **not** claim:
  *
- * - **Another account's in-share.** `sc` counts the account's own tree. Nodes inside somebody else's share live in *their*
- *   tree, so an unchanged `sc` says nothing about them — which is why [MegaBackend] does not offer a feed at all to a pair
- *   rooted inside a mount: a pair that would be silently blind is a pair that must scan.
+ * - **Another account's in-share.** Not for the reason first written here: the action-packet stream does carry the `u`, `t`
+ *   and `d` packets for nodes inside a mounted share — the SDK notes additions as shared nodes and merges new shares in the
+ *   same switch — so those changes do advance `sc`. The restriction is ours anyway: in-share resolution is the least-tested
+ *   part of this adapter, and a page answering "nothing changed" for somebody else's folder would hide exactly the change
+ *   nothing here can verify. So [MegaBackend] offers a pair rooted inside a mount no feed at all and it scans, until a real
+ *   account has exercised that path.
  * - **Anything outside the pair's root.** `sc` is account-wide, so a change anywhere makes the page incomplete. That is
  *   over-reporting, never under-reporting: a pair rooted at `backup` scans when a file changed in `photos` too.
  * - **That the account is the same one.** The cursor carries the configured account, and a cursor issued for another

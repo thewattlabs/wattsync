@@ -20,16 +20,21 @@ class MegaCursorInvalid(val cursor: String, message: String, cause: Throwable? =
  *
  * This is the fast path and only the fast path. `sc` is the account-wide counter MEGA's own clients compare between
  * sessions: if it has not moved, nothing in the account's tree changed, and the answer is an empty page that says exactly
- * that — no `fetchNodes`, no walk, no listing. That single case is the whole win, and it is the case a scheduled backup
- * hits most of the time.
+ * that — no walk, no listing, no per-file metadata. That single case is the whole win, and it is the case a scheduled
+ * backup hits most of the time.
  *
- * If `sc` *has* moved — or if this build cannot read it at all, which is the case for the SDK's Java bindings at the pinned
- * commit and is why [MegaGateway.sequenceNumber] is nullable — the page says only what it knows: that *something* changed,
- * or that it cannot tell. It is [ChangePage.complete] `false`
- * with no changes, which makes the run scan once (`DeletionSafety` degrades an incomplete page to a scan rather than
- * reading it as a tree of deletions). MEGA's SDK reports change notifications as events on a listener this adapter does not
- * subscribe to, and nothing on this machine could confirm what those events name at the pinned commit — so rather than
- * invent a delta, the feed stops here and `docs/plan.md` records that the fast path is the whole of it (#122).
+ * What it does **not** save is `fetchNodes`. `sc` describes the state the SDK has fetched, so the adapter reads it after the
+ * tree is fetched and a run still pays for that; reading it before the fetch would compare our stored counter with one the
+ * SDK has not updated since its cache was loaded, which is a "nothing changed" that a change could hide behind.
+ *
+ * If `sc` *has* moved — or if the gateway reports nothing this run can compare, which is why [MegaGateway.sequenceNumber] is
+ * nullable — the page says only what it knows: that *something* changed, or that it cannot tell. It is
+ * [ChangePage.complete] `false` with no changes, which makes the run scan once (`DeletionSafety` degrades an incomplete
+ * page to a scan rather than reading it as a tree of deletions). MEGA's SDK reports change notifications as events on a
+ * listener this adapter does not subscribe to, and `MegaEvent` at the pinned commit carries a type, a number, a handle and
+ * a text — `EVENT_NODES_CURRENT` says only that all external changes have been received, never which nodes they touched. So
+ * rather than invent a delta, the feed stops here, and `docs/plan.md` records that the fast path is the whole of what this
+ * SDK exposes (#122).
  *
  * Three things this feed deliberately does **not** claim:
  *

@@ -72,6 +72,50 @@ for interface in \
     cp -f "${SDK_SRC}/bindings/java/nz/mega/sdk/${interface}.kt" "${JAVA_OUT}/"
 done
 
+# The facade at this pin does not wrap MegaApi::getSequenceNumber, so the app cannot read the account's
+# sequence number (`sc`) through the class it drives, and the change fast path (#122) would have nothing to
+# compare. The method is declared in include/megaapi.h and wrapped by SWIG — bindings/megaapi.i marks it
+# `%newobject`, the same treatment dumpSession gets — so the generated MegaApi already has it and returns a
+# String the facade only has to delegate to. Add exactly that delegate to the staged copy, and fail loudly if
+# a later pin changes the shape rather than silently leaving the fast path without its counter.
+patch_sequence_number() {
+    local facade="${JAVA_OUT}/MegaApiJava.java"
+    if grep -q "public String getSequenceNumber()" "${facade}"; then
+        return 0
+    fi
+    if ! grep -q "^        return megaApi.dumpSession();$" "${facade}"; then
+        echo "MegaApiJava has no dumpSession() delegate; the getSequenceNumber patch needs a new anchor" >&2
+        exit 1
+    fi
+    awk '
+        /^        return megaApi\.dumpSession\(\);$/ && inserted == 0 {
+            print
+            print "    }"
+            print ""
+            print "    /**"
+            print "     * The account sequence number, which this facade does not wrap at the pinned SDK."
+            print "     *"
+            print "     * Added by scripts/build-mega-sdk.sh; see the note there before touching it."
+            print "     */"
+            print "    public String getSequenceNumber() {"
+            print "        return megaApi.getSequenceNumber();"
+            print "    }"
+            inserted = 1
+            closing = 1
+            next
+        }
+        closing == 1 && /^    }$/ { closing = 0; next }
+        { print }
+    ' "${facade}" > "${facade}.patched"
+    mv "${facade}.patched" "${facade}"
+    if ! grep -q "public String getSequenceNumber()" "${facade}"; then
+        echo "failed to add getSequenceNumber() to the staged MegaApiJava" >&2
+        exit 1
+    fi
+}
+
+patch_sequence_number
+
 for ABI in ${MEGA_ABIS}; do
     BUILD_DIR="${MEGA_WORK_DIR}/build-${ABI}"
     echo "=== MEGA SDK ${SDK_COMMIT} for ${ABI} ==="

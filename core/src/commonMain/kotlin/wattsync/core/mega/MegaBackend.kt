@@ -3,6 +3,7 @@ package wattsync.core.mega
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ChangeFeed
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -21,20 +22,53 @@ import wattsync.core.spi.NotFoundException
 class MegaBackend(
     private val gateway: MegaGateway,
     private val rootPath: String = "",
+    private val accountId: String = "",
 ) : Backend {
 
     private val gatewayRoot: String = Paths.normalize(rootPath)
+
+    private var connectRequested: Boolean = false
+
+    /**
+     * MEGA's sequence number as a feed, except where the sequence number cannot speak.
+     *
+     * `sc` counts this account's own tree, so it answers "did anything change?" for a pair rooted in that tree and says
+     * nothing about the contents of a folder another account shares in. A pair rooted inside a mount therefore gets no feed
+     * at all and scans, as it always did: a feed that answered "unchanged" for somebody else's tree would be the one bug
+     * this whole contract exists to prevent.
+     */
+    override val changeFeed: ChangeFeed? = if (MegaMounts.parse(gatewayRoot) != null) {
+        null
+    } else {
+        MegaChangeFeed(gateway, accountId)
+    }
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
         val start = gatewayPath(normalized)
         if (normalized.isNotEmpty()) {
-            val self = gateway.node(start) ?: throw NotFoundException("not found: $path")
+            val self = session().node(start) ?: throw NotFoundException("not found: $path")
             if (!self.isDirectory) throw BackendException("not a directory: $path")
         }
         val out = mutableListOf<FileEntry>()
         collectChildren(start, out, mutableSetOf())
         return out
+    }
+
+    /**
+     * The gateway, connected.
+     *
+     * [MegaGateway.connect] is "authenticate and fetch the node tree", and it is what a run pays for the whole tree: the
+     * SWIG adapter logs in, calls `fetchNodes` and then answers everything from the SDK's in-memory copy. Asking for it
+     * here rather than leaving it to the adapter's lazy check makes that cost the backend's own — visible in a counter, and
+     * skipped entirely by a run the change feed can answer, which is the point of #122.
+     */
+    private suspend fun session(): MegaGateway {
+        if (!connectRequested) {
+            gateway.connect()
+            connectRequested = true
+        }
+        return gateway
     }
 
     private suspend fun collectChildren(
@@ -45,7 +79,7 @@ class MegaBackend(
         if (!visited.add(gatewayDirectory)) {
             throw BackendException("MEGA folder cycle at ${logicalPath(gatewayDirectory).ifEmpty { "/" }}")
         }
-        for (child in gateway.children(gatewayDirectory)) {
+        for (child in session().children(gatewayDirectory)) {
             val logical = logicalPath(child.path)
             out.add(
                 FileEntry(
@@ -76,7 +110,7 @@ class MegaBackend(
         val normalized = Paths.normalize(path)
         val node = requireNode(normalized)
         if (node.isDirectory) throw BackendException("not a file: $path")
-        return gateway.download(gatewayPath(normalized))
+        return session().download(gatewayPath(normalized))
     }
 
     override suspend fun write(path: String, content: ByteArray) {
@@ -86,7 +120,7 @@ class MegaBackend(
         if (parent.isNotEmpty()) {
             createDirectory(parent)
         }
-        gateway.upload(gatewayPath(normalized), content)
+        session().upload(gatewayPath(normalized), content)
     }
 
     override suspend fun createDirectory(path: String) {
@@ -96,9 +130,9 @@ class MegaBackend(
         var current = ""
         for (segment in normalized.split('/')) {
             current = if (current.isEmpty()) segment else "$current/$segment"
-            val existing = gateway.node(gatewayPath(current))
+            val existing = session().node(gatewayPath(current))
             when {
-                existing == null -> gateway.createFolder(gatewayPath(current))
+                existing == null -> session().createFolder(gatewayPath(current))
                 !existing.isDirectory -> throw BackendException("path component is a file: $segment")
             }
         }
@@ -114,13 +148,13 @@ class MegaBackend(
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) throw BackendException("cannot delete the MEGA root")
         val target = gatewayPath(normalized)
-        val node = gateway.node(target) ?: return
-        if (node.isDirectory && !recursive && gateway.children(target).isNotEmpty()) {
+        val node = session().node(target) ?: return
+        if (node.isDirectory && !recursive && session().children(target).isNotEmpty()) {
             throw BackendException(
                 "refusing to delete the non-empty directory $normalized without recursive",
             )
         }
-        gateway.remove(target)
+        session().remove(target)
     }
 
     override suspend fun move(sourcePath: String, targetPath: String) {
@@ -137,7 +171,7 @@ class MegaBackend(
         if (parent.isNotEmpty()) {
             createDirectory(parent)
         }
-        gateway.move(gatewayPath(source), gatewayPath(target))
+        session().move(gatewayPath(source), gatewayPath(target))
     }
 
     /**
@@ -157,7 +191,7 @@ class MegaBackend(
     }
 
     private suspend fun requireNode(path: String): MegaNode =
-        gateway.node(gatewayPath(Paths.normalize(path)))
+        session().node(gatewayPath(Paths.normalize(path)))
             ?: throw NotFoundException("not found: $path")
 
     private fun gatewayPath(logical: String): String = when {

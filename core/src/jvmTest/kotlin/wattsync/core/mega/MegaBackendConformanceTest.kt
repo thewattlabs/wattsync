@@ -1,5 +1,6 @@
 package wattsync.core.mega
 
+import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -28,6 +29,40 @@ class MegaBackendConformanceTest : BackendConformance() {
     override suspend fun denyListing(path: String): Boolean {
         gateway.failChildrenFor = path
         return true
+    }
+
+    /**
+     * The four change-feed cases the suite cannot drive here.
+     *
+     * MEGA's `sc` counter answers one question — did anything change? — and answers it well enough for a run to skip the
+     * `fetchNodes` and the walk entirely when the answer is "no". It cannot answer *what* changed: the SDK's change
+     * notifications arrive as events on a listener this adapter does not subscribe to, and #122 records that as the limit
+     * of the fast path rather than inventing a delta. So the feed's own cases are measured in `MegaFeedTest`, and these
+     * four say so instead of reporting a pass the suite never reached — the same shape the recorded Proton gateway run
+     * uses for the events its server cannot place.
+     */
+    @Ignore
+    @Test
+    override fun theCursorTheFeedIssuesIsOneItAcceptsBack() = runTest {
+        throw AssertionError("an unchanged cursor is measured in MegaFeedTest; a moved one is a scan by design")
+    }
+
+    @Ignore
+    @Test
+    override fun aWriteAndAnUpdateAreReportedInTheFeed() = runTest {
+        throw AssertionError("`sc` says something changed, never what: a write is a scan in MegaFeedTest")
+    }
+
+    @Ignore
+    @Test
+    override fun aDeletionIsReportedAndThePathIsGoneAfterwards() = runTest {
+        throw AssertionError("this feed never reports a deletion; it degrades to a scan instead")
+    }
+
+    @Ignore
+    @Test
+    override fun aMoveKeepsBothEndsTheEnginesNeedToTellARenameFromADeletion() = runTest {
+        throw AssertionError("this feed reports no moves; a rename is a scan in MegaFeedTest")
     }
 
     @Test

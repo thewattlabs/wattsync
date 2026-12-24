@@ -74,5 +74,21 @@ interface MegaGateway {
     /** Moves [sourcePath] to [targetPath], replacing whatever is there. */
     suspend fun move(sourcePath: String, targetPath: String)
 
+    /**
+     * MEGA's own `sc` sequence number: the account-wide counter its clients use to ask "did anything change?".
+     *
+     * It is the one thing a client can ask without fetching the tree, which is why the change feed is built on it. What
+     * it covers is the account's own node tree — [MegaBackend]'s feed says so where the numbers are used, and the short
+     * version is that it cannot speak for a folder another account shares in, because those are nodes in somebody else's
+     * tree.
+     *
+     * `null` is the third answer, and it means "this build cannot say": the SDK's header declares `getSequenceNumber`, but
+     * a build whose Java bindings do not expose it has no way to read `sc`. That is not an error and must not be reported
+     * as one — a feed that answered *it* with "nothing changed" would be exactly the silent bug this contract exists to
+     * prevent, and throwing would make every run log a refusal it cannot act on. [MegaChangeFeed] answers it with an
+     * incomplete page, which is the run's existing scan.
+     */
+    suspend fun sequenceNumber(): Long?
+
     suspend fun close()
 }

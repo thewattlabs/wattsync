@@ -240,7 +240,8 @@ class BackendFactory(private val services: AppServices) {
                 pin = twoFactorFor(credentials, side),
                 onSession = { key -> services.secrets.put(sessionKey, key) },
             )
-            MegaBackend(gateway, endpoint.rootPath).also { closeables.add { gateway.close() } }
+            MegaBackend(gateway, endpoint.rootPath, accountId = email)
+                .also { closeables.add { gateway.close() } }
         }
     }
 

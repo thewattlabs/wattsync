@@ -289,7 +289,7 @@ that accepts Kotlin 2.5.
 | --- | --- |
 | `crypto-core` unit tests + `tests/primitives.rs` | Every primitive against published vectors: RFC 5297 SIV, vault format 8, filen v3, Proton keys/SRP/blocks/manifests |
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
-| `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, and the SMB adapter against an in-memory share (the smbj transport itself runs only when `WATTSYNC_SMB_TEST_HOST`, `_SHARE`, `_USER` and `_PASSWORD` name a real share, and says so when they do not) |
+| `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, the SMB adapter against an in-memory share, and the smbj transport itself against a loopback Samba share the job starts on an unprivileged port — `WATTSYNC_SMB_TEST_REQUIRED` makes a missing server a failure there, so the transport cannot pass by skipping |
 | `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, editor round-tripping, stored-pair serialization, Android backend coverage |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |
 | `:androidApp:lintDebug` | Android lint, including the sources of the modules the app depends on |
@@ -325,8 +325,10 @@ These are documented behaviours, not unknown defects.
 - An SMB overwrite is staged, not atomic: an interrupted run can leave a parked copy, which the next write repairs, but
   cannot lose the previous version. A file held open by another client fails with a sharing violation naming the path
   rather than waiting for it. Symlinks and reparse points are refused or skipped, never followed.
-- Nothing has been verified against a real SMB server in CI: the transport run needs a share named in the environment,
-  because this repository has no SMB server it can start the way it starts MINA SSHD.
+- The SMB transport is exercised in CI against a loopback Samba server, not against Windows. A Windows server's own
+  behaviour — a path past 260 characters on a share without `longpath`, a junction rather than a symlink, a file held
+  open by another program — is not covered by that fixture, and neither is a NAS's own choice of dialect; those are
+  checked by hand against a real share.
 - Runs are serialised per pair, not globally: two different pairs can run at the same time.
 
 **Provider limits**

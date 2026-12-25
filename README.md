@@ -74,8 +74,7 @@ messages — useful, and private to your device unless you share it.
 
 Early development. There is no tagged release. Cryptomator vaults and the API clients are tested against published
 specifications, provider reference implementations and recorded servers; the SMB backend is measured against an
-in-memory share in the JVM suite and talks to a real server only when a test share is configured
-([SPECS.md](SPECS.md#12-testing-strategy)); the MEGA and Proton Drive adapters have not been
+in-memory share and, in CI, against a loopback Samba server ([SPECS.md](SPECS.md#12-testing-strategy)); the MEGA and Proton Drive adapters have not been
 exercised against real accounts, and no live filen account is used in testing. The app's own screens are covered by unit
 tests and by one on-device flow that drives the pair editor; everything else on the device — notifications, the
 foreground behaviour of a long run, TalkBack — is verified by hand. Treat it accordingly: keep backups, start with a

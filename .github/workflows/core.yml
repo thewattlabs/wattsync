@@ -97,9 +97,78 @@ jobs:
           path: androidApp/build/mega
           key: mega-build-r27b-${{ hashFiles('scripts/build-mega-sdk.sh', 'androidApp/build.gradle.kts') }}
           restore-keys: mega-build-r27b-
+      - name: Start a loopback Samba share for the SMB transport test
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends samba
+          work="${RUNNER_TEMP}/smbserver"
+          mkdir -p "$work/share" "$work/private" "$work/lock" "$work/state" "$work/cache" "$work/pid" "$work/log"
+          # The configuration is written indented and stripped, because a YAML block scalar cannot start a line at
+          # column zero. smbd listens on an unprivileged port so nothing has to be granted 445.
+          cat > "$work/smb.conf.raw" <<CONF
+          [global]
+             server role = standalone server
+             security = user
+             map to guest = never
+             private dir = $work/private
+             lock directory = $work/lock
+             state directory = $work/state
+             cache directory = $work/cache
+             pid directory = $work/pid
+             log file = $work/log/smbd.log
+             log level = 1
+             smb ports = 1445
+             interfaces = 127.0.0.1
+             bind interfaces only = yes
+             server signing = mandatory
+             server min protocol = SMB2_02
+             server max protocol = SMB3
+             disable netbios = yes
+             load printers = no
+             printing = bsd
+             printcap name = /dev/null
+             usershare allow guests = no
+
+          [wattsync]
+             path = $work/share
+             read only = no
+             valid users = wattsync
+             create mask = 0666
+             directory mask = 0777
+             browseable = yes
+          CONF
+          sed 's/^ *//' "$work/smb.conf.raw" > "$work/smb.conf"
+          # A standalone Samba maps the authenticated name onto a unix account, so the account has to exist as well as
+          # the smbpasswd entry. Both are throwaway: the password is a fixture value, not a secret.
+          sudo useradd --no-create-home --shell /usr/sbin/nologin wattsync 2>/dev/null || true
+          sudo chown wattsync "$work/share"
+          printf '%s\n%s\n' 'ci-only-not-a-secret' 'ci-only-not-a-secret' \
+            | sudo smbpasswd -c "$work/smb.conf" -a -s wattsync
+          sudo smbd -D -s "$work/smb.conf"
+          ready=0
+          for _ in $(seq 1 30); do
+            if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1445' 2>/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "smbd did not answer on 127.0.0.1:1445" >&2
+            sudo cat "$work/log/smbd.log" || true
+            exit 1
+          fi
+          echo "samba is serving //127.0.0.1:1445/wattsync"
+
       - name: Test core and build Android app
         env:
           VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
+          # The SMB transport is measured against the loopback Samba the step above started. REQUIRED turns a missing
+          # server into a failure, so the suite cannot pass by skipping what it claims to cover.
+          WATTSYNC_SMB_TEST_HOST: 127.0.0.1
+          WATTSYNC_SMB_TEST_PORT: "1445"
+          WATTSYNC_SMB_TEST_SHARE: wattsync
+          WATTSYNC_SMB_TEST_USER: wattsync
+          WATTSYNC_SMB_TEST_PASSWORD: ci-only-not-a-secret
+          WATTSYNC_SMB_TEST_REQUIRED: "1"
         run: >
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g
           -Pkotlin.compiler.execution.strategy=in-process --console=plain

@@ -39,6 +39,12 @@ kotlin {
         }
         jvmSharedMain.dependencies {
             implementation("com.github.mwiede:jsch:2.28.9")
+            // SMB2/SMB3, Apache-2.0, pure Java: the SMB backend's whole transport, and the reason its protocol
+            // cannot reach SMB1 at all. Bouncy Castle is named rather than left to arrive transitively because
+            // NTLM needs MD4, which Android's platform crypto does not provide: without it every SMB logon fails
+            // with "no such algorithm: MD4 for provider BC", which reads like a server problem and is not one.
+            implementation("com.hierynomus:smbj:0.15.0")
+            implementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

@@ -32,8 +32,8 @@ that pair; the app runs pairs manually or on a schedule.
 
 | Source set | Contents |
 | --- | --- |
-| `commonMain` | Everything platform-neutral: engines, SPI, HTTP-speaking backends (WebDAV, filen, MEGA, Proton), vault, paths, state, log, policy |
-| `jvmSharedMain` | Code both JVM and Android need that depends on JVM-only libraries: SFTP (JSch), file-backed state and log, atomic file replace, pair lock, JNI bridges |
+| `commonMain` | Everything platform-neutral: engines, SPI, HTTP-speaking backends (WebDAV, filen, MEGA, Proton), the SMB adapter, vault, paths, state, log, policy |
+| `jvmSharedMain` | Code both JVM and Android need that depends on JVM-only libraries: SFTP (JSch), SMB (smbj), file-backed state and log, atomic file replace, pair lock, JNI bridges |
 | `jvmMain` | JVM-only: `NioLocalBackend`, StAX DAV parser |
 | `androidMain` | Android-only: `SafLocalBackend`, XmlPullParser DAV parser, Keystore secret store |
 | `commonTest`, `jvmTest` | The contract suite and the integration suite (see §12) |
@@ -86,7 +86,7 @@ pair and per side and fall back to the scan when a cursor is refused.
 | Proton Drive | Drive's event log per volume; a refused cursor forces a scan |
 | WebDAV | `sync-collection` (RFC 6578) where advertised, otherwise conditional `PROPFIND` against recorded collection etags |
 | MEGA | Account sequence number `sc`: unchanged means nothing changed; moved means "scan once" |
-| Local, SFTP, filen, vault | None, with the reason recorded in the registry |
+| Local, SFTP, SMB, filen, vault | None, with the reason recorded in the registry |
 
 A cursor is opaque to the engines: it may be a token, a version or an encoded snapshot of the previous tree, and the
 backend decides.
@@ -182,6 +182,21 @@ version first, because SFTP version 3 has no portable overwriting rename. `SftpC
 disconnecting the session from a watchdog, because JSch answers a timed-out read with a keep-alive and would otherwise
 wait forever on a wedged server.
 
+**SMB.** smbj 0.15.0 (Apache-2.0, SMB 2.0.2 – 3.1.1, no native code; SMB1 is not in its dialect set, so the protocol
+cannot fall back to it). The share is the first segment of the pair's location, `/photos/2024` meaning share `photos`,
+confined folder `2024`, and the adapter confines every path to it. Credentials are NTLM password, optionally with a
+workgroup or domain; no Kerberos, no guest or anonymous logon, no DFS referrals, no share discovery. Two per-pair switches
+carry the security decision: a signed logon, **on by default** because NTLM without signing is relayable by a host on the
+path, and SMB3 encryption, which requires signing. A pair that turns signing off is confined to SMB 2.0.2 and 2.1,
+because SMB3 has no unsigned mode — smbj refuses that configuration outright. `bcprov-jdk18on` is registered explicitly:
+NTLM needs MD4, which Android's platform crypto does not expose. Writes are staged and the previous version parked, since
+an SMB2 create-with-overwrite truncates in place; the parked copy is put back before anything else when a crash left
+"target absent, parked present". `SmbConfig` carries SFTP's three timeouts, and `SmbjGateway` enforces the call deadline by
+closing the connection — smbj blocks the calling thread, so nothing else would wake it. Names an SMB server cannot store
+(reserved characters, a trailing dot or space, the Windows device names, an over-long component) are refused before the
+request. Statuses are mapped once, in the transport: absent is `NotFoundException`, a sharing violation, access denial, a
+delete pending or a non-empty folder are reported with what a person can do about them, and a lost session is transport.
+
 **filen.io.** Native v3 API: auth v2 (PBKDF2-HMAC-SHA512) and v3 (Argon2id), master-key history, v3 DEK and RSA-derived
 HMAC name hashes, metadata v2/v3 and data v2/v3, 1 MiB chunks, trash-based deletion, and every mutation under the
 account's `/v3/user/lock` `drive-write` lease. A write over an existing file uploads the new version under a fresh id and
@@ -274,7 +289,7 @@ that accepts Kotlin 2.5.
 | --- | --- |
 | `crypto-core` unit tests + `tests/primitives.rs` | Every primitive against published vectors: RFC 5297 SIV, vault format 8, filen v3, Proton keys/SRP/blocks/manifests |
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
-| `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway |
+| `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, and the SMB adapter against an in-memory share (the smbj transport itself runs only when `WATTSYNC_SMB_TEST_HOST`, `_SHARE`, `_USER` and `_PASSWORD` name a real share, and says so when they do not) |
 | `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, editor round-tripping, stored-pair serialization, Android backend coverage |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |
 | `:androidApp:lintDebug` | Android lint, including the sources of the modules the app depends on |
@@ -300,6 +315,18 @@ These are documented behaviours, not unknown defects.
   deleted tree — are reported in the debug log and left in place. Nothing sweeps them: a directory can be unreachable
   for a moment while another client is still writing it.
 - Whole files are held in memory during a transfer; streaming is not implemented. Symlinks are skipped.
+- SMB shares are case-insensitive in practice: `A.txt` and `a.txt` are one file, and a rename that changes only the case
+  reads as a delete plus a create. A name a Windows server cannot store — `\ / : * ? " < > |`, a trailing dot or space,
+  `CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, a component past 255 characters — is refused with a message rather than
+  written mangled. Windows servers still cap a path at 260 characters by default; the adapter enforces the protocol's
+  limit, not that one, so a share without `longpath` reports it when the request arrives.
+- SMB has no change feed: a run scans, and the registry says why. `CHANGE_NOTIFY` and SMB3 directory leases are live
+  watches bound to a session, which a scheduled run does not have.
+- An SMB overwrite is staged, not atomic: an interrupted run can leave a parked copy, which the next write repairs, but
+  cannot lose the previous version. A file held open by another client fails with a sharing violation naming the path
+  rather than waiting for it. Symlinks and reparse points are refused or skipped, never followed.
+- Nothing has been verified against a real SMB server in CI: the transport run needs a share named in the environment,
+  because this repository has no SMB server it can start the way it starts MINA SSHD.
 - Runs are serialised per pair, not globally: two different pairs can run at the same time.
 
 **Provider limits**

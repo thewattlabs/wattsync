@@ -72,6 +72,6 @@ an allow-list entry.
 
 ## Reporting a bug
 
-Include the app version or commit, both sides of the pair (local, WebDAV, SFTP, filen, MEGA, Proton Drive), whether a
+Include the app version or commit, both sides of the pair (local, WebDAV, SFTP, SMB, filen, MEGA, Proton Drive), whether a
 vault is involved, and the relevant excerpt of the transfer log or run history. Turn on the debug log only if you need
 it, and redact host names, user names and paths you would rather not publish.

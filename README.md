@@ -2,7 +2,7 @@
 
 wattsync keeps a folder in two places — on your device and on a drive you already use — both in step, without sending
 anything to a server of ours. It is an Android app for two-way sync and one-way backup between local storage and WebDAV,
-SFTP, filen.io, MEGA and Proton Drive, optionally through an encrypted Cryptomator vault.
+SFTP, SMB, filen.io, MEGA and Proton Drive, optionally through an encrypted Cryptomator vault.
 
 There is no wattsync cloud. A sync pair is a private arrangement between you and the storage you already pay for or run.
 
@@ -13,7 +13,8 @@ There is no wattsync cloud. A sync pair is a private arrangement between you and
   both sides untouched.
 - **One-way backup**: the source is copied to the target and never modified. You choose whether deletions travel with it,
   stay behind, or are versioned first.
-- **Any two endpoints you like** — local device folder, WebDAV, SFTP, filen.io, MEGA, Proton Drive — in any combination.
+- **Any two endpoints you like** — local device folder, WebDAV, SFTP, SMB, filen.io, MEGA, Proton Drive — in any
+  combination.
 - **Cryptomator vaults**: point a side at an existing Cryptomator vault, or let wattsync create one, and it syncs the
   decrypted view while storing ciphertext. Vaults created here open in Cryptomator, and Cryptomator's vaults open here.
 - **Scheduled runs** through Android's WorkManager, with the constraints Android offers — connected or unmetered network,
@@ -52,8 +53,9 @@ Moving and deleting files is the part of a sync tool that ruins people's days, s
 Your credentials are stored in the Android Keystore — a device-bound AES-256 key, StrongBox where the device has it —
 scoped per pair and side, and never written to the transfer log, the run history or the debug log. Android backups and
 cleartext traffic are disabled for the app. WebDAV refuses to send credentials over plain `http://`; the app only accepts
-`https://`. SFTP requires a pinned host key. There is no analytics and no crash reporting; every network call the app
-makes is one a pair asked for.
+`https://`. SFTP requires a pinned host key. SMB requires a signed logon unless the pair turns that off on purpose,
+because NTLM without signing can be relayed by a host on the path; SMB1 is not implemented at all. There is no analytics
+and no crash reporting; every network call the app makes is one a pair asked for.
 
 The optional debug log is off by default. When you turn it on it records file paths, server host names and error
 messages — useful, and private to your device unless you share it.
@@ -64,11 +66,16 @@ messages — useful, and private to your device unless you share it.
 - For a MEGA pair: a MEGA account. Login uses the account password once, then the session key MEGA's SDK issues, which is
   kept in the Keystore.
 - For a Proton Drive pair: a Proton account, with two-factor authentication handled at login.
+- For an SMB pair: a share and an account on the server that offers it. The app types the host itself — it does not scan
+  the network for shares — and the share is the first part of the location, `/photos/2024` meaning share `photos`, folder
+  `2024`.
 
 ## Status
 
 Early development. There is no tagged release. Cryptomator vaults and the API clients are tested against published
-specifications, provider reference implementations and recorded servers; the MEGA and Proton Drive adapters have not been
+specifications, provider reference implementations and recorded servers; the SMB backend is measured against an
+in-memory share in the JVM suite and talks to a real server only when a test share is configured
+([SPECS.md](SPECS.md#12-testing-strategy)); the MEGA and Proton Drive adapters have not been
 exercised against real accounts, and no live filen account is used in testing. The app's own screens are covered by unit
 tests and by one on-device flow that drives the pair editor; everything else on the device — notifications, the
 foreground behaviour of a long run, TalkBack — is verified by hand. Treat it accordingly: keep backups, start with a

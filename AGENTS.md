@@ -6,7 +6,7 @@ change that violates them is wrong even if its tests pass.
 ## 1. What this is, and where things live
 
 wattsync is an Android app — Kotlin Multiplatform plus a Rust crypto core — that syncs folders between local storage and
-WebDAV, SFTP, filen.io, MEGA and Proton Drive, optionally through Cryptomator vaults. AGPL-3.0.
+WebDAV, SFTP, SMB, filen.io, MEGA and Proton Drive, optionally through Cryptomator vaults. AGPL-3.0.
 
 | Path | Contents |
 | --- | --- |
@@ -77,7 +77,7 @@ cargo deny --manifest-path crypto-core/Cargo.toml check advisories bans licenses
 ## 5. Where new code goes
 
 - Platform-neutral logic: `core/src/commonMain`. Code both JVM and Android need that depends on JVM-only libraries
-  (JSch, ktor-okhttp, `java.io`): `core/src/jvmSharedMain`. Genuinely platform-specific (NIO vs SAF, XML parser,
+  (JSch, smbj, ktor-okhttp, `java.io`): `core/src/jvmSharedMain`. Genuinely platform-specific (NIO vs SAF, XML parser,
   Keystore): `jvmMain` / `androidMain`.
 - A new backend: implement `spi/Backend.kt`, keep the SPI invariants, add a config type, a UI section
   (`AppViewModel`, `PairRunner`), credential scoping in `SecretStore`, a conformance subclass plus a registry entry, and a

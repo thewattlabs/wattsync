@@ -146,6 +146,9 @@ jobs:
              browseable = yes
           CONF
           sed 's/^ *//' "$conf/smb.conf.raw" > "$conf/smb.conf"
+          # smbpasswd and smbd open their databases inside the directories named above, but neither creates them, so a
+          # missing one surfaces as a tdb that cannot be opened rather than as a configuration error.
+          mkdir -p "$conf"/private "$conf"/lock "$conf"/state "$conf"/cache "$conf"/pid
           # A standalone Samba maps the authenticated name onto a unix account, so the account has to exist as well as
           # the smbpasswd entry, and to own the folder it serves. Both are throwaway: the password is a fixture value.
           sudo useradd --no-create-home --shell /usr/sbin/nologin wattsync 2>/dev/null || true

@@ -3,6 +3,7 @@ package wattsync.core.vault
 import kotlinx.coroutines.test.runTest
 import wattsync.core.local.NioLocalBackend
 import wattsync.core.paths.Paths
+import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.exists
 import java.io.File
@@ -124,4 +125,82 @@ class VaultBackendTest {
         assertEquals(0, vaultBackend.read("empty.txt").size)
         assertEquals(0, vaultBackend.metadata("empty.txt").sizeBytes)
     }
+
+    /**
+     * A directory node with no `d/` directory behind it cannot be listed. Saying so, and naming it,
+     * is the difference between a user seeing "not found" on a folder they can see in Cryptomator
+     * and being told which folder is broken — and it is never read as an empty directory, because a
+     * directory that cannot be read is unknown.
+     */
+    @Test
+    fun aMissingContentDirectoryIsNamedRatherThanListedAsEmpty() = runTest {
+        vaultBackend.createDirectory("docs")
+        vaultBackend.write("docs/report.txt", "secret".encodeToByteArray())
+        inner.delete(contentDirectoryOf("docs"), recursive = true)
+
+        val failure = assertFailsWith<VaultContentDirectoryMissingException> {
+            vaultBackend.list("")
+        }
+
+        assertTrue(failure.message!!.contains("docs"), "the message must name the directory: ${failure.message}")
+    }
+
+    /**
+     * The same damage, repaired where repairing is allowed: a run's write path, not a browse. The
+     * backend here refuses a write into a directory it does not have, which is what WebDAV and SFTP
+     * do — a local folder would have created the parent on the way past and hidden the difference.
+     */
+    @Test
+    fun aWriteRepairsTheMissingContentDirectoryWhenRepairIsAllowed() = runTest {
+        vaultBackend.createDirectory("docs")
+        val dirId = dirIdOf("docs")
+        inner.delete(dirPathOf(dirId), recursive = true)
+
+        val strict = StrictParentBackend(inner)
+        val repairing = VaultBackend(strict, vault(), allowRepair = true)
+        repairing.write("docs/notes.txt", "written anyway".encodeToByteArray())
+
+        assertContentEquals("written anyway".encodeToByteArray(), repairing.read("docs/notes.txt"))
+        assertTrue(inner.exists(dirPathOf(dirId)))
+    }
+
+    @Test
+    fun aWriteDoesNotRepairWhenRepairIsNotAllowed() = runTest {
+        vaultBackend.createDirectory("docs")
+        val dirId = dirIdOf("docs")
+        inner.delete(dirPathOf(dirId), recursive = true)
+
+        val strict = StrictParentBackend(inner)
+        assertFailsWith<BackendException> {
+            VaultBackend(strict, vault()).write("docs/notes.txt", "written anyway".encodeToByteArray())
+        }
+        assertFalse(inner.exists(dirPathOf(dirId)))
+    }
+
+    /** A backend with no implicit `mkdirs` on a write, like every remote one. */
+    private class StrictParentBackend(private val inner: NioLocalBackend) : Backend by inner {
+        override suspend fun write(path: String, content: ByteArray) {
+            val parent = Paths.parent(path)
+            if (parent.isNotEmpty() && !inner.exists(parent)) {
+                throw BackendException("no such directory: $parent")
+            }
+            inner.write(path, content)
+        }
+    }
+
+    private suspend fun vault(): Vault = VaultManager.unlock(inner, crypto, "test-passphrase")
+
+    private suspend fun nodePathOf(cleartextName: String): String {
+        val vault = vault()
+        val encrypted = vault.encryptName("", cleartextName) + Vault.FILE_SUFFIX
+        return Paths.join(vault.dirPath(""), encrypted)
+    }
+
+    private suspend fun dirIdOf(cleartextName: String): String =
+        inner.read(Paths.join(nodePathOf(cleartextName), Vault.DIR_FILE_NAME)).decodeToString()
+
+    private suspend fun contentDirectoryOf(cleartextName: String): String =
+        vault().dirPath(dirIdOf(cleartextName))
+
+    private suspend fun dirPathOf(dirId: String): String = vault().dirPath(dirId)
 }

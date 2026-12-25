@@ -146,8 +146,22 @@ Implemented in `crypto-core`, following the published Cryptomator vault format 8
 - **Vault config**: JWT signed with HS256 over the raw 64-byte vault key.
 - **Refusals**: a format version this build does not implement is refused rather than guessed at; legacy `SIV_CTRMAC`
   vaults are refused.
-- **Creation safety**: `VaultManager.create` refuses when a masterkey, vault config or `d/` directory already exists,
-  and writes the masterkey through a staging name plus a move.
+- **Creation safety**: `VaultManager.create` refuses when a masterkey, a `d/` directory holding ciphertext, or a masterkey
+  already exists, and it orders its writes so that being killed part-way cannot leave a vault the app can neither open
+  nor create. Everything is written under a staging name first; `vault.cryptomator` is promoted next, and the masterkey
+  **last**, because its presence is what `resolve` reads as "a vault is here". A `vault.cryptomator` with no masterkey
+  cannot be opened by anyone — its JWT is signed with a key nobody holds — so the next create replaces it. A create
+  killed after the masterkey is promoted leaves only the root directory unwritten, and the next run writes it.
+- **Repair**: an unfinished create is completed on a run's write path, never on a browse. `VaultBackend` marks a
+  directory whose `dir.c9r` exists but whose `d/` directory does not as a `VaultContentDirectoryMissingException` naming
+  the directory: it is reported rather than listed as empty, because a directory that cannot be read is unknown.
+- **Concurrency**: two clients may hold one vault. The format tolerates it because there is no shared index to disagree
+  about — a directory is a storage directory of one object per child, and a name encrypts to the same bytes for everyone
+  holding the key — so concurrent reads are always safe and concurrent writes to different files are safe. Creating a
+  directory is two writes, so a client writes `dir.c9r` only when none exists and then reads back whatever won, adopting
+  the winner's id rather than writing its children into a directory nothing points at.
+- **The key**: `Vault` holds the raw key, hands it to no one, and wipes it when the backend is closed. `VaultCrypto` is
+  stateless — every call takes the key — so there is no session to leak and no lock state to get stuck in.
 - **Interop**: JVM tests cross-check both directions against `org.cryptomator:cryptofs` — vaults created by Cryptomator
   unlock and read in wattsync, and the reverse, including shortened names and multi-chunk files.
 
@@ -277,6 +291,14 @@ These are documented behaviours, not unknown defects.
 
 - Only Cryptomator `SIV_GCM` vaults; legacy `SIV_CTRMAC` is refused. Legacy filen formats (auth v1, metadata v1, file
   encryption v1/v1.5) are refused.
+- Two clients on one vault is supported but not arbitrated: the same file written on both sides is last-writer-wins, and
+  the format carries no version to detect it with — a content key and header nonce are random per write. A write is
+  guarded by re-reading the target immediately before it replaces anything, which narrows the window and cannot close
+  it. A passphrase changed somewhere else (Cryptomator rewrites `masterkey.cryptomator`) leaves the stored copy stale,
+  which is reported as such rather than as a wrong passphrase.
+- `d/` directories that nothing points at — from a lost directory-creation race, or a delete racing a write into the
+  deleted tree — are reported in the debug log and left in place. Nothing sweeps them: a directory can be unreachable
+  for a moment while another client is still writing it.
 - Whole files are held in memory during a transfer; streaming is not implemented. Symlinks are skipped.
 - Runs are serialised per pair, not globally: two different pairs can run at the same time.
 

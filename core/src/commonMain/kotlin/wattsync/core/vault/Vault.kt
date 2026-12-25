@@ -2,28 +2,49 @@ package wattsync.core.vault
 
 import wattsync.core.spi.BackendException
 
+/**
+ * An unlocked vault: the raw key every operation needs, and the crypto that consumes it.
+ *
+ * The key is held for exactly as long as the vault is, and [close] wipes it. Nothing outside this
+ * class reads it, so a caller cannot keep a copy alive past the close — [rawKey] being a public
+ * property would have made that guarantee impossible to keep.
+ */
 class Vault(
-    val rawKey: ByteArray,
+    private val rawKey: ByteArray,
     private val crypto: VaultCrypto,
     val shorteningThreshold: Int = DEFAULT_SHORTENING_THRESHOLD,
 ) {
 
+    private var closed = false
+
+    /** Wipes the key. Safe to call twice, and the vault refuses to work afterwards. */
+    fun close() {
+        if (closed) return
+        closed = true
+        rawKey.fill(0)
+    }
+
+    private fun key(): ByteArray {
+        check(!closed) { "the vault is closed; it cannot encrypt or decrypt" }
+        return rawKey
+    }
+
     fun dirPath(dirId: String): String {
-        val hash = crypto.hashDirectoryId(rawKey, dirId)
+        val hash = crypto.hashDirectoryId(key(), dirId)
         return "$DATA_DIR/${hash.substring(0, 2)}/${hash.substring(2)}"
     }
 
     fun encryptName(dirId: String, cleartextName: String): String =
-        crypto.encryptName(rawKey, dirId, cleartextName)
+        crypto.encryptName(key(), dirId, cleartextName)
 
     fun decryptName(dirId: String, ciphertextName: String): String =
-        crypto.decryptName(rawKey, dirId, ciphertextName)
+        crypto.decryptName(key(), dirId, ciphertextName)
 
     fun shortenName(ciphertextName: String): String = crypto.shortenName(ciphertextName)
 
-    fun encryptContent(plaintext: ByteArray): ByteArray = crypto.encryptFileContent(rawKey, plaintext)
+    fun encryptContent(plaintext: ByteArray): ByteArray = crypto.encryptFileContent(key(), plaintext)
 
-    fun decryptContent(ciphertext: ByteArray): ByteArray = crypto.decryptFileContent(rawKey, ciphertext)
+    fun decryptContent(ciphertext: ByteArray): ByteArray = crypto.decryptFileContent(key(), ciphertext)
 
     fun newDirId(): String {
         val bytes = crypto.randomBytes(16)

@@ -24,9 +24,12 @@ import wattsync.core.proton.drive.ProtonDriveTransport
 import wattsync.core.proton.drive.openDrive
 import wattsync.app.proton.ProtonBuildIdentity
 import wattsync.core.spi.Backend
+import wattsync.core.spi.NotFoundException
 import wattsync.core.vault.JniVaultCrypto
+import wattsync.core.vault.StaleVaultPassphraseException
 import wattsync.core.vault.VaultBackend
 import wattsync.core.vault.VaultManager
+import wattsync.core.vault.VaultUnlockException
 import wattsync.core.webdav.WebDavBackend
 
 /**
@@ -91,17 +94,53 @@ class BackendFactory(private val services: AppServices) {
             val inner = create(pair, endpoint, side, credentials, closeables)
             val vaulted = if (side == PairRunner.SOURCE_SIDE) pair.sourceVault else pair.targetVault
             if (!vaulted) return OpenedBackend(inner, closeables.toList())
-            val vault = VaultManager.resolve(
-                inner,
-                JniVaultCrypto(),
-                vaultPassphrase ?: services.secrets.get(vaultSecretKey(pair.id, side)),
-                createIfMissing = allowVaultCreation && pair.vaultMode == VaultMode.CREATE_NEW,
-            )
-            return OpenedBackend(VaultBackend(inner, vault), closeables.toList())
+            val stored = services.secrets.get(vaultSecretKey(pair.id, side))
+            val vault = try {
+                VaultManager.resolve(
+                    inner,
+                    JniVaultCrypto(),
+                    vaultPassphrase ?: stored,
+                    createIfMissing = allowVaultCreation && pair.vaultMode == VaultMode.CREATE_NEW,
+                    repair = allowVaultCreation,
+                )
+            } catch (e: VaultUnlockException) {
+                throw unlockFailure(side, vaultPassphrase, stored, e)
+            } catch (e: NotFoundException) {
+                if (pair.vaultMode != VaultMode.CREATE_NEW) throw e
+                throw NotFoundException(
+                    "this pair creates its vault on the first run; until then there is nothing at this " +
+                        "location to browse",
+                    e,
+                )
+            }
+            val vaultBackend = VaultBackend(inner, vault, allowRepair = allowVaultCreation)
+            closeables.add { vaultBackend.close() }
+            return OpenedBackend(vaultBackend, closeables.toList())
         } catch (e: Exception) {
             closeables.forEach { close -> runCatching { close() } }
             throw e
         }
+    }
+
+    /**
+     * A passphrase that does not open the vault is one of two things, and they need different
+     * answers. If the user just typed it, they mistyped it. If it came out of the Keystore, it was
+     * right when it was saved and the vault has moved on — Cryptomator rewrites the masterkey when
+     * the passphrase changes anywhere else — so saying "wrong passphrase" would send them looking
+     * for a typo that does not exist.
+     */
+    private fun unlockFailure(
+        side: String,
+        offered: String?,
+        stored: String?,
+        failure: VaultUnlockException,
+    ): Exception {
+        if (offered != null || stored == null) return failure
+        return StaleVaultPassphraseException(
+            "the passphrase saved for the ${side} vault of this pair no longer unlocks it; " +
+                "it was probably changed somewhere else, so enter it again",
+            failure,
+        )
     }
 
     private suspend fun create(

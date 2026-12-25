@@ -1,5 +1,6 @@
 package wattsync.core.vault
 
+import kotlinx.coroutines.CancellationException
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
@@ -9,14 +10,35 @@ import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.exists
 import wattsync.core.spi.metadataOrNull
 
-class VaultBackend(private val inner: Backend, private val vault: Vault) : Backend {
+/**
+ * A decrypted view of any backend, and the only place encryption lives.
+ *
+ * Two readers can share one vault — a desktop client and a scheduled run, or two pairs — because
+ * the format has no shared index to disagree about: a directory is a storage directory of one
+ * object per child, and a name encrypts to the same bytes for everyone holding the key. That
+ * tolerance is why nothing here takes a lock. It is also why the two writes that create a directory
+ * have to be done in an order a second client can lose honestly: see [resolveDir].
+ */
+class VaultBackend(
+    private val inner: Backend,
+    private val vault: Vault,
+    private val allowRepair: Boolean = false,
+) : Backend {
 
     private data class ResolvedDir(val cipherPath: String, val dirId: String)
+
+    /** Wipes the vault key. The backend must not be used afterwards. */
+    fun close() = vault.close()
+
+    /** The `d/` directories nothing in this vault points at. Reported, never removed. */
+    suspend fun unreachableDataDirectories(): List<String> =
+        VaultDiagnostics.unreachableDataDirectories(inner, vault)
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
         val resolved = resolveDir(normalized, create = false)
             ?: throw NotFoundException("not found: ${path.ifEmpty { "/" }}")
+        requireContentDirectory(normalized, resolved)
         val out = mutableListOf<FileEntry>()
         listInto(normalized, resolved, out)
         return out
@@ -37,7 +59,9 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
                         inner.exists(Paths.join(child.path, Vault.DIR_FILE_NAME)) -> {
                             out.add(FileEntry(cleartextPath, true, null, child.modifiedAtEpochMillis, null))
                             val subDirId = inner.read(Paths.join(child.path, Vault.DIR_FILE_NAME)).decodeToString()
-                            listInto(cleartextPath, ResolvedDir(vault.dirPath(subDirId), subDirId), out)
+                            val contentPath = vault.dirPath(subDirId)
+                            requireContentDirectory(cleartextPath, ResolvedDir(contentPath, subDirId))
+                            listInto(cleartextPath, ResolvedDir(contentPath, subDirId), out)
                         }
                         inner.exists(Paths.join(child.path, Vault.CONTENTS_FILE_NAME)) -> {
                             val meta = inner.metadata(Paths.join(child.path, Vault.CONTENTS_FILE_NAME))
@@ -60,7 +84,9 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
                     val cleartextPath = Paths.join(cleartextDir, cleartextName)
                     out.add(FileEntry(cleartextPath, true, null, child.modifiedAtEpochMillis, null))
                     val subDirId = inner.read(Paths.join(child.path, Vault.DIR_FILE_NAME)).decodeToString()
-                    listInto(cleartextPath, ResolvedDir(vault.dirPath(subDirId), subDirId), out)
+                    val contentPath = vault.dirPath(subDirId)
+                    requireContentDirectory(cleartextPath, ResolvedDir(contentPath, subDirId))
+                    listInto(cleartextPath, ResolvedDir(contentPath, subDirId), out)
                 }
                 !child.isDirectory && name.endsWith(Vault.FILE_SUFFIX) -> {
                     val cleartextName = vault.decryptName(resolved.dirId, name.removeSuffix(Vault.FILE_SUFFIX))
@@ -222,6 +248,15 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
         }
     }
 
+    /**
+     * Resolves a cleartext directory to the storage directory holding its children.
+     *
+     * Creating one is two writes — the node that holds `dir.c9r`, and the `d/` directory the id in
+     * that file points at — and a second client can be doing the same thing at the same time. So a
+     * create here never overwrites a `dir.c9r` that exists: it writes one only when none is there,
+     * then reads back whatever won. A client that lost therefore adopts the winner's id instead of
+     * writing its children into a directory nobody will ever reference again.
+     */
     private suspend fun resolveDir(cleartextDir: String, create: Boolean): ResolvedDir? {
         val normalized = Paths.normalize(cleartextDir)
         var cipherPath = vault.dirPath("")
@@ -239,21 +274,58 @@ class VaultBackend(private val inner: Backend, private val vault: Vault) : Backe
                 }
                 dirId = inner.read(Paths.join(nodePath, Vault.DIR_FILE_NAME)).decodeToString()
                 cipherPath = vault.dirPath(dirId)
-            } else if (create) {
-                val newDirId = vault.newDirId()
-                inner.createDirectory(nodePath)
-                if (shortened) {
-                    inner.write(Paths.join(nodePath, Vault.INFLATED_FILE_NAME), encryptedName.encodeToByteArray())
+                if (create && allowRepair && inner.metadataOrNull(cipherPath) == null) {
+                    inner.createDirectory(cipherPath)
                 }
-                inner.write(Paths.join(nodePath, Vault.DIR_FILE_NAME), newDirId.encodeToByteArray())
-                cipherPath = vault.dirPath(newDirId)
-                inner.createDirectory(cipherPath)
-                dirId = newDirId
+            } else if (create) {
+                val proposed = vault.newDirId()
+                val created = createDirectoryToleratingRace(nodePath)
+                if (shortened) {
+                    val nameFile = Paths.join(nodePath, Vault.INFLATED_FILE_NAME)
+                    if (inner.metadataOrNull(nameFile) == null) {
+                        inner.write(nameFile, encryptedName.encodeToByteArray())
+                    }
+                }
+                val dirFile = Paths.join(nodePath, Vault.DIR_FILE_NAME)
+                if (inner.metadataOrNull(dirFile) == null) {
+                    inner.write(dirFile, proposed.encodeToByteArray())
+                }
+                val adopted = inner.read(dirFile).decodeToString()
+                val adoptedPath = vault.dirPath(adopted)
+                if (inner.metadataOrNull(adoptedPath) == null && (created || allowRepair)) {
+                    inner.createDirectory(adoptedPath)
+                }
+                cipherPath = adoptedPath
+                dirId = adopted
             } else {
                 return null
             }
         }
         return ResolvedDir(cipherPath, dirId)
+    }
+
+    private suspend fun createDirectoryToleratingRace(nodePath: String): Boolean =
+        try {
+            inner.createDirectory(nodePath)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (inner.metadataOrNull(nodePath) == null) throw e
+            false
+        }
+
+    /**
+     * A directory whose `d/` directory is absent cannot be listed, and an unlistable directory is
+     * unknown rather than empty. Naming it here is the difference between a user seeing "not found"
+     * on a folder they can see in Cryptomator and a message that says which one is broken and why.
+     */
+    private suspend fun requireContentDirectory(cleartextDir: String, resolved: ResolvedDir) {
+        if (inner.metadataOrNull(resolved.cipherPath) != null) return
+        throw VaultContentDirectoryMissingException(
+            "the vault directory \"${cleartextDir.ifEmpty { "/" }}\" exists but its content directory is " +
+                "missing; another client may have stopped while creating it, so it cannot be listed",
+        )
     }
 
     private fun nodePath(resolved: ResolvedDir, cleartextName: String): String {

@@ -23,6 +23,7 @@ import wattsync.core.state.FileState
 import wattsync.core.state.InMemoryChangeCursorStore
 import wattsync.core.state.PairSide
 import wattsync.core.state.SyncStateStore
+import wattsync.core.vault.VaultBackend
 
 data class TwoWayRunSummary(
     val scannedFiles: Int = 0,
@@ -113,6 +114,7 @@ class TwoWaySyncEngine(
             )
             val summary = runChanges(run, pair, source, target, previous, pages.first, pages.second)
             finishCursors(pair, summary, pages)
+            reportUnreachableDataOnBothSides(pair, source, target)
             return summary
         }
 
@@ -122,7 +124,39 @@ class TwoWaySyncEngine(
         } else {
             forgetCursors(pair)
         }
+        reportUnreachableDataOnBothSides(pair, source, target)
         return summary
+    }
+
+    /**
+     * Names vault data directories nothing points at, when the user asked for a debug log.
+     *
+     * Only then: the check walks the whole `d/` tree and reads a `dir.c9r` per directory, which is a
+     * second scan of the vault and not something a scheduled run should pay for silently.
+     */
+    private suspend fun reportUnreachableDataOnBothSides(pair: SyncPair, source: Backend, target: Backend) {
+        if (debugLog === NoOpDebugLog) return
+        reportUnreachableData(pair, source, "source")
+        reportUnreachableData(pair, target, "target")
+    }
+
+    private suspend fun reportUnreachableData(pair: SyncPair, backend: Backend, side: String) {
+        val vault = backend as? VaultBackend ?: return
+        val unreachable = try {
+            vault.unreachableDataDirectories()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugLog.warn(TWO_WAY_TAG, "pair ${pair.id}: could not check the $side vault for unreachable data", e)
+            return
+        }
+        if (unreachable.isNotEmpty()) {
+            debugLog.warn(
+                TWO_WAY_TAG,
+                "pair ${pair.id}: the $side vault holds ${unreachable.size} data directories nothing points " +
+                    "at (first: ${unreachable.first()}); left in place rather than deleted",
+            )
+        }
     }
 
     /**
@@ -598,6 +632,34 @@ class TwoWaySyncEngine(
             return FileState(true, hash, metadata.sizeBytes, metadata.modifiedAtEpochMillis)
         }
 
+        /**
+         * Whether a path changed on the other side between this run reading it and writing over it.
+         *
+         * Nothing in the vault format can answer this: the content key and header nonce are random
+         * per write, so two ciphertexts of one path carry no version to compare. The only evidence
+         * left is what the storage layer reports — size and modification time — and it has to be
+         * read as late as possible, which is why this runs after the staging write rather than
+         * during the scan. It narrows the window; it cannot close it.
+         *
+         * A backend that cannot answer says no. A false conflict would stop a transfer that had
+         * nothing wrong with it, and the caller's own read is the better evidence in that case.
+         */
+        private suspend fun movedSince(backend: Backend, path: String, expected: FileState?): Boolean {
+            val now = try {
+                backend.metadataOrNull(path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return false
+            }
+            if (expected == null || !expected.exists) return now != null
+            if (now == null || now.isDirectory) return true
+            if (now.sizeBytes != expected.sizeBytes) return true
+            val expectedAt = expected.modifiedAtEpochMillis
+            val nowAt = now.modifiedAtEpochMillis
+            return expectedAt != null && nowAt != null && expectedAt != nowAt
+        }
+
         private fun reusableHash(sizeBytes: Long, modifiedAt: Long?, baseline: FileState?): Boolean =
             baseline != null &&
                 baseline.exists &&
@@ -620,6 +682,7 @@ class TwoWaySyncEngine(
 
         suspend fun apply(path: String, decision: Decision) {
             if (decision.conflict && decision.note != null) logConflict(path, decision.note)
+            var movedUnderUs = false
             when (decision.kind) {
                 DecisionKind.UNCHANGED -> {
                     if (decision.repairBaseline && decision.sNow != null && decision.tNow != null) {
@@ -628,8 +691,10 @@ class TwoWaySyncEngine(
                     summary = summary.copy(unchangedFiles = summary.unchangedFiles + 1)
                 }
                 DecisionKind.DROP_BASELINE -> stateStore.remove(pair.id, path)
-                DecisionKind.COPY_TO_TARGET -> applySourceSide(path, decision.sNow, decision.tNow)
-                DecisionKind.COPY_TO_SOURCE -> applyTargetSide(path, decision.sNow, decision.tNow)
+                DecisionKind.COPY_TO_TARGET ->
+                    if (!applySourceSide(path, decision.sNow, decision.tNow)) movedUnderUs = true
+                DecisionKind.COPY_TO_SOURCE ->
+                    if (!applyTargetSide(path, decision.sNow, decision.tNow)) movedUnderUs = true
                 DecisionKind.DELETE_ON_TARGET -> propagateDelete(path, decision.tNow, target, Side.TARGET)
                 DecisionKind.DELETE_ON_SOURCE -> propagateDelete(path, decision.sNow, source, Side.SOURCE)
                 DecisionKind.KEEP_TARGET -> {
@@ -646,7 +711,9 @@ class TwoWaySyncEngine(
                 DecisionKind.KEEP_BOTH -> keepBoth(path, decision)
                 DecisionKind.MANUAL -> manualSkip(path, decision.reason ?: "manual conflict resolution required")
             }
-            if (decision.conflict) summary = summary.copy(conflictFiles = summary.conflictFiles + 1)
+            if (decision.conflict || movedUnderUs) {
+                summary = summary.copy(conflictFiles = summary.conflictFiles + 1)
+            }
         }
 
         private suspend fun keepBoth(path: String, decision: Decision) {
@@ -685,10 +752,10 @@ class TwoWaySyncEngine(
             }
         }
 
-        suspend fun applySourceSide(path: String, sNow: FileState?, tNow: FileState?) {
+        suspend fun applySourceSide(path: String, sNow: FileState?, tNow: FileState?): Boolean {
             if (sNow == null) {
                 propagateDelete(path, tNow, target, Side.TARGET)
-                return
+                return true
             }
             val actionStart = clock.now()
             try {
@@ -696,6 +763,19 @@ class TwoWaySyncEngine(
                 val hash = hasher.sha256Hex(bytes)
                 val tempPath = SyncPaths.tempPath(path)
                 target.write(tempPath, bytes)
+                if (movedSince(target, path, tNow)) {
+                    cleanupTemp(path, target)
+                    log(
+                        TransferDirection.CONFLICT,
+                        path,
+                        bytes.size.toLong(),
+                        hash,
+                        TransferResult.FAILED,
+                        "the target changed after this run read it; wrote nothing so neither version is lost",
+                        actionStart,
+                    )
+                    return false
+                }
                 target.move(tempPath, path)
                 stateStore.put(
                     pair.id,
@@ -708,6 +788,7 @@ class TwoWaySyncEngine(
                     uploadedFiles = summary.uploadedFiles + 1,
                     uploadedBytes = summary.uploadedBytes + bytes.size,
                 )
+                return true
             } catch (e: CancellationException) {
                 cleanupTemp(path, target)
                 throw e
@@ -723,13 +804,14 @@ class TwoWaySyncEngine(
                     actionStart,
                 )
                 summary = summary.copy(failedFiles = summary.failedFiles + 1)
+                return true
             }
         }
 
-        suspend fun applyTargetSide(path: String, sNow: FileState?, tNow: FileState?) {
+        suspend fun applyTargetSide(path: String, sNow: FileState?, tNow: FileState?): Boolean {
             if (tNow == null) {
                 propagateDelete(path, sNow, source, Side.SOURCE)
-                return
+                return true
             }
             val actionStart = clock.now()
             try {
@@ -737,6 +819,19 @@ class TwoWaySyncEngine(
                 val hash = hasher.sha256Hex(bytes)
                 val tempPath = SyncPaths.tempPath(path)
                 source.write(tempPath, bytes)
+                if (movedSince(source, path, sNow)) {
+                    cleanupTemp(path, source)
+                    log(
+                        TransferDirection.CONFLICT,
+                        path,
+                        bytes.size.toLong(),
+                        hash,
+                        TransferResult.FAILED,
+                        "the source changed after this run read it; wrote nothing so neither version is lost",
+                        actionStart,
+                    )
+                    return false
+                }
                 source.move(tempPath, path)
                 stateStore.put(
                     pair.id,
@@ -749,6 +844,7 @@ class TwoWaySyncEngine(
                     downloadedFiles = summary.downloadedFiles + 1,
                     downloadedBytes = summary.downloadedBytes + bytes.size,
                 )
+                return true
             } catch (e: CancellationException) {
                 cleanupTemp(path, source)
                 throw e
@@ -764,6 +860,7 @@ class TwoWaySyncEngine(
                     actionStart,
                 )
                 summary = summary.copy(failedFiles = summary.failedFiles + 1)
+                return true
             }
         }
 

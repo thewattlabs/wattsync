@@ -42,6 +42,10 @@ Moving and deleting files is the part of a sync tool that ruins people's days, s
   deletions go to the trash, not to permanent delete.
 - **One run per pair.** A manual run and a scheduled run cannot interleave.
 - **Retries never guess.** A request whose answer was lost is repeated only when repeating it is harmless.
+- **A vault open elsewhere is not arbitrated.** Reading a vault in two places at once — a laptop and a phone, say — is
+  safe, and so is writing different files. Writing the *same* file on both sides at the same moment is last-writer-wins:
+  the vault format carries no version to compare, so wattsync re-reads the file just before replacing it and otherwise
+  leaves it to the next run, whose conflict policy applies. It does not lock a vault.
 
 ## Privacy and credentials
 

@@ -13,6 +13,8 @@ import wattsync.core.model.EndpointRef
 import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
+import wattsync.core.spi.Backend
+import wattsync.core.spi.ChangeFeed
 import wattsync.core.state.InMemorySyncStateStore
 import wattsync.core.test.FakeBackend
 import kotlin.test.BeforeTest
@@ -335,5 +337,56 @@ class TwoWaySyncEngineTest {
         val summary = engine.run(encrypted, source, target)
         assertEquals(1, summary.uploadedFiles)
         assertTrue(target.files.containsKey("a.txt"))
+    }
+
+    /**
+     * The vault format cannot say "this file changed since you read it": a content key and a header
+     * nonce are random per write, so two ciphertexts of one path carry no version to compare. What is
+     * left is the metadata the storage layer reports, read as late as the write allows. When it moved
+     * the file is left alone, so the next run sees both sides changed and applies the conflict
+     * policy — better than one version disappearing with nothing said.
+     */
+    @Test
+    fun aTargetChangedDuringTheWriteIsLeftAloneInsteadOfOverwritten() = runTest {
+        source.files["a.txt"] = "from-source".encodeToByteArray()
+        target.files["a.txt"] = "older".encodeToByteArray()
+        val racing = RacingTarget(target) { target.write("a.txt", "changed elsewhere".encodeToByteArray()) }
+
+        val summary = engine.run(pair, source, racing)
+
+        assertEquals("changed elsewhere", target.files["a.txt"]!!.decodeToString())
+        assertEquals(0, summary.uploadedFiles)
+        assertEquals(1, summary.conflictFiles)
+    }
+
+    @Test
+    fun anUndisturbedWriteStillLands() = runTest {
+        source.files["a.txt"] = "from-source".encodeToByteArray()
+        val quiet = RacingTarget(target) { }
+
+        val summary = engine.run(pair, source, quiet)
+
+        assertEquals("from-source", target.files["a.txt"]!!.decodeToString())
+        assertEquals(1, summary.uploadedFiles)
+        assertEquals(0, summary.conflictFiles)
+    }
+
+    /** Lets another client act while this run is staging its write. */
+    private class RacingTarget(
+        private val inner: FakeBackend,
+        private val race: suspend () -> Unit,
+    ) : Backend by inner {
+
+        private var raced = false
+
+        override val changeFeed: ChangeFeed? get() = null
+
+        override suspend fun write(path: String, content: ByteArray) {
+            if (!raced) {
+                raced = true
+                race()
+            }
+            inner.write(path, content)
+        }
     }
 }

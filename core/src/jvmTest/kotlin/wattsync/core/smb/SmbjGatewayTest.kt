@@ -82,7 +82,11 @@ class SmbjGatewayTest {
             backend.delete(folder, recursive = true)
             assertFailsWith<NotFoundException> { backend.metadata(folder) }
         } finally {
-            runCatching { backend.delete(folder, recursive = true) }
+            try {
+                backend.delete(folder, recursive = true)
+            } catch (cleanup: Exception) {
+                // The probe above may already have deleted it; the folder is scratch either way.
+            }
             backend.close()
         }
     }

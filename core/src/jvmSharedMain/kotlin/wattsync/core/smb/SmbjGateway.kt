@@ -148,7 +148,7 @@ class SmbjGateway(private val config: SmbConfig) : SmbGateway {
                 null,
                 SMB2ShareAccess.ALL,
                 SMB2CreateDisposition.FILE_OVERWRITE_IF,
-                setOf(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE, SMB2CreateOptions.FILE_SYNCHRONOUS_IO_NONALERT),
+                setOf(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
             ).use { file ->
                 file.outputStream.use { it.write(content) }
             }

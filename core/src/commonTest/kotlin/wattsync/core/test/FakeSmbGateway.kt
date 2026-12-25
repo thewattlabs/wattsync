@@ -62,7 +62,7 @@ class FakeSmbGateway(private val caseInsensitive: Boolean = true) : SmbGateway {
         var current = ""
         for (segment in normalized.split('/').filter { it.isNotEmpty() }) {
             current = if (current.isEmpty()) segment else "$current/$segment"
-            nodes.getOrPut(key(current)) { Node(current, isDirectory = true) }
+            if (!nodes.containsKey(key(current))) nodes[key(current)] = Node(current, isDirectory = true)
         }
     }
 
@@ -247,7 +247,7 @@ class FakeSmbGateway(private val caseInsensitive: Boolean = true) : SmbGateway {
     private fun ensureAncestors(path: String) {
         var current = parentOf(path)
         while (current.isNotEmpty()) {
-            nodes.getOrPut(key(current)) { Node(current, isDirectory = true) }
+            if (!nodes.containsKey(key(current))) nodes[key(current)] = Node(current, isDirectory = true)
             current = parentOf(current)
         }
     }

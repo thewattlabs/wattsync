@@ -12,16 +12,28 @@ fun defaultEndpoint(type: BackendType) = StoredEndpoint(
         BackendType.FILEN_IO -> "filen.io"
         else -> ""
     },
-    rootPath = if (type == BackendType.FILEN_IO || type == BackendType.SFTP) "/" else "",
+    rootPath = when (type) {
+        BackendType.FILEN_IO, BackendType.SFTP -> "/"
+        // An SMB location starts with the share, so there is nothing honest to prefill: "/" would name no share and
+        // the editor has to say so before the pair can be saved.
+        else -> ""
+    },
+    port = when (type) {
+        BackendType.SMB -> 445
+        else -> 22
+    },
 )
 
 fun StoredEndpoint.requiresCredentialInput(): Boolean = when (type) {
     BackendType.LOCAL -> false
     BackendType.WEBDAV -> username != null
-    BackendType.FILEN_IO, BackendType.SFTP, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> true
+    BackendType.FILEN_IO, BackendType.SFTP, BackendType.SMB, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> true
 }
 
 fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput()
+
+/** Whether this backend is reached on a port the user may change, so the editor shows the field and checks it. */
+fun BackendType.hasPort(): Boolean = this == BackendType.SFTP || this == BackendType.SMB
 
 /**
  * Whether signing in needs a code only a person can supply.
@@ -31,15 +43,16 @@ fun StoredEndpoint.requiresSavedCredentials(): Boolean = requiresCredentialInput
  */
 fun StoredEndpoint.requiresInteractiveCode(): Boolean = when (type) {
     BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> true
-    BackendType.LOCAL, BackendType.WEBDAV, BackendType.SFTP -> false
+    // SMB signs in with a password and a domain, asks for no second factor, so a scheduled run may use it.
+    BackendType.LOCAL, BackendType.WEBDAV, BackendType.SFTP, BackendType.SMB -> false
 }
 
 fun endpointError(endpoint: StoredEndpoint): Int? {
     if (endpoint.rootPath.split('/', '\\').any { it == ".." }) {
         return R.string.endpoint_root_error
     }
-    if (endpoint.type == BackendType.SFTP && endpoint.port !in 1..65535) {
-        return R.string.endpoint_sftp_port_error
+    if (endpoint.type.hasPort() && endpoint.port !in 1..65535) {
+        return R.string.endpoint_port_error
     }
     return when (endpoint.type) {
         BackendType.LOCAL -> if (endpoint.location.isBlank()) R.string.endpoint_pick_folder else null
@@ -64,6 +77,12 @@ fun endpointError(endpoint: StoredEndpoint): Int? {
         } else {
             null
         }
+        BackendType.SMB -> when {
+            endpoint.location.isBlank() -> R.string.endpoint_smb_host_error
+            endpoint.rootPath.isBlank() -> R.string.endpoint_smb_share_error
+            endpoint.username.isNullOrBlank() -> R.string.endpoint_smb_username_error
+            else -> null
+        }
         BackendType.SFTP -> {
             val fingerprint = endpoint.hostKeyFingerprint
                 ?.replace(":", "")
@@ -81,8 +100,8 @@ fun endpointError(endpoint: StoredEndpoint): Int? {
 }
 
 fun portError(port: String): Int? {
-    val value = port.trim().toIntOrNull() ?: return R.string.endpoint_sftp_port_error
-    return if (value in 1..65535) null else R.string.endpoint_sftp_port_error
+    val value = port.trim().toIntOrNull() ?: return R.string.endpoint_port_error
+    return if (value in 1..65535) null else R.string.endpoint_port_error
 }
 
 fun credentialsError(
@@ -96,6 +115,8 @@ fun credentialsError(
     return when (endpoint.type) {
         BackendType.LOCAL, BackendType.WEBDAV -> null
         BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE ->
+            if (password.isBlank()) text(R.string.cred_password_required, sideName) else null
+        BackendType.SMB ->
             if (password.isBlank()) text(R.string.cred_password_required, sideName) else null
         BackendType.SFTP -> when (endpoint.authMode) {
             SftpAuthMode.PASSWORD ->

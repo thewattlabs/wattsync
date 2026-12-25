@@ -93,6 +93,7 @@
     <string name="endpoint_type_webdav">WebDAV</string>
     <string name="endpoint_type_filen">filen.io</string>
     <string name="endpoint_type_sftp">SFTP</string>
+    <string name="endpoint_type_smb">SMB</string>
     <string name="endpoint_type_mega">MEGA</string>
     <string name="endpoint_type_proton">Proton Drive</string>
     <string name="endpoint_pick_folder">Choose a folder</string>
@@ -113,8 +114,8 @@
     <string name="endpoint_proton_experimental">Proton Drive through this app\'s own client. Experimental: it has not been run against a real account yet.</string>
     <string name="endpoint_sftp_host">Server</string>
     <string name="endpoint_sftp_host_error">Enter the server name.</string>
-    <string name="endpoint_sftp_port">Port</string>
-    <string name="endpoint_sftp_port_error">The port must be a number between 1 and 65535.</string>
+    <string name="endpoint_port">Port</string>
+    <string name="endpoint_port_error">The port must be a number between 1 and 65535.</string>
     <string name="endpoint_sftp_username">Username</string>
     <string name="endpoint_sftp_username_error">Enter the username.</string>
     <string name="endpoint_sftp_root">Folder on the server</string>
@@ -123,6 +124,14 @@
     <string name="endpoint_sftp_fingerprint_help">The server is refused unless its key matches this. Fetch it to see what the server presents, then compare it with the key your server administrator published — a key fetched over an untrusted network proves only what that network showed you.</string>
     <string name="endpoint_sftp_fetch_ok">Fetched %1$s. Compare it before saving.</string>
     <string name="endpoint_sftp_fetch_failed">Could not reach the server: %1$s</string>
+    <string name="endpoint_smb_host">Server</string>
+    <string name="endpoint_smb_host_error">Enter the server name or address.</string>
+    <string name="endpoint_smb_share">Share and folder</string>
+    <string name="endpoint_smb_share_error">Start with the share, for example photos or photos/2024.</string>
+    <string name="endpoint_smb_share_help">The first part names the share, the rest is the folder inside it. An SMB share is not case-sensitive, so two names that differ only in capitals are one file.</string>
+    <string name="endpoint_smb_domain">Workgroup or domain</string>
+    <string name="endpoint_smb_username">Username</string>
+    <string name="endpoint_smb_username_error">Enter the username.</string>
     <string name="endpoint_auth">Sign in with</string>
     <string name="endpoint_auth_password">Password</string>
     <string name="endpoint_auth_key">Private key</string>

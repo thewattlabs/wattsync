@@ -17,6 +17,8 @@ data class BackendPreset(
     val location: String = "",
     val rootPath: String = "",
     val username: String? = null,
+    /** The SMB workgroup or domain, when the account is a domain account. Not a secret, so a preset keeps it. */
+    val domain: String? = null,
     val port: Int = 22,
     val hostKeyFingerprint: String? = null,
     val authMode: SftpAuthMode = SftpAuthMode.PASSWORD,

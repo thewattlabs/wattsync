@@ -32,6 +32,7 @@ import wattsync.app.StoredEndpoint
 import wattsync.app.credentialsError
 import wattsync.app.endpointError
 import wattsync.app.intervalError
+import wattsync.app.hasPort
 import wattsync.app.portError
 import wattsync.app.requiresCredentialInput
 import wattsync.app.requiresInteractiveCode
@@ -77,8 +78,8 @@ fun PairEditorScreen(
 
     val sourceProblem = endpointError(state.source)
     val targetProblem = endpointError(state.target)
-    val sourcePortProblem = if (state.source.type == BackendType.SFTP) portError(state.sourcePortText) else null
-    val targetPortProblem = if (state.target.type == BackendType.SFTP) portError(state.targetPortText) else null
+    val sourcePortProblem = if (state.source.type.hasPort()) portError(state.sourcePortText) else null
+    val targetPortProblem = if (state.target.type.hasPort()) portError(state.targetPortText) else null
     val intervalProblem = if (state.scheduleEnabled) intervalError(state.intervalText) else null
     val scheduleNeedsSaved = state.scheduleEnabled &&
         (state.source.requiresCredentialInput() || state.target.requiresCredentialInput())
@@ -501,6 +502,12 @@ private fun CredentialFields(
                     supporting = stringResource(R.string.cred_2fa_help),
                 )
             }
+            BackendType.SMB -> SecretField(
+                state = state.password,
+                label = stringResource(R.string.cred_password, side),
+                error = message,
+                onFocusLost = onBlur,
+            )
             BackendType.SFTP -> when (endpoint.authMode) {
                 SftpAuthMode.PASSWORD -> SecretField(
                     state = state.password,

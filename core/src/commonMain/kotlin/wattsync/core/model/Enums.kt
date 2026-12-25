@@ -5,6 +5,7 @@ enum class BackendType {
     WEBDAV,
     FILEN_IO,
     SFTP,
+    SMB,
     MEGA_IO,
     PROTON_DRIVE,
 }

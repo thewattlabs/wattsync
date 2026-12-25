@@ -37,6 +37,20 @@ class EndpointValidationTest {
         authMode = authMode,
     )
 
+    private fun smb(
+        host: String = "fileserver.local",
+        share: String = "/photos/2024",
+        username: String? = "wattsy",
+        domain: String? = "WORKGROUP",
+    ) = StoredEndpoint(
+        type = BackendType.SMB,
+        location = host,
+        rootPath = share,
+        username = username,
+        domain = domain,
+        port = 445,
+    )
+
     @Test
     fun localEndpointRequiresAPickedFolder() {
         assertEquals(R.string.endpoint_pick_folder, endpointError(StoredEndpoint()))
@@ -101,15 +115,26 @@ class EndpointValidationTest {
     }
 
     @Test
+    fun smbRequiresAServerAShareAndAUsername() {
+        assertNull(endpointError(smb()))
+        assertEquals(R.string.endpoint_smb_host_error, endpointError(smb(host = "")))
+        assertEquals(R.string.endpoint_smb_share_error, endpointError(smb(share = "")))
+        assertEquals(R.string.endpoint_smb_username_error, endpointError(smb(username = null)))
+        assertEquals(R.string.endpoint_smb_username_error, endpointError(smb(username = "  ")))
+        assertEquals(R.string.endpoint_port_error, endpointError(smb().copy(port = 0)))
+        assertEquals(R.string.endpoint_root_error, endpointError(smb(share = "/photos/../../etc")))
+    }
+
+    @Test
     fun sftpPortMustBeInRange() {
         assertNull(portError("22"))
         assertNull(portError("1"))
         assertNull(portError("65535"))
-        assertEquals(R.string.endpoint_sftp_port_error, portError("0"))
-        assertEquals(R.string.endpoint_sftp_port_error, portError("65536"))
-        assertEquals(R.string.endpoint_sftp_port_error, portError(""))
-        assertEquals(R.string.endpoint_sftp_port_error, portError("ssh"))
-        assertEquals(R.string.endpoint_sftp_port_error, endpointError(sftp().copy(port = 70000)))
+        assertEquals(R.string.endpoint_port_error, portError("0"))
+        assertEquals(R.string.endpoint_port_error, portError("65536"))
+        assertEquals(R.string.endpoint_port_error, portError(""))
+        assertEquals(R.string.endpoint_port_error, portError("ssh"))
+        assertEquals(R.string.endpoint_port_error, endpointError(sftp().copy(port = 70000)))
     }
 
     @Test
@@ -131,6 +156,7 @@ class EndpointValidationTest {
         assertTrue(webdav().requiresCredentialInput())
         assertTrue(filen().requiresCredentialInput())
         assertTrue(sftp().requiresCredentialInput())
+        assertTrue(smb().requiresCredentialInput())
         assertTrue(mega().requiresCredentialInput())
     }
 
@@ -139,6 +165,7 @@ class EndpointValidationTest {
         assertFalse(StoredEndpoint(type = BackendType.LOCAL).requiresInteractiveCode())
         assertFalse(webdav().requiresInteractiveCode())
         assertFalse(sftp().requiresInteractiveCode())
+        assertFalse(smb().requiresInteractiveCode())
         assertTrue(filen().requiresInteractiveCode())
         assertTrue(mega().requiresInteractiveCode())
         assertTrue(
@@ -174,6 +201,16 @@ class EndpointValidationTest {
         )
         assertNull(credentialsError(mega(), "secret", "", required = true, sideName = "Target"))
         assertNull(credentialsError(mega(), "", "", required = false, sideName = "Target"))
+    }
+
+    @Test
+    fun smbRequiresAPasswordAndNeverACode() {
+        assertEquals(
+            text(R.string.cred_password_required, "Source"),
+            credentialsError(smb(), "", "", required = true, sideName = "Source"),
+        )
+        assertNull(credentialsError(smb(), "secret", "", required = true, sideName = "Source"))
+        assertNull(credentialsError(smb(), "", "", required = false, sideName = "Source"))
     }
 
     @Test
@@ -213,6 +250,10 @@ class EndpointValidationTest {
         assertEquals("", defaultEndpoint(BackendType.SFTP).location)
         assertEquals("/", defaultEndpoint(BackendType.SFTP).rootPath)
         assertEquals(22, defaultEndpoint(BackendType.SFTP).port)
+        // An SMB location starts with the share, so there is nothing to prefill and the 445 is the standard port.
+        assertEquals("", defaultEndpoint(BackendType.SMB).location)
+        assertEquals("", defaultEndpoint(BackendType.SMB).rootPath)
+        assertEquals(445, defaultEndpoint(BackendType.SMB).port)
         assertEquals("", defaultEndpoint(BackendType.LOCAL).location)
         BackendType.entries.forEach { assertEquals(it, defaultEndpoint(it).type) }
     }
@@ -226,6 +267,7 @@ class EndpointValidationTest {
         assertTrue(support.getValue(BackendType.PROTON_DRIVE).incremental)
         assertFalse(support.getValue(BackendType.LOCAL).incremental)
         assertFalse(support.getValue(BackendType.SFTP).incremental)
+        assertFalse(support.getValue(BackendType.SMB).incremental)
         assertFalse(support.getValue(BackendType.FILEN_IO).incremental)
         support.values.filterNot { it.incremental }.forEach { feedless ->
             assertTrue(feedless.reason?.isNotBlank() == true, "a feedless backend has to say why")

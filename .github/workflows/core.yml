@@ -148,7 +148,7 @@ jobs:
           [ "$packaged_sdk" = "28" ] \
             || { echo "the APK's minSdkVersion is ${packaged_sdk:-unknown}, expected 28" >&2; exit 1; }
           dexes=$(grep -E '^classes[0-9]*\.dex$' <<< "$contents")
-          for marker in com/jcraft/jsch/JSch wattsync/core/local/SafLocalBackend; do
+          for marker in com/jcraft/jsch/JSch com/hierynomus/smbj/SMBClient wattsync/core/local/SafLocalBackend; do
             found=0
             for dex in $dexes; do
               if unzip -p "$apk" "$dex" | grep -a -q "$marker"; then
@@ -157,8 +157,8 @@ jobs:
               fi
             done
             if [ "$found" -ne 1 ]; then
-              echo "$marker is missing from the APK dex: core's androidMain classes or its JSch" >&2
-              echo "runtime dependency were not packaged, so SFTP or SAF support would crash." >&2
+              echo "$marker is missing from the APK dex: core's androidMain classes, JSch or smbj" >&2
+              echo "were not packaged, so SFTP, SMB or SAF support would crash." >&2
               exit 1
             fi
           done

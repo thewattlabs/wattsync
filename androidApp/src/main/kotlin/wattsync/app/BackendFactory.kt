@@ -10,6 +10,9 @@ import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
 import wattsync.core.sftp.SftpBackend
 import wattsync.core.sftp.SftpConfig
+import wattsync.core.smb.SmbBackend
+import wattsync.core.smb.SmbConfig
+import wattsync.core.smb.SmbjGateway
 import wattsync.core.mega.MegaBackend
 import wattsync.core.proton.JniProtonContentCipher
 import wattsync.core.proton.JniProtonKeyring
@@ -45,6 +48,7 @@ internal enum class BackendKind {
     WEBDAV,
     FILEN,
     SFTP,
+    SMB,
     MEGA,
     PROTON,
 }
@@ -54,6 +58,7 @@ internal fun backendKindFor(type: BackendType): BackendKind = when (type) {
     BackendType.WEBDAV -> BackendKind.WEBDAV
     BackendType.FILEN_IO -> BackendKind.FILEN
     BackendType.SFTP -> BackendKind.SFTP
+    BackendType.SMB -> BackendKind.SMB
     BackendType.MEGA_IO -> BackendKind.MEGA
     BackendType.PROTON_DRIVE -> BackendKind.PROTON
 }
@@ -214,6 +219,24 @@ class BackendFactory(private val services: AppServices) {
                 )
             }
             SftpBackend(config).also { backend -> closeables.add { backend.close() } }
+        }
+        BackendKind.SMB -> {
+            val username = endpoint.username?.takeIf { it.isNotBlank() }
+                ?: throw MissingCredentialException("SMB username is missing for the $side side")
+            val password = passwordFor(credentials, side)
+                ?: services.secrets.get(credentialSecretKey(pair.id, side, CredentialKind.PASSWORD))
+                ?: throw MissingCredentialException(
+                    "SMB password is missing for the $side side; enter it and save it in Keystore",
+                )
+            val config = SmbConfig(
+                host = endpoint.location,
+                rootPath = endpoint.rootPath,
+                username = username,
+                password = password,
+                domain = endpoint.domain,
+                port = endpoint.port,
+            )
+            SmbBackend(config, SmbjGateway(config)).also { backend -> closeables.add { backend.close() } }
         }
         BackendKind.PROTON -> {
             val email = endpoint.username?.takeIf { it.isNotBlank() }

@@ -99,6 +99,18 @@ object BackendCoverageRegistry {
             ),
         ),
         BackendCoverage(
+            backend = "wattsync.core.smb.SmbBackend",
+            measuredBy = "wattsync.core.smb.SmbBackendConformanceTest",
+            measurement = BackendMeasurement.CONFORMANCE,
+            changeFeed = ChangeFeedCoverage.None(
+                "an SMB share offers no per-collection validator to condition a listing on and no change token a " +
+                    "client can resume from. SMB2 CHANGE_NOTIFY and SMB3 directory leases are live watches bound to a " +
+                    "session, gone when the process is, so a cursor would be this client's own snapshot of the tree " +
+                    "and the walk behind it would cost exactly the scan it claims to replace — which the engines' " +
+                    "baseline already holds",
+            ),
+        ),
+        BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",
             measuredBy = "wattsync.core.filen.FilenBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,

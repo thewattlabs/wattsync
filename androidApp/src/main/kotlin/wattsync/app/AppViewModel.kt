@@ -535,7 +535,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             BackendType.WEBDAV -> if (endpoint.username != null && password != null) {
                 secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
             }
-            BackendType.FILEN_IO, BackendType.MEGA_IO, BackendType.PROTON_DRIVE -> if (password != null) {
+            BackendType.FILEN_IO,
+            BackendType.SMB,
+            BackendType.MEGA_IO,
+            BackendType.PROTON_DRIVE,
+            -> if (password != null) {
                 secretStore.put(credentialSecretKey(pairId, side, CredentialKind.PASSWORD), password)
             }
             BackendType.SFTP -> when (endpoint.authMode) {

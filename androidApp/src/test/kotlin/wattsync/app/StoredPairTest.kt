@@ -77,6 +77,36 @@ class StoredPairTest {
     }
 
     @Test
+    fun anSmbEndpointKeepsItsShareAndDomainThroughStorage() {
+        val endpoint = StoredEndpoint(
+            type = BackendType.SMB,
+            location = "fileserver.local",
+            rootPath = "/photos/2024",
+            username = "wattsy",
+            domain = "WORKGROUP",
+            port = 445,
+        )
+        val pair = StoredPair(
+            id = "pair-3",
+            name = "Files",
+            sourceTreeUri = "content://tree/phone",
+            targetUrl = "",
+            username = null,
+            deletionPolicy = DeletionPolicy.PROPAGATE,
+            targetEndpoint = endpoint,
+        )
+
+        val decoded = json.decodeFromString(
+            StoredPair.serializer(),
+            json.encodeToString(StoredPair.serializer(), pair),
+        )
+
+        assertEquals(endpoint, decoded.targetConfig())
+        assertEquals("WORKGROUP", decoded.targetConfig().domain)
+        assertEquals(445, decoded.targetConfig().port)
+    }
+
+    @Test
     fun credentialKeysAreScopedByPairSideAndKind() {
         val sourcePassword = credentialSecretKey("pair", PairRunner.SOURCE_SIDE, CredentialKind.PASSWORD)
         val targetPassword = credentialSecretKey("pair", PairRunner.TARGET_SIDE, CredentialKind.PASSWORD)

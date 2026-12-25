@@ -101,22 +101,29 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends samba
-          work="${RUNNER_TEMP}/smbserver"
-          mkdir -p "$work/share" "$work/private" "$work/lock" "$work/state" "$work/cache" "$work/pid" "$work/log"
+          sudo apt-get install -y --no-install-recommends samba smbclient
+          secret='ci-only-not-a-secret'
+          # Two directories with two owners: Samba's own state is written by the runner that starts it, and the served
+          # folder lives under /srv owned by the SMB account, because smbd drops to that account for file access and the
+          # runner's home is not traversable by it.
+          conf="${RUNNER_TEMP}/smbconf"
+          served=/srv/wattsync-smb
+          sudo rm -rf "$served"
+          mkdir -p "$conf"
+          sudo mkdir -p "$served/share"
           # The configuration is written indented and stripped, because a YAML block scalar cannot start a line at
           # column zero. smbd listens on an unprivileged port so nothing has to be granted 445.
-          cat > "$work/smb.conf.raw" <<CONF
+          cat > "$conf/smb.conf.raw" <<CONF
           [global]
              server role = standalone server
              security = user
              map to guest = never
-             private dir = $work/private
-             lock directory = $work/lock
-             state directory = $work/state
-             cache directory = $work/cache
-             pid directory = $work/pid
-             log file = $work/log/smbd.log
+             private dir = $conf/private
+             lock directory = $conf/lock
+             state directory = $conf/state
+             cache directory = $conf/cache
+             pid directory = $conf/pid
+             log file = $conf/smbd.log
              log level = 1
              smb ports = 1445
              interfaces = 127.0.0.1
@@ -131,21 +138,24 @@ jobs:
              usershare allow guests = no
 
           [wattsync]
-             path = $work/share
+             path = $served/share
              read only = no
              valid users = wattsync
              create mask = 0666
              directory mask = 0777
              browseable = yes
           CONF
-          sed 's/^ *//' "$work/smb.conf.raw" > "$work/smb.conf"
+          sed 's/^ *//' "$conf/smb.conf.raw" > "$conf/smb.conf"
+          # smbpasswd and smbd open their databases inside the directories named above, but neither creates them, so a
+          # missing one surfaces as a tdb that cannot be opened rather than as a configuration error.
+          mkdir -p "$conf"/private "$conf"/lock "$conf"/state "$conf"/cache "$conf"/pid
           # A standalone Samba maps the authenticated name onto a unix account, so the account has to exist as well as
-          # the smbpasswd entry. Both are throwaway: the password is a fixture value, not a secret.
+          # the smbpasswd entry, and to own the folder it serves. Both are throwaway: the password is a fixture value.
           sudo useradd --no-create-home --shell /usr/sbin/nologin wattsync 2>/dev/null || true
-          sudo chown wattsync "$work/share"
-          printf '%s\n%s\n' 'ci-only-not-a-secret' 'ci-only-not-a-secret' \
-            | sudo smbpasswd -c "$work/smb.conf" -a -s wattsync
-          sudo smbd -D -s "$work/smb.conf"
+          sudo chown -R wattsync:wattsync "$served/share"
+          sudo chmod 0755 "$served"
+          printf '%s\n%s\n' "$secret" "$secret" | sudo smbpasswd -c "$conf/smb.conf" -a -s wattsync
+          sudo smbd -D -s "$conf/smb.conf"
           ready=0
           for _ in $(seq 1 30); do
             if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1445' 2>/dev/null; then ready=1; break; fi
@@ -153,9 +163,21 @@ jobs:
           done
           if [ "$ready" -ne 1 ]; then
             echo "smbd did not answer on 127.0.0.1:1445" >&2
-            sudo cat "$work/log/smbd.log" || true
+            sudo tail -n 60 "$conf/smbd.log" || true
             exit 1
           fi
+          id wattsync
+          ls -ld "$served" "$served/share"
+          # Two pre-flight checks, so a later failure names the side it is on: the unix account can write the folder, and
+          # a real SMB client can create in it over the wire.
+          sudo -u wattsync touch "$served/share/.unix-probe"
+          sudo rm "$served/share/.unix-probe"
+          if ! smbclient //127.0.0.1/wattsync -p 1445 -U "wattsync%$secret" -c 'mkdir preflight'; then
+            echo "smbclient could not create a folder in the share" >&2
+            sudo tail -n 60 "$conf/smbd.log" || true
+            exit 1
+          fi
+          smbclient //127.0.0.1/wattsync -p 1445 -U "wattsync%$secret" -c 'rmdir preflight'
           echo "samba is serving //127.0.0.1:1445/wattsync"
 
       - name: Test core and build Android app
@@ -173,6 +195,16 @@ jobs:
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g
           -Pkotlin.compiler.execution.strategy=in-process --console=plain
           :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
+      - name: Confirm the SMB transport ran against the loopback share
+        run: |
+          set -euo pipefail
+          report=core/build/test-results/jvmTest/TEST-wattsync.core.smb.SmbjGatewayTest.xml
+          test -f "$report"
+          if grep -q '<skipped' "$report"; then
+            echo "the SMB transport test skipped itself while a share was being served" >&2
+            exit 1
+          fi
+          grep -o '<testcase name="[^"]*" classname="[^"]*" time="[^"]*"' "$report"
       - name: Record the packaged APK's size
         run: |
           set -euo pipefail

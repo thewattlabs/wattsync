@@ -195,6 +195,16 @@ jobs:
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g
           -Pkotlin.compiler.execution.strategy=in-process --console=plain
           :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
+      - name: Confirm the SMB transport ran against the loopback share
+        run: |
+          set -euo pipefail
+          report=core/build/test-results/jvmTest/TEST-wattsync.core.smb.SmbjGatewayTest.xml
+          test -f "$report"
+          if grep -q '<skipped' "$report"; then
+            echo "the SMB transport test skipped itself while a share was being served" >&2
+            exit 1
+          fi
+          grep -o '<testcase name="[^"]*" classname="[^"]*" time="[^"]*"' "$report"
       - name: Record the packaged APK's size
         run: |
           set -euo pipefail

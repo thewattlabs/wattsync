@@ -101,9 +101,13 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends samba
-          work="${RUNNER_TEMP}/smbserver"
-          mkdir -p "$work/share" "$work/private" "$work/lock" "$work/state" "$work/cache" "$work/pid" "$work/log"
+          sudo apt-get install -y --no-install-recommends samba smbclient
+          secret='ci-only-not-a-secret'
+          # The share lives under /srv, not under RUNNER_TEMP: smbd drops to the SMB account for file access, and the
+          # runner's home is not traversable by anyone else, which surfaced as STATUS_ACCESS_DENIED on the first mkdir.
+          work=/srv/wattsync-smb
+          sudo rm -rf "$work"
+          sudo mkdir -p "$work/share" "$work/private" "$work/lock" "$work/state" "$work/cache" "$work/pid" "$work/log"
           # The configuration is written indented and stripped, because a YAML block scalar cannot start a line at
           # column zero. smbd listens on an unprivileged port so nothing has to be granted 445.
           cat > "$work/smb.conf.raw" <<CONF
@@ -140,11 +144,11 @@ jobs:
           CONF
           sed 's/^ *//' "$work/smb.conf.raw" > "$work/smb.conf"
           # A standalone Samba maps the authenticated name onto a unix account, so the account has to exist as well as
-          # the smbpasswd entry. Both are throwaway: the password is a fixture value, not a secret.
+          # the smbpasswd entry, and to own the folder it serves. Both are throwaway: the password is a fixture value.
           sudo useradd --no-create-home --shell /usr/sbin/nologin wattsync 2>/dev/null || true
-          sudo chown wattsync "$work/share"
-          printf '%s\n%s\n' 'ci-only-not-a-secret' 'ci-only-not-a-secret' \
-            | sudo smbpasswd -c "$work/smb.conf" -a -s wattsync
+          sudo chown -R wattsync:wattsync "$work/share"
+          sudo chmod 0755 "$work"
+          printf '%s\n%s\n' "$secret" "$secret" | sudo smbpasswd -c "$work/smb.conf" -a -s wattsync
           sudo smbd -D -s "$work/smb.conf"
           ready=0
           for _ in $(seq 1 30); do
@@ -153,9 +157,21 @@ jobs:
           done
           if [ "$ready" -ne 1 ]; then
             echo "smbd did not answer on 127.0.0.1:1445" >&2
-            sudo cat "$work/log/smbd.log" || true
+            sudo tail -n 60 "$work/log/smbd.log" || true
             exit 1
           fi
+          id wattsync
+          ls -ld "$work" "$work/share"
+          # Two pre-flight checks, so a later failure names the side it is on: the unix account can write the folder, and
+          # a real SMB client can create in it over the wire.
+          sudo -u wattsync touch "$work/share/.unix-probe"
+          sudo rm "$work/share/.unix-probe"
+          if ! smbclient //127.0.0.1/wattsync -p 1445 -U "wattsync%$secret" -c 'mkdir preflight'; then
+            echo "smbclient could not create a folder in the share" >&2
+            sudo tail -n 60 "$work/log/smbd.log" || true
+            exit 1
+          fi
+          smbclient //127.0.0.1/wattsync -p 1445 -U "wattsync%$secret" -c 'rmdir preflight'
           echo "samba is serving //127.0.0.1:1445/wattsync"
 
       - name: Test core and build Android app

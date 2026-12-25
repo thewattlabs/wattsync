@@ -35,6 +35,7 @@ private val backendClassNames: Map<BackendType, String> = mapOf(
     BackendType.WEBDAV to "wattsync.core.webdav.WebDavBackend",
     BackendType.FILEN_IO to "wattsync.core.filen.FilenBackend",
     BackendType.SFTP to "wattsync.core.sftp.SftpBackend",
+    BackendType.SMB to "wattsync.core.smb.SmbBackend",
     BackendType.MEGA_IO to "wattsync.core.mega.MegaBackend",
     BackendType.PROTON_DRIVE to "wattsync.core.proton.ProtonDriveBackend",
 )
@@ -56,6 +57,7 @@ fun BackendType.label(): String = stringResource(
         BackendType.WEBDAV -> R.string.endpoint_type_webdav
         BackendType.FILEN_IO -> R.string.endpoint_type_filen
         BackendType.SFTP -> R.string.endpoint_type_sftp
+        BackendType.SMB -> R.string.endpoint_type_smb
         BackendType.MEGA_IO -> R.string.endpoint_type_mega
         BackendType.PROTON_DRIVE -> R.string.endpoint_type_proton
     },

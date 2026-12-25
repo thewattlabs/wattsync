@@ -159,6 +159,45 @@ fun EndpointEditor(
                 )
                 RootPathField(endpoint, onChange)
             }
+            BackendType.SMB -> {
+                FormTextField(
+                    label = stringResource(R.string.endpoint_smb_host),
+                    value = endpoint.location,
+                    onValueChange = { onChange(endpoint.copy(location = it)) },
+                    error = endpointErrorText,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                    onFocusLost = onFieldBlur,
+                )
+                FormTextField(
+                    label = stringResource(R.string.endpoint_port),
+                    value = portText,
+                    onValueChange = { text ->
+                        onPortTextChange(text.filter { it.isDigit() })
+                        text.toIntOrNull()?.takeIf { it in 1..65535 }?.let { port ->
+                            onChange(endpoint.copy(port = port))
+                        }
+                    },
+                    error = portErrorText,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    onFocusLost = onPortBlur,
+                )
+                RootPathField(
+                    endpoint,
+                    onChange,
+                    label = stringResource(R.string.endpoint_smb_share),
+                    supporting = stringResource(R.string.endpoint_smb_share_help),
+                )
+                FormTextField(
+                    label = stringResource(R.string.endpoint_smb_domain),
+                    value = endpoint.domain.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(domain = it.ifBlank { null })) },
+                )
+                FormTextField(
+                    label = stringResource(R.string.endpoint_smb_username),
+                    value = endpoint.username.orEmpty(),
+                    onValueChange = { onChange(endpoint.copy(username = it.ifBlank { null })) },
+                )
+            }
             BackendType.SFTP -> {
                 FormTextField(
                     label = stringResource(R.string.endpoint_sftp_host),
@@ -169,7 +208,7 @@ fun EndpointEditor(
                     onFocusLost = onFieldBlur,
                 )
                 FormTextField(
-                    label = stringResource(R.string.endpoint_sftp_port),
+                    label = stringResource(R.string.endpoint_port),
                     value = portText,
                     onValueChange = { text ->
                         onPortTextChange(text.filter { it.isDigit() })

@@ -350,6 +350,8 @@ private fun EndpointCredentials(endpoint: StoredEndpoint, state: CredentialState
                 supporting = stringResource(R.string.cred_2fa_help),
             )
         }
+        wattsync.core.model.BackendType.SMB ->
+            SecretField(state.password, stringResource(R.string.cred_password, side))
         wattsync.core.model.BackendType.SFTP -> when (endpoint.authMode) {
             SftpAuthMode.PASSWORD -> SecretField(state.password, stringResource(R.string.cred_password, side))
             SftpAuthMode.PRIVATE_KEY -> {

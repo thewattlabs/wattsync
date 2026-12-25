@@ -26,6 +26,8 @@ data class StoredEndpoint(
     val location: String = "",
     val rootPath: String = "",
     val username: String? = null,
+    /** The SMB workgroup or domain of the account, when it is a domain account. */
+    val domain: String? = null,
     val port: Int = 22,
     val hostKeyFingerprint: String? = null,
     val authMode: SftpAuthMode = SftpAuthMode.PASSWORD,

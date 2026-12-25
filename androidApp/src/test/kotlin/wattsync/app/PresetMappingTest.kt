@@ -25,6 +25,23 @@ class PresetMappingTest {
     }
 
     @Test
+    fun anSmbDomainSurvivesTheRoundTripThroughAPreset() {
+        val smb = StoredEndpoint(
+            type = BackendType.SMB,
+            location = "fileserver.local",
+            rootPath = "/photos/2024",
+            username = "wattsy",
+            domain = "WORKGROUP",
+            port = 445,
+        )
+
+        val restored = smb.toPreset("id", "Files", 1_700_000_000_000).toEndpoint()
+
+        assertEquals(smb, restored)
+        assertEquals("WORKGROUP", restored.domain)
+    }
+
+    @Test
     fun thePresetKeepsItsOwnIdentity() {
         val preset = sftp.toPreset("preset-1", "Home server", 1_700_000_000_000)
 

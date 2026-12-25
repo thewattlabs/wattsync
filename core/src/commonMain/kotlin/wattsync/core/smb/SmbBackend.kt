@@ -33,8 +33,8 @@ import wattsync.core.spi.PARKED_SUFFIX
  *
  * `delete` and `createDirectory` use [repeatable], and deliberately: the SPI defines deleting an absent path as a no-op
  * and creating a directory that exists as a name collision the adapter treats as success, so a repeat lands on the same
- * state. That is the part WebDAV gets right; its blanket "every method is safe to repeat" is not, and `move` is the
- * method that disproves it.
+ * state. WebDAV splits the same way in `WebDavFailures`: a lost acknowledgement is a question every protocol has to
+ * answer, and having status codes makes it easier to answer, not a different question.
  */
 object SmbFailures {
 

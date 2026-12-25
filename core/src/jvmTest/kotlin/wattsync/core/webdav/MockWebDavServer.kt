@@ -26,6 +26,15 @@ class MockWebDavServer {
      */
     val scriptedAnswers = mutableMapOf<String, MutableList<ScriptedAnswer>>()
 
+    /**
+     * Paths whose next `MOVE` the server applies and then leaves unanswered.
+     *
+     * It is the failure the `MOVE` retry gate exists for: the rename happened on the server, the answer never arrived,
+     * and the source is gone for any second attempt. The queue is consumed, so a scripted answer on the same path lands
+     * on the *retry* — which is how a test proves the retry was never made rather than inferring it from an error.
+     */
+    val unansweredMoves = mutableSetOf<String>()
+
     /** One scripted answer: a status, and an optional `Retry-After` to send with it. */
     data class ScriptedAnswer(val status: Int, val retryAfter: String? = null)
 
@@ -88,6 +97,10 @@ class MockWebDavServer {
         requests += path
         methodRequests += exchange.requestMethod + " " + path
         try {
+            if (exchange.requestMethod == "MOVE" && unansweredMoves.remove(path)) {
+                applyMove(exchange, path)
+                return
+            }
             scriptedAnswers[path]?.removeFirstOrNull()?.let { answer ->
                 respond(exchange, answer.status, answer.retryAfter)
                 return
@@ -320,25 +333,22 @@ class MockWebDavServer {
     }
 
     private fun handleMove(exchange: HttpExchange, path: String) {
-        val destination = exchange.requestHeaders.getFirst("Destination")
-        if (destination == null) {
-            respond(exchange, 400)
-            return
-        }
+        respond(exchange, applyMove(exchange, path))
+    }
+
+    /** The rename, answering what a server would: `201`, `404` for an absent source, `400` for no destination. */
+    private fun applyMove(exchange: HttpExchange, path: String): Int {
+        val destination = exchange.requestHeaders.getFirst("Destination") ?: return 400
         val destPath = if (destination.startsWith("http")) {
             "/" + destination.substringAfter("://").substringAfter('/', "")
         } else {
             destination
         }
-        val bytes = files.remove(path)
-        if (bytes == null) {
-            respond(exchange, 404)
-            return
-        }
+        val bytes = files.remove(path) ?: return 404
         files[destPath] = bytes
         dirs.add(parentOf(destPath))
         record(path, destPath)
-        respond(exchange, 201)
+        return 201
     }
 
     private fun respond(exchange: HttpExchange, status: Int, retryAfter: String? = null) {

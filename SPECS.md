@@ -173,7 +173,12 @@ never know whether a side is encrypted.
 **WebDAV.** PROPFIND/MKCOL/PUT/GET/DELETE/MOVE over Ktor; XML parsed by an expect/actual `DavParser` with DTDs and
 external entities disabled (StAX on JVM, XmlPullParser on Android) because the default JVM configuration made XXE
 reproducible. Response bodies are parsed only for successful statuses. Basic credentials are refused over plain
-`http://` unless `allowInsecureConnection` is set explicitly, and the app's UI only accepts `https://`.
+`http://` unless `allowInsecureConnection` is set explicitly, and the app's UI only accepts `https://`. `MOVE` is the
+one method whose repeat is gated (§9): it is retried after a status the server answered and after a failure that
+provably happened before the request left the machine — a refused or unresolvable connection, a connect timeout, a
+failed TLS handshake — while a lost answer is reported as `WebDavOutcomeUnknown` instead of being re-run into a "not
+found" for a rename that succeeded. `DELETE` and `MKCOL` keep the blanket retry: a repeated `DELETE` answers the `404`
+that is already a no-op and a repeated `MKCOL` the `405` that is already tolerated.
 
 **SFTP.** JSch, password or PEM key, with a **mandatory** pinned SHA-256 host-key fingerprint (64 hex characters over the
 SSH wire encoding) verified before authentication; configured-root confinement; symlinks not followed. A write stages

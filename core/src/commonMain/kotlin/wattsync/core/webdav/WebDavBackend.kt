@@ -13,6 +13,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import wattsync.core.net.Failure
+import wattsync.core.net.FailureClassifier
 import wattsync.core.net.RetryPolicy
 import wattsync.core.net.RetryableHttpFailure
 import wattsync.core.net.isRetryable
@@ -127,6 +128,7 @@ class WebDavBackend(
         if (!recursive) refuseNonEmptyCollection(normalized)
         val response = send(normalized, HttpMethod.Delete, "DELETE $normalized")
         val status = response.status.value
+        // Already gone, which the SPI defines as a no-op — and the reason a repeated DELETE needs no gate.
         if (status == 404) return
         requireSuccess(status, "DELETE $normalized")
     }
@@ -164,7 +166,14 @@ class WebDavBackend(
         if (parent.isNotEmpty()) {
             createDirectory(parent)
         }
-        val response = send(src, HttpMethod.parse("MOVE"), "MOVE $src -> $dst") {
+        // The one method here that may not be repeated once the request has left: a rename the server applied and never
+        // confirmed is already at its destination, and asking again would find no source.
+        val response = send(
+            src,
+            HttpMethod.parse("MOVE"),
+            "MOVE $src -> $dst",
+            classify = WebDavFailures.beforeRequest,
+        ) {
             header("Destination", urlFor(dst))
             header("Overwrite", "T")
         }
@@ -184,6 +193,7 @@ class WebDavBackend(
                 "MKCOL $current",
             )
             val status = response.status.value
+            // 405 is the server saying the collection is already there, and the reason a repeated MKCOL needs no gate.
             if (status !in 200..299 && status != 405) {
                 throw BackendException("MKCOL $current failed: HTTP $status")
             }
@@ -212,19 +222,26 @@ class WebDavBackend(
      * caller, because a 403 or a 404 is an answer about the request and repeating it only spends quota: this
      * is the Nextcloud-behind-a-proxy case, where a 429 or a 503 used to fail the whole run.
      *
-     * Every method here is safe to repeat: PROPFIND and GET read, PUT replaces, DELETE and MKCOL answer the
-     * same thing the second time, and MOVE overwrites a destination that already exists. When the attempts run
-     * out the failure is reported as a [BackendException], because that is what a caller's `catch` expects —
-     * a transient status that never cleared is a failed operation, not a different kind of thing.
+     * Whether a *lost answer* may be repeated is the caller's decision, which is why the classifier is a parameter.
+     * `PROPFIND` and `GET` read, `PUT` replaces, and `DELETE` and `MKCOL` answer the same thing the second time, so
+     * those pass [WebDavFailures.repeatable]. `MOVE` is not on that list: a rename the server applied and never
+     * confirmed is already at its destination, so it passes [WebDavFailures.beforeRequest], which repeats only what
+     * proves the request never left this machine. A failure that classifier refuses is reported as
+     * [WebDavOutcomeUnknown] rather than repeated, because repeating it is what turns a successful move into "not
+     * found" (`SPECS.md` §9).
+     *
+     * When the attempts run out the failure is reported as a [BackendException], because that is what a caller's
+     * `catch` expects — a transient status that never cleared is a failed operation, not a different kind of thing.
      */
     private suspend fun send(
         path: String,
         method: HttpMethod,
         operation: String,
+        classify: FailureClassifier = WebDavFailures.repeatable,
         configure: HttpRequestBuilder.() -> Unit = {},
     ): HttpResponse =
         try {
-            withRetries {
+            withRetries(classify) {
                 val response = client.request(urlFor(path)) {
                     this.method = method
                     applyAuth()
@@ -242,6 +259,15 @@ class WebDavBackend(
             }
         } catch (exhausted: RetryableHttpFailure) {
             throw BackendException(exhausted.message ?: "$operation failed", exhausted)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (reported: Exception) {
+            if (classify.classify(reported) !is Failure.Fatal) throw reported
+            throw WebDavOutcomeUnknown(
+                "$operation: the request may have reached the server and its answer was lost, so it is reported " +
+                    "rather than repeated — the server may already have applied it",
+                reported,
+            )
         }
 
     /**
@@ -250,9 +276,9 @@ class WebDavBackend(
      * The two shapes exist so that waiting stays the policy's business: this file never names a `delay`, and a
      * test that injects a sleep can drive a backoff of minutes in microseconds.
      */
-    private suspend fun <T> withRetries(block: suspend () -> T): T =
-        if (retrySleep == null) retrying(policy = retry) { block() }
-        else retrying(policy = retry, sleep = retrySleep) { block() }
+    private suspend fun <T> withRetries(classify: FailureClassifier, block: suspend () -> T): T =
+        if (retrySleep == null) retrying(policy = retry, classify = classify) { block() }
+        else retrying(policy = retry, classify = classify, sleep = retrySleep) { block() }
 
     /**
      * The wait the server asked for, in either form it may ask.

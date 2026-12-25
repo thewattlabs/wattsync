@@ -2,12 +2,15 @@ package wattsync.core.webdav
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import java.io.IOException
+import java.net.ServerSocket
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import wattsync.core.net.RetryPolicy
@@ -15,12 +18,16 @@ import wattsync.core.spi.BackendException
 import wattsync.core.spi.NotFoundException
 
 /**
- * The shared policy, adopted by WebDAV.
+ * The shared policy, adopted by WebDAV, and the one method that cannot use its blanket classifier.
  *
  * A Nextcloud behind a proxy answers 429 or 503 with a `Retry-After` when it is busy, and until now the run
- * simply failed. Every method WebDAV uses is safe to repeat, so what is measured here is that a refusal is
- * waited out rather than reported, that the wait is the server's own where it gives one, and that a status
- * which is an answer about the request is not repeated at all.
+ * simply failed. What is measured here is that a refusal is waited out rather than reported, that the wait is the
+ * server's own where it gives one, and that a status which is an answer about the request is not repeated at all.
+ *
+ * The cases at the end are `move`, which splits from the rest, and the operations that keep the blanket rule: a rename
+ * whose answer was lost is reported instead of repeated into a "not found" for a move that succeeded, a `MOVE` that
+ * never left this machine is still retried because nothing can have happened, and `DELETE` and `MKCOL` keep the blanket
+ * classifier because a repeat lands on the state the SPI already reads as success.
  */
 class WebDavRetryTest {
 
@@ -147,6 +154,102 @@ class WebDavRetryTest {
         backend.write("dated.txt", "x".encodeToByteArray())
 
         assertEquals(listOf(5_000L), waits, "a date-form Retry-After was not turned into a wait")
+    }
+
+    @Test
+    fun aThrottledMoveIsStillWaitedOut() = runTest {
+        val backend = backend()
+        backend.write("before.txt", "kept".encodeToByteArray())
+        server.scriptedAnswers["/dav/before.txt"] = mutableListOf(MockWebDavServer.ScriptedAnswer(503))
+
+        backend.move("before.txt", "after.txt")
+
+        assertEquals(
+            2,
+            server.methodRequests.count { it == "MOVE /dav/before.txt" },
+            "a 503 on a MOVE is an answer that the rename did not happen, so it has to be repeated",
+        )
+        assertContentEquals("kept".encodeToByteArray(), backend.read("after.txt"))
+    }
+
+    /**
+     * The failure the stricter gate exists for: the server applied the rename and the answer never arrived.
+     *
+     * The source is gone from the mock and the retry would find the scripted `404`, which is exactly the run that used
+     * to fail with "not found" for a move that had succeeded.
+     */
+    @Test
+    fun aMoveWhoseAnswerWasLostIsReportedRatherThanRepeated() = runTest {
+        val backend = backend()
+        backend.write("source.txt", "kept".encodeToByteArray())
+        server.unansweredMoves += "/dav/source.txt"
+        server.scriptedAnswers["/dav/source.txt"] = mutableListOf(MockWebDavServer.ScriptedAnswer(404))
+
+        val failure = assertFailsWith<WebDavOutcomeUnknown> { backend.move("source.txt", "target.txt") }
+
+        assertEquals(
+            1,
+            server.methodRequests.count { it == "MOVE /dav/source.txt" },
+            "the move was repeated into a 404 for a rename that had already succeeded",
+        )
+        assertContentEquals("kept".encodeToByteArray(), server.files["/dav/target.txt"])
+        assertTrue(failure.message!!.contains("MOVE source.txt -> target.txt"), failure.message)
+    }
+
+    /**
+     * The other half of the gate: a failure that provably happened before anything was sent is still repeated, so a
+     * server that is not up yet costs the backoff rather than the run.
+     */
+    @Test
+    fun aMoveThatNeverLeftTheMachineIsStillRetried() = runTest {
+        val waits = mutableListOf<Long>()
+        val closedPort = ServerSocket(0).use { it.localPort }
+        val backend = WebDavBackend(
+            client,
+            "http://127.0.0.1:$closedPort/dav",
+            allowInsecureConnection = true,
+            retry = RetryPolicy(attempts = 3, jitter = 0.0),
+            retrySleep = { waits += it },
+        )
+
+        assertFailsWith<IOException> { backend.move("a.txt", "b.txt") }
+
+        assertEquals(
+            listOf(400L, 800L),
+            waits,
+            "the connection was refused, so nothing was sent, so the move had to be repeated",
+        )
+    }
+
+    @Test
+    fun aThrottledDeleteIsStillRepeated() = runTest {
+        val backend = backend()
+        backend.write("trash.txt", "gone".encodeToByteArray())
+        server.scriptedAnswers["/dav/trash.txt"] = mutableListOf(MockWebDavServer.ScriptedAnswer(503))
+
+        backend.delete("trash.txt", recursive = true)
+
+        assertEquals(
+            2,
+            server.methodRequests.count { it == "DELETE /dav/trash.txt" },
+            "a repeated DELETE answers the 404 the SPI reads as a no-op, so it needs no gate",
+        )
+        assertFalse(server.files.containsKey("/dav/trash.txt"))
+    }
+
+    @Test
+    fun aThrottledCreateDirectoryIsStillRepeated() = runTest {
+        val backend = backend()
+        server.scriptedAnswers["/dav/photos"] = mutableListOf(MockWebDavServer.ScriptedAnswer(503))
+
+        backend.createDirectory("photos")
+
+        assertEquals(
+            2,
+            server.methodRequests.count { it == "MKCOL /dav/photos" },
+            "a repeated MKCOL answers the 405 createDirectory already tolerates, so it needs no gate",
+        )
+        assertTrue(server.dirs.contains("/dav/photos"))
     }
 
     private companion object {

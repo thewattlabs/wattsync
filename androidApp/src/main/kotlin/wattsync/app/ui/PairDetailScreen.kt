@@ -34,7 +34,10 @@ import wattsync.app.R
 import wattsync.app.StoredEndpoint
 import wattsync.app.StoredPair
 import wattsync.app.middleEllipsize
+import wattsync.app.progressCount
+import wattsync.app.progressCountText
 import wattsync.app.requiresCredentialInput
+import wattsync.core.log.RunKind
 import wattsync.core.model.SftpAuthMode
 
 /**
@@ -55,6 +58,7 @@ fun PairDetailScreen(
     val running = appViewModel.runningPairId.value == pair.id
     val busyElsewhere = appViewModel.hasRunInProgress() && !running
     val progress = appViewModel.progress.value?.takeIf { it.pairId == pair.id }
+    val verifying = progress?.mode == RunKind.VERIFY
     val lastRun = appViewModel.lastRunFor(pair.id)
     val source = pair.sourceConfig()
     val target = pair.targetConfig()
@@ -82,7 +86,7 @@ fun PairDetailScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                StatusPill(pairStatus(pair, running, lastRun))
+                StatusPill(pairStatus(pair, running, lastRun, verifying = verifying))
             }
             Text(
                 text = pairWhereLine(pair),
@@ -92,7 +96,7 @@ fun PairDetailScreen(
 
             SurfaceBlock {
                 if (running && progress != null) {
-                    BandProgress(count = progress.copied + progress.deleted + progress.failed)
+                    BandProgress(count = progressCount(progress))
                 }
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -139,13 +143,9 @@ fun PairDetailScreen(
                         )
                     }
                     if (running && progress != null) {
+                        val counts = progressCountText(progress)
                         Text(
-                            text = stringResource(
-                                R.string.pairs_progress_counts,
-                                progress.copied,
-                                progress.deleted,
-                                progress.failed,
-                            ),
+                            text = stringResource(counts.resId, *counts.args.toTypedArray()),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.wattsync.muted,
                         )
@@ -217,7 +217,13 @@ fun PairDetailScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
             PrimaryButton(
-                text = stringResource(if (running) R.string.action_cancel else R.string.action_run_now),
+                text = stringResource(
+                    when {
+                        !running -> R.string.action_run_now
+                        verifying -> R.string.action_stop_check
+                        else -> R.string.action_cancel
+                    },
+                ),
                 onClick = {
                     if (running) {
                         appViewModel.cancelRun()

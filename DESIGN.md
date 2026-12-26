@@ -222,7 +222,9 @@ never shown.
 Header: name, status pill, one line saying what the pair does. Then a summary block on `surface` — the last run's four
 counts on one meta line, the schedule, the next run. `Run now` is a full-width filled button at the bottom, inside thumb
 reach; while running it becomes `Cancel`, the band runs along the card's top edge, and the counts are honest (`3 copied,
-1 failed`) with no percentage. `⋯` holds Edit, Pause, Browse files, Verify…, Clear history, Remove. `Verify…` opens the depth sheet described below: one row
+1 failed`) with no percentage. A check reuses the same row and the same band but says what a check does: the button
+reads `Stop check`, the counts read `1 204 files checked, 3 differ`, and the pill says `Checking` — a pass reads files
+and writes nothing, so it must not look like a transfer that is doing nothing. `⋯` holds Edit, Pause, Browse files, Verify…, Clear history, Remove. `Verify…` opens the depth sheet described below: one row
 per depth the pair can honour, each with what it reads and the bytes it will read, the unavailable ones disabled with
 their reason rather than hidden. `Run now` stays the only filled button on the screen.
 
@@ -255,7 +257,8 @@ Runs | Files
 ```
 
 Three stat tiles become one strip: numbers at 28/700, labels in `muted`, and only the failure count carries colour. Runs
-are rows with a status dot on a hairline rail. The `Files` segment is the old log: one line per entry — time, direction
+are rows with a status dot on a hairline rail; a check's row counts what a check knows (`1 204 files checked, 3
+differ`), and its sheet drops `Scanned` and `in/out` for `Checked`, `Differ` and, when it applies, `Could not check`. The `Files` segment is the old log: one line per entry — time, direction
 glyph, path middle-ellipsized, size, dot — expanding in place for the error and the digests. Filtering by pair is a
 control in the top bar, not a row of chips; `All pairs` is the default.
 
@@ -305,6 +308,7 @@ What the code does, as of this document:
 | Dynamic type and contrast (§7) | Adopted: no fixed height on a text container, 48 dp targets, every status carries its word, and `ThemeContrastTest` pins the ratios |
 | The depth sheet (§5, Pair detail) | Adopted: `VerifySheet` lists the depths the pair can honour with their cost, and the choice is remembered per pair |
 | A scheduled check (§5, Editor) | Adopted: `Check integrity: Never / Weekly / Monthly` in `Advanced`, shown only where a schedule can carry it, with the same option grid as the other choices |
+| A check's own progress (§5, Pair detail and Activity) | Adopted: `RunProgress.mode` carries the run's kind, `CountText.kt` chooses the line for both the live counters and the finished run, the pill says `Checking` and the button `Stop check` |
 | Motion (§3.5) | Adopted: `Motion` holds the duration and the two curves, and the platform's reduced-motion setting collapses them |
 
 The table is the contract: a slice is done when its row says so, and the row is updated by the pull request that lands

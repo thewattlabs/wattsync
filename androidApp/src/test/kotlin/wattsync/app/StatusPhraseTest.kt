@@ -55,10 +55,54 @@ class StatusPhraseTest {
     }
 
     @Test
+    fun aCheckInProgressSaysCheckingRatherThanRunning() {
+        assertEquals(
+            StatusPhrase.CHECKING,
+            pairStatusPhrase(
+                running = true,
+                enabled = true,
+                hasSchedule = true,
+                lastRun = RunStatus.SUCCESS,
+                verifying = true,
+            ),
+        )
+    }
+
+    @Test
+    fun aCheckOutranksTheLastResultEvenOnAPausedPair() {
+        assertEquals(
+            StatusPhrase.CHECKING,
+            pairStatusPhrase(
+                running = false,
+                enabled = false,
+                hasSchedule = true,
+                lastRun = RunStatus.PARTIAL,
+                verifying = true,
+            ),
+            "a check can be started on a pair whose schedule is paused, and it is still happening",
+        )
+    }
+
+    @Test
+    fun aTransferInProgressStillSaysRunning() {
+        assertEquals(
+            StatusPhrase.RUNNING,
+            pairStatusPhrase(running = true, enabled = true, hasSchedule = true, lastRun = null, verifying = false),
+        )
+    }
+
+    @Test
+    fun aFinishedRunNeverSaysChecking() {
+        val runPhrases = RunStatus.entries.map { runStatusPhrase(it) }.toSet()
+        assertEquals(false, StatusPhrase.CHECKING in runPhrases)
+    }
+
+    @Test
     fun thePausedAndNeverRunPhrasesAreNotARunResult() {
         val runPhrases = RunStatus.entries.map { runStatusPhrase(it) }.toSet()
         assertEquals(false, StatusPhrase.PAUSED in runPhrases)
         assertEquals(false, StatusPhrase.NEVER_RUN in runPhrases)
         assertEquals(false, StatusPhrase.RUNNING in runPhrases)
+        assertEquals(false, StatusPhrase.CHECKING in runPhrases)
     }
 }

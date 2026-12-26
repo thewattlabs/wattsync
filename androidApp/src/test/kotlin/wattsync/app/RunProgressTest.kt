@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Instant
+import wattsync.core.log.RunKind
 import wattsync.core.log.TransferDirection
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.log.TransferResult
@@ -74,6 +75,36 @@ class RunProgressTest {
         assertEquals(0, progress.copied)
         assertEquals(0, progress.failed)
         assertEquals("b.txt", progress.currentPath)
+    }
+
+    @Test
+    fun aTransferIsWhatAProgressCountsUnlessItSaysOtherwise() {
+        assertEquals(RunKind.TRANSFER, RunProgress("pair").mode)
+        assertEquals(RunKind.VERIFY, RunProgress("pair", mode = RunKind.VERIFY).mode)
+    }
+
+    @Test
+    fun aCheckedFileIsNotACopy() {
+        val progress = RunProgress("pair", mode = RunKind.VERIFY)
+            .withEntry(entry(TransferDirection.VERIFY, path = "a.jpg"))
+            .withEntry(entry(TransferDirection.VERIFY, path = "b.jpg"))
+
+        assertEquals(2, progress.checked)
+        assertEquals(0, progress.copied)
+        assertEquals(0, progress.deleted)
+        assertEquals(0, progress.failed)
+        assertEquals("b.jpg", progress.currentPath)
+        assertEquals(RunKind.VERIFY, progress.mode, "counting a file does not change what kind of run it is")
+    }
+
+    @Test
+    fun aCheckThatFoundADifferenceCountsItAsOne() {
+        val progress = RunProgress("pair", mode = RunKind.VERIFY)
+            .withEntry(entry(TransferDirection.VERIFY, path = "a.jpg"))
+            .withEntry(entry(TransferDirection.VERIFY, TransferResult.FAILED, path = "b.jpg"))
+
+        assertEquals(2, progress.checked)
+        assertEquals(1, progress.failed)
     }
 
     @Test

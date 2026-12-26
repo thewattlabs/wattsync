@@ -3,6 +3,7 @@
     <string name="app_name">wattsync</string>
 
     <string name="action_cancel">Cancel</string>
+    <string name="action_stop_check">Stop check</string>
     <string name="action_save">Save</string>
     <string name="action_delete">Delete</string>
     <string name="action_remove">Remove</string>
@@ -153,6 +154,7 @@
     <string name="cred_side_target">Target</string>
 
     <string name="dash_failed">Failed</string>
+    <string name="dash_verify_counts">%1$d files checked, %2$d differ</string>
     <string name="dash_run_counts">%1$d copied, %2$d skipped, %3$d deleted, %4$d failed</string>
     <string name="dash_run_bytes">%1$s in, %2$s out</string>
 
@@ -257,6 +259,7 @@
     <string name="msg_copied">Copied</string>
 
     <string name="status_running">Running</string>
+    <string name="status_checking">Checking</string>
     <string name="status_paused">Paused</string>
     <string name="status_never_run">Never run</string>
 
@@ -283,6 +286,9 @@
     <string name="activity_run_finished">Finished</string>
     <string name="activity_run_duration">Duration</string>
     <string name="activity_run_scanned">Files scanned</string>
+    <string name="activity_run_checked">Files checked</string>
+    <string name="activity_run_differ">Differ</string>
+    <string name="activity_run_unknown">Could not check</string>
     <string name="activity_run_counts_label">Files</string>
     <string name="activity_run_conflicts">Conflicts</string>
     <string name="activity_run_bytes">%1$s in, %2$s out</string>
@@ -343,6 +349,7 @@
     <string name="verify_estimate_none">No file content will be read.</string>
     <string name="verify_estimate_bytes">About %1$s will be read.</string>
     <string name="verify_last_verified">Last checked %1$s \u00b7 %2$d files, %3$d differ</string>
+    <string name="verify_progress_counts">%1$d files checked, %2$d differ</string>
     <string name="direction_verify">Check</string>
     <string name="log_digest_expected_short">expected</string>
     <string name="msg_verify_finished">%1$s: %2$s</string>

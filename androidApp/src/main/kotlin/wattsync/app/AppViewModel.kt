@@ -430,7 +430,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         runningPairId.value = pair.id
-        progress.value = RunProgress(pairId = pair.id)
+        progress.value = RunProgress(pairId = pair.id, mode = RunKind.VERIFY)
         runJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 storeCredentials(

@@ -7,6 +7,7 @@ import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
 import kotlin.time.Duration
@@ -23,9 +24,11 @@ import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.ChangeFeed
+import wattsync.core.spi.ContentWitness
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ProviderDigestKind
 import wattsync.core.spi.ValidationException
 import kotlin.io.encoding.Base64
 
@@ -70,6 +73,18 @@ class WebDavBackend(
      */
     override val changeFeed: ChangeFeed = WebDavChangeFeed(this)
 
+    /**
+     * WebDAV's `getetag`, reported as a token and not as content.
+     *
+     * Whether an etag is derived from the bytes is the server's business, and the two common answers are both
+     * real: Apache answers an MD5 of the body for a static file, while other servers answer an inode-mtime-size
+     * token. `contentDerived = false` is what keeps a verify report from calling the second kind a content check —
+     * a token that changes when the file changes still detects damage the server did not cause, and detects
+     * nothing at all if the server re-derived it from its own damaged copy.
+     */
+    override val contentWitness: ContentWitness = WebDavContentWitness
+
+
     /** Whether the collection advertises `sync-collection`, asked once and remembered for this backend's lifetime. */
     private var syncCollection: Boolean? = null
 
@@ -111,6 +126,29 @@ class WebDavBackend(
         val response = send(normalized, HttpMethod.Get, "GET $normalized")
         requireSuccess(response.status.value, "GET $normalized")
         return response.body()
+    }
+
+    /**
+     * A ranged `GET`, and nothing else counts.
+     *
+     * `206` is the only answer that is a range: a server that ignores the header answers `200` with the whole body,
+     * and returning that as a sample would read — and bill — a file the caller asked to sample. It is refused
+     * instead, so the sample depth reports "this provider cannot read a range" rather than silently reading
+     * everything.
+     */
+    override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? {
+        if (length <= 0) return ByteArray(0)
+        val normalized = Paths.normalize(path)
+        val response = send(normalized, HttpMethod.Get, "GET $normalized range") {
+            header(HttpHeaders.Range, "bytes=$offset-${offset + length - 1}")
+        }
+        val status = response.status.value
+        if (status == 206) return response.body()
+        if (status == 200) {
+            throw BackendException("GET $normalized ignored a range request and answered with the whole file")
+        }
+        requireSuccess(status, "GET $normalized")
+        return null
     }
 
     override suspend fun write(path: String, content: ByteArray) {
@@ -440,6 +478,13 @@ class WebDavBackend(
             val token = "$username:${password ?: ""}".encodeToByteArray()
             header("Authorization", "Basic " + Base64.Default.encode(token))
         }
+    }
+
+    private object WebDavContentWitness : ContentWitness {
+
+        override val kind: ProviderDigestKind = ProviderDigestKind.PROVIDER_ETAG
+
+        override val contentDerived: Boolean = false
     }
 
     private fun urlFor(path: String): String {

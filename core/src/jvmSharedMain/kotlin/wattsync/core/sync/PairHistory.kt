@@ -3,6 +3,7 @@ package wattsync.core.sync
 import wattsync.core.log.RunRecordStore
 import wattsync.core.log.TransferLogStore
 import wattsync.core.state.ChangeCursorStore
+import wattsync.core.state.DigestManifestStore
 import wattsync.core.state.SyncStateStore
 
 /**
@@ -28,9 +29,11 @@ object PairHistory {
         logStore: TransferLogStore,
         runRecordStore: RunRecordStore,
         cursors: ChangeCursorStore? = null,
+        manifests: DigestManifestStore? = null,
     ) {
         runLock.withPairLock(pairId) {
             stateStore.clearForPair(pairId)
+            manifests?.clearForPair(pairId)
             logStore.clearForPair(pairId)
             runRecordStore.clearForPair(pairId)
             cursors?.forgetPair(pairId)

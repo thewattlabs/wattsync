@@ -40,10 +40,11 @@ class ValidationException(message: String) : BackendException(message)
  * - `delete` of an absent path is a no-op (the engines use it to clean up after a failed write);
  *   deleting a non-empty directory with `recursive = false` throws [BackendException].
  *
- * [changeFeed] is the one part a backend may decline: a service that can say what changed since a cursor is
- * cheaper to synchronise from than a tree walk, and one that cannot is scanned. Declining is not the same as
- * silently having none — `BackendCoverageRegistry` requires every backend here to name either its feed or
- * the reason it has none, so the engines' fallback path is a decision rather than an oversight.
+ * Two parts a backend may decline. [changeFeed]: a service that can say what changed since a cursor is cheaper
+ * to synchronise from than a tree walk, and one that cannot is scanned. [contentWitness]: a service that states a
+ * digest of what it stores can be checked without reading the file back, and one that does not is read. Declining
+ * is not the same as silently having none — `BackendCoverageRegistry` makes every backend name either the
+ * capability or the reason it has none, so the fallback path is a decision rather than an oversight.
  */
 interface Backend {
 
@@ -55,6 +56,16 @@ interface Backend {
      * cursor.
      */
     val changeFeed: ChangeFeed? get() = null
+
+    /**
+     * What this service says the content of a stored file is, or `null` when it says nothing.
+     *
+     * The same default and the same reasoning as [changeFeed]: a plain directory has nothing better than size and
+     * modification time, and a backend that has no digest to declare must not invent one — a witness that reports a
+     * token as content would turn a verify pass into a green light over damaged data.
+     */
+    val contentWitness: ContentWitness? get() = null
+
     /** Every descendant of [path]; throws [NotFoundException] if it does not exist. */
     suspend fun list(path: String): List<FileEntry>
 
@@ -62,6 +73,18 @@ interface Backend {
     suspend fun metadata(path: String): FileMetadata
 
     suspend fun read(path: String): ByteArray
+
+    /**
+     * [length] bytes of [path] from [offset], or `null` when this backend cannot read a range.
+     *
+     * A range read is what makes a sample of a file cheaper than the file. `null` is the honest answer for a
+     * backend that has no such concept or cannot afford one (a vault's chunked ciphertext, MEGA's download), and
+     * it is not an error: the caller either uses a depth this backend offers or reads the whole file.
+     *
+     * A backend that answers must answer exactly `length` bytes unless the file is shorter, and must not quietly
+     * return the whole file — a server that ignores a range request is refused rather than billed as a sample.
+     */
+    suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? = null
 
     suspend fun write(path: String, content: ByteArray)
 

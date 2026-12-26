@@ -38,11 +38,29 @@ sealed interface ChangeFeedCoverage {
     data class None(val reason: String) : ChangeFeedCoverage
 }
 
+/**
+ * What a backend's [ContentWitness] situation is.
+ *
+ * The same contract as [ChangeFeedCoverage], for the same reason: a witness decides whether an integrity check can
+ * be cheap or has to read the file, so "this provider declares a digest" and "this provider declares nothing" are
+ * both decisions somebody made, and the second one has to say why. `VerifyNote` in the app reads this to decide
+ * which depths a pair may offer, so a blank reason is a missing depth rather than a cosmetic gap.
+ */
+sealed interface ContentWitnessCoverage {
+
+    /** The backend answers a witness; [kind] is what it declares and [contentDerived] whether that is about bytes. */
+    data class Has(val kind: ProviderDigestKind, val contentDerived: Boolean) : ContentWitnessCoverage
+
+    /** The backend declares no digest, and this is why a verify pass has to read the file instead. */
+    data class None(val reason: String) : ContentWitnessCoverage
+}
+
 data class BackendCoverage(
     val backend: String,
     val measuredBy: String,
     val measurement: BackendMeasurement,
     val changeFeed: ChangeFeedCoverage,
+    val contentWitness: ContentWitnessCoverage,
     val reason: String? = null,
     /**
      * Further conformance runs over the same implementation, beyond [measuredBy].
@@ -69,12 +87,21 @@ object BackendCoverageRegistry {
     val entries: List<BackendCoverage> = listOf(
         BackendCoverage(
             backend = "wattsync.core.test.FakeBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "a test double has no digest of its own: the conformance suite reads whatever a test installs, "
+                    + "and inventing one would measure the double rather than the contract",
+            ),
             measuredBy = "wattsync.core.test.FakeBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.test.ScriptedChangeFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.local.NioLocalBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "a directory on disk reports size and modification time and nothing derived from the content: a "
+                    + "filesystem's own checksums are not readable through a portable API, and an Android app has no "
+                    + "block-level checksum at all",
+            ),
             measuredBy = "wattsync.core.local.NioLocalBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -85,12 +112,17 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.webdav.WebDavBackend",
+            contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.PROVIDER_ETAG, contentDerived = false),
             measuredBy = "wattsync.core.webdav.WebDavBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.webdav.WebDavChangeFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.sftp.SftpBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "SFTP version 3 has no checksum request: a client can list, stat and read, and nothing in the "
+                    + "protocol answers \"what digest do you hold\"",
+            ),
             measuredBy = "wattsync.core.sftp.SftpBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -100,6 +132,10 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.smb.SmbBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "SMB2/3's file information classes answer with size, three timestamps, attributes and file ids and "
+                    + "no content checksum; the integrity streams NTFS and ReFS keep are not exposed through them",
+            ),
             measuredBy = "wattsync.core.smb.SmbBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -112,6 +148,7 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",
+            contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.BLAKE3, contentDerived = true),
             measuredBy = "wattsync.core.filen.FilenBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -121,12 +158,22 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.mega.MegaBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "the SDK keeps a CRC64 fingerprint per node, but reaching it needs a MegaGateway method and a "
+                    + "measurement against the in-memory gateway. The gateway surface is what the suite measures, so "
+                    + "the method and its test land together rather than one of them shipping unmeasured",
+            ),
             measuredBy = "wattsync.core.mega.MegaBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.mega.MegaChangeFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.proton.ProtonDriveBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "the revision manifest carries the per-block digests and is verified before a block is fetched, but a "
+                    + "per-file witness costs a metadata call through the content API that this backend does not open "
+                    + "yet. It is the next witness to add, not a decision that Proton has none",
+            ),
             measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.proton.drive.ProtonDriveFeed"),
@@ -134,6 +181,10 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.vault.VaultBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "the only digest a vault side can offer covers ciphertext: the content key and header nonce are "
+                    + "random per write, so its digest says nothing about the plaintext a record holds",
+            ),
             measuredBy = "wattsync.core.vault.VaultBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -143,6 +194,10 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.local.SafLocalBackend",
+            contentWitness = ContentWitnessCoverage.None(
+                "SAF publishes size and modification time and no digest, for the same reason a directory on disk "
+                    + "does not",
+            ),
             measuredBy = "",
             measurement = BackendMeasurement.OTHER_PLATFORM,
             changeFeed = ChangeFeedCoverage.None(
@@ -176,6 +231,14 @@ object BackendCoverageRegistry {
     /** Entries whose measurement has to be explained, and do not explain it. */
     fun unexplained(registry: List<BackendCoverage> = entries): List<BackendCoverage> =
         registry.filter { it.measurement != BackendMeasurement.CONFORMANCE && it.reason.isNullOrBlank() }
+
+    /** Entries that declare no witness and do not say why a verify pass must read the file instead. */
+    fun undecidedContentWitness(registry: List<BackendCoverage> = entries): List<BackendCoverage> =
+        registry.filter {
+            val witness = it.contentWitness
+            witness is ContentWitnessCoverage.Has && witness.kind.name.isBlank() ||
+                witness is ContentWitnessCoverage.None && witness.reason.isBlank()
+        }
 
     /** Entries that have no change feed and do not say why the engines will scan them instead. */
     fun undecidedChangeFeed(registry: List<BackendCoverage> = entries): List<BackendCoverage> =

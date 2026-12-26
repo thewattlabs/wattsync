@@ -10,6 +10,7 @@ enum class TransferDirection {
     DELETE,
     SKIP,
     CONFLICT,
+    VERIFY,
 }
 
 enum class TransferResult {
@@ -32,6 +33,13 @@ data class TransferLogEntry(
     val result: TransferResult,
     val errorMessage: String?,
     val durationMillis: Long,
+    /**
+     * What the file was supposed to hash to, when the entry is a finding rather than a transfer.
+     *
+     * A verify pass reports both sides of a disagreement so the row can be read without the debug log; older
+     * lines decode with `null`, which is also the value every transfer writes.
+     */
+    val expectedSha256: String? = null,
 )
 
 interface TransferLogStore {

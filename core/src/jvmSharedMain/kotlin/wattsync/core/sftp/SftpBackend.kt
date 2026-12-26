@@ -7,6 +7,7 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SftpException
+import com.jcraft.jsch.SftpProgressMonitor
 import com.jcraft.jsch.UserInfo
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -287,6 +288,37 @@ class SftpBackend(
             }
             if (attrs.isLink || attrs.isDir) throw BackendException("not a file: $path")
             sftp.get(remote).use { it.readBytes() }
+        }
+    }
+
+    /**
+     * A read from [offset], which SFTP supports as a skip on the same `get`.
+     *
+     * SFTP version 3 has no checksum request, so this is the only evidence a sample can gather from a server: the
+     * bytes it serves, at the place asked for. The stream is closed on the shorter side too — a server that answers
+     * with less than was asked for returns what it sent, and the caller decides what that means.
+     */
+    override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? {
+        if (length <= 0) return ByteArray(0)
+        val normalized = Paths.normalize(path)
+        return withChannel(SftpFailures.repeatable) { sftp ->
+            val remote = resolve(normalized)
+            val attrs = try {
+                sftp.lstat(remote)
+            } catch (e: SftpException) {
+                if (e.isMissing()) throw NotFoundException("not found: $path", e) else throw e
+            }
+            if (attrs.isLink || attrs.isDir) throw BackendException("not a file: $path")
+            sftp.get(remote, null as SftpProgressMonitor?, offset).use { stream ->
+                val buffer = ByteArray(length)
+                var read = 0
+                while (read < length) {
+                    val n = stream.read(buffer, read, length - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                if (read == length) buffer else buffer.copyOf(read)
+            }
         }
     }
 

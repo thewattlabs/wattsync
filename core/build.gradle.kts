@@ -44,7 +44,7 @@ kotlin {
             // NTLM needs MD4, which Android's platform crypto does not provide: without it every SMB logon fails
             // with "no such algorithm: MD4 for provider BC", which reads like a server problem and is not one.
             implementation("com.hierynomus:smbj:0.15.0")
-            implementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
+            implementation("org.bouncycastle:bcprov-jdk18on:1.87")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

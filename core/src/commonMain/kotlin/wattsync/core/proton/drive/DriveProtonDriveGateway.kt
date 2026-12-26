@@ -153,6 +153,27 @@ class DriveProtonDriveGateway(
      * The parent is the caller's to create — the backend's `write` makes each missing level — because a gateway that
      * created folders on the way to a file would be making decisions about the tree that belong to the path rules.
      */
+    /**
+     * The current revision's digest set, joined in index order, after its manifest signature has been verified.
+     *
+     * Nothing is downloaded: a revision answers its block digests, and the signature over them is what makes the set
+     * worth recording. A revision this client cannot verify throws — the three cases are the ones the download path
+     * already refuses — because answering with digests nobody had vouched for would be a witness over an unverified
+     * claim.
+     */
+    override suspend fun contentDigest(path: String): String? {
+        val resolver = resolver()
+        val normalized = Paths.normalize(path)
+        val node = resolver.resolve(normalized) ?: return null
+        if (node.isDirectory) return null
+        val link = transport.link(shareId, node.uid)
+        val properties = link.fileProperties ?: return null
+        val revisionId = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() } ?: return null
+        val revision = transport.revision(shareId, link.linkId, revisionId)
+        requireManifest(revision, link.linkId)
+        return revision.blocks.sortedBy { it.index }.joinToString(",") { it.hash }
+    }
+
     override suspend fun upload(path: String, content: ByteArray) {
         val resolver = resolver()
         val source = requireSource()

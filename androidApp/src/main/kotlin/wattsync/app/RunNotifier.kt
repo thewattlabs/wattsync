@@ -50,6 +50,22 @@ object RunNotifier {
         post(context, pairId, R.string.notif_failed_title, pairName, reason)
     }
 
+    /**
+     * A check that found files the target no longer holds intact.
+     *
+     * This is the one notification the app posts about a run that succeeded: a check did exactly what it was asked to
+     * do, and what it found is the thing the user needs to know before they rely on the backup.
+     */
+    fun notifyVerifyFoundDamage(context: Context, pairId: String, pairName: String, differences: Int) {
+        post(
+            context,
+            pairId,
+            R.string.notif_damage_title,
+            pairName,
+            context.resources.getQuantityString(R.plurals.notif_damage_text, differences, differences),
+        )
+    }
+
     private fun post(context: Context, pairId: String, titleRes: Int, pairName: String, reason: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=

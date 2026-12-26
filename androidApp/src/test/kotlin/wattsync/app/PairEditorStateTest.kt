@@ -97,6 +97,30 @@ class PairEditorStateTest {
     }
 
     @Test
+    fun theEditorStoresTheCheckCadenceOnTheSchedule() {
+        val state = PairEditorState.from(storedPair())
+        state.scheduleEnabled = true
+        state.verifyCadence = VerifyCadence.WEEKLY
+        assertEquals(7L, state.toRequest().schedule?.verifyIntervalDays)
+
+        state.verifyCadence = VerifyCadence.MONTHLY
+        assertEquals(30L, state.toRequest().schedule?.verifyIntervalDays)
+
+        state.verifyCadence = VerifyCadence.OFF
+        assertNull(state.toRequest().schedule?.verifyIntervalDays)
+    }
+
+    @Test
+    fun aStoredCheckCadenceComesBackAsTheCadenceItWas() {
+        val weekly = storedPair().copy(schedule = wattsync.core.model.Schedule(intervalMinutes = 30, verifyIntervalDays = 7L))
+        val monthly = storedPair().copy(schedule = wattsync.core.model.Schedule(intervalMinutes = 30, verifyIntervalDays = 30L))
+
+        assertEquals(VerifyCadence.WEEKLY, PairEditorState.from(weekly).verifyCadence)
+        assertEquals(VerifyCadence.MONTHLY, PairEditorState.from(monthly).verifyCadence)
+        assertEquals(VerifyCadence.OFF, PairEditorState.from(storedPair()).verifyCadence)
+    }
+
+    @Test
     fun theIntervalFallsBackToTheFloorRatherThanCrashing() {
         val state = PairEditorState.from(storedPair())
         state.scheduleEnabled = true

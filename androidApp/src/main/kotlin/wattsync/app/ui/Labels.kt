@@ -9,6 +9,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import wattsync.app.R
+import wattsync.app.VerifyCadence
 import wattsync.core.log.DebugLevel
 import wattsync.core.log.RunStatus
 import wattsync.core.log.TransferDirection
@@ -87,6 +88,15 @@ fun ConflictPolicy.label(): String = stringResource(
         ConflictPolicy.TARGET_WINS -> R.string.editor_conflict_target_wins
         ConflictPolicy.KEEP_BOTH -> R.string.editor_conflict_keep_both
         ConflictPolicy.MANUAL -> R.string.editor_conflict_manual
+    },
+)
+
+@Composable
+fun VerifyCadence.label(): String = stringResource(
+    when (this) {
+        VerifyCadence.OFF -> R.string.editor_verify_off
+        VerifyCadence.WEEKLY -> R.string.editor_verify_weekly
+        VerifyCadence.MONTHLY -> R.string.editor_verify_monthly
     },
 )
 

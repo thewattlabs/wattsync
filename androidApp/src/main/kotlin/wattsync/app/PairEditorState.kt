@@ -34,6 +34,7 @@ class PairEditorState {
     var intervalText by mutableStateOf("60")
     var unmeteredOnly by mutableStateOf(true)
     var requireCharging by mutableStateOf(false)
+    var verifyCadence by mutableStateOf(VerifyCadence.OFF)
     var sourcePortText by mutableStateOf("22")
     var targetPortText by mutableStateOf("22")
     var sourceVault by mutableStateOf(false)
@@ -66,6 +67,7 @@ class PairEditorState {
                 intervalMinutes = intervalText.trim().toLongOrNull() ?: MIN_INTERVAL_MINUTES,
                 requireUnmeteredNetwork = unmeteredOnly,
                 requireCharging = requireCharging,
+                verifyIntervalDays = if (verifyCadence == VerifyCadence.OFF) null else verifyCadence.days,
             )
         } else {
             null
@@ -104,6 +106,7 @@ class PairEditorState {
                 state.intervalText = schedule.intervalMinutes.toString()
                 state.unmeteredOnly = schedule.requireUnmeteredNetwork
                 state.requireCharging = schedule.requireCharging
+                state.verifyCadence = VerifyCadence.of(schedule.verifyIntervalDays)
             }
         }
     }

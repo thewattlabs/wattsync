@@ -76,6 +76,12 @@
     <string name="editor_unmetered">Only on unmetered networks</string>
     <string name="editor_charging">Only while charging</string>
     <string name="editor_schedule_2fa">%1$s asks for a two-factor code at every sign-in, and a scheduled run cannot ask you for one. Save this pair without a schedule, or turn off two-factor authentication for it.</string>
+    <string name="editor_verify">Check integrity</string>
+    <string name="editor_verify_off">Never</string>
+    <string name="editor_verify_weekly">Weekly</string>
+    <string name="editor_verify_monthly">Monthly</string>
+    <string name="editor_verify_help">A check reads and compares the target and never writes, moves or deletes anything. It runs under the schedule above, with the same network and charging rules, and a check that finds damaged files sends a notification. At witness depth it reads no content; at sample depth it reads the ends of each file, 8 KiB from each end.</string>
+    <string name="editor_verify_needs_schedule">Turn on the schedule above to check integrity on its own: a check runs under that schedule and its network rules.</string>
     <string name="editor_save_credentials">Remember the password in the Android Keystore</string>
     <string name="editor_save_credentials_help">A scheduled run has nobody to ask, so it needs a saved password. Without a schedule you can leave this off and type the password at every run.</string>
     <string name="editor_save_as_preset">Also save this %1$s as a preset</string>
@@ -206,6 +212,7 @@
     <string name="notif_failed_title">%1$s failed</string>
     <string name="notif_aborted_title">%1$s stopped itself</string>
     <string name="notif_success_title">%1$s finished</string>
+    <string name="notif_damage_title">%1$s found damaged files</string>
     <string name="notif_open">Open</string>
 
     <string name="msg_run_finished">%1$s: %2$s</string>
@@ -294,6 +301,10 @@
     <plurals name="file_count">
         <item quantity="one">%1$d file</item>
         <item quantity="other">%1$d files</item>
+    </plurals>
+    <plurals name="notif_damage_text">
+        <item quantity="one">1 file no longer matches what this app recorded. Open the pair to see which.</item>
+        <item quantity="other">%1$d files no longer match what this app recorded. Open the pair to see which.</item>
     </plurals>
     <plurals name="minute_count">
         <item quantity="one">%1$d minute</item>

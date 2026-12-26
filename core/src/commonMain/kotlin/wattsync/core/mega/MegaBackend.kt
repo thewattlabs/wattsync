@@ -4,6 +4,9 @@ import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.ChangeFeed
+import wattsync.core.spi.ContentWitness
+import wattsync.core.spi.ProviderDigest
+import wattsync.core.spi.ProviderDigestKind
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -42,6 +45,26 @@ class MegaBackend(
         null
     } else {
         MegaChangeFeed(gateway, accountId)
+    }
+
+    /**
+     * MEGA's own CRC64 over a file's content, asked for one node at a time.
+     *
+     * It costs a lookup, not a download: the SDK keeps the fingerprint beside the size and modification time it already
+     * reports. That is what makes `WITNESS` possible on MEGA at all, on a service that declares nothing else about what
+     * it stores.
+     */
+    override val contentWitness: ContentWitness = object : ContentWitness {
+
+        override val kind: ProviderDigestKind = ProviderDigestKind.CRC64
+
+        override val contentDerived: Boolean = true
+
+        override suspend fun digest(entry: FileEntry): ProviderDigest? {
+            val fingerprint = session().fingerprint(gatewayPath(Paths.normalize(entry.path)))
+            return fingerprint?.takeIf { it.isNotBlank() }
+                ?.let { ProviderDigest(ProviderDigestKind.CRC64, it) }
+        }
     }
 
     override suspend fun list(path: String): List<FileEntry> {

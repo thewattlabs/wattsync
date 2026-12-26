@@ -169,6 +169,26 @@ class SmbBackend(
         }
     }
 
+    /**
+     * A ranged read, with the same checks [read] makes before it asks for bytes.
+     *
+     * The stat is not redundant with the gateway's own mapping: a reparse point has to be refused before any bytes are
+     * served, which is the rule the whole adapter keeps, and a folder is a different answer from a file that happens to
+     * be empty.
+     */
+    override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? {
+        if (length <= 0) return ByteArray(0)
+        val normalized = Paths.normalize(path)
+        return repeatable {
+            val entry = gateway.stat(resolve(normalized)) ?: throw NotFoundException("not found: $path")
+            if (entry.isDirectory) throw BackendException("not a file: $path")
+            if (entry.isReparsePoint) {
+                throw BackendException("symlinks and reparse points are not supported: $path")
+            }
+            gateway.readRange(resolve(normalized), offset, length)
+        }
+    }
+
     override suspend fun write(path: String, content: ByteArray) {
         val normalized = Paths.normalize(path)
         if (normalized.isEmpty()) throw BackendException("cannot write the backend root")

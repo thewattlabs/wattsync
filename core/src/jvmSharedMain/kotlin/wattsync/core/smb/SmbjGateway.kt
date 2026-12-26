@@ -140,6 +140,31 @@ class SmbjGateway(private val config: SmbConfig) : SmbGateway {
         ).use { file -> file.inputStream.use { it.readBytes() } }
     }
 
+    override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray = call { disk ->
+        if (length <= 0) return@call ByteArray(0)
+        val info = disk.getFileInformation(path)
+        if (info.standardInformation.isDirectory) {
+            throw SmbApiException(SmbFailureKind.FILE_IS_A_DIRECTORY, "not a file: $path")
+        }
+        disk.openFile(
+            path,
+            setOf(AccessMask.GENERIC_READ),
+            null,
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            setOf(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+        ).use { file ->
+            val buffer = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val n = file.read(buffer, offset + read, read, length - read)
+                if (n <= 0) break
+                read += n
+            }
+            if (read == length) buffer else buffer.copyOf(read)
+        }
+    }
+
     override suspend fun write(path: String, content: ByteArray) {
         call { disk ->
             disk.openFile(

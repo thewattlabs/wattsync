@@ -125,6 +125,19 @@ class FakeSmbGateway(private val caseInsensitive: Boolean = true) : SmbGateway {
         return node.content.copyOf()
     }
 
+    override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray {
+        val normalized = normalize(path)
+        record("readRange", normalized)
+        val node = nodes[key(normalized)]
+            ?: throw SmbApiException(SmbFailureKind.OBJECT_NAME_NOT_FOUND, "not found: $path")
+        if (node.isDirectory) throw SmbApiException(SmbFailureKind.FILE_IS_A_DIRECTORY, "not a file: $path")
+        denyIfListed(normalized)
+        if (offset >= node.content.size) return ByteArray(0)
+        val from = offset.toInt()
+        val to = minOf(node.content.size, from + length)
+        return node.content.copyOfRange(from, to)
+    }
+
     override suspend fun write(path: String, content: ByteArray) {
         val normalized = normalize(path)
         record("write", normalized)

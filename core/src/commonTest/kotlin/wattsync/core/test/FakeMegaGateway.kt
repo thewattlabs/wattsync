@@ -113,7 +113,19 @@ class FakeMegaGateway : MegaGateway {
         return childDirectories + childFiles
     }
 
+    /** How many downloads a run asked for, which is what a witness must not add to. */
+    var downloadCalls: Int = 0
+        private set
+
+    override suspend fun fingerprint(path: String): String? {
+        val normalized = Paths.normalize(path)
+        if (directories.contains(normalized)) return null
+        val bytes = files[normalized] ?: return null
+        return "crc64-" + bytes.contentHashCode().toUInt().toString(16)
+    }
+
     override suspend fun download(path: String): ByteArray {
+        downloadCalls += 1
         val normalized = Paths.normalize(path)
         if (node(normalized)?.isDirectory == true) throw BackendException("not a file: $path")
         return files[normalized] ?: throw NotFoundException("not found: $path")

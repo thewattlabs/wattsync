@@ -232,6 +232,11 @@ A single column of sections — Name, Source, Target, Schedule, Advanced — wit
 section is a type grid, then the fields that type needs, then `Test connection`. The section header is the only heading,
 so `Target` is never printed twice.
 
+`Advanced` holds what a pair needs once a month (§4.4, §4.6): direction, conflict and deletion policy, the vault flags,
+the saved-credential switch and `Check integrity: Never / Weekly / Monthly`. The check period is a choice inside the
+schedule rather than beside it — a check runs under the schedule's network and charging rules — so a pair with no
+schedule shows one muted sentence saying what to turn on, never a period that would never fire.
+
 ### Files
 
 Reached from a pair, so the pair is implied. A breadcrumb bar on `surface`, rows with a leading type glyph, search in
@@ -299,6 +304,7 @@ What the code does, as of this document:
 | Settings as a list, About as a screen (§5) | Adopted: three rows and three screens; the band is on About |
 | Dynamic type and contrast (§7) | Adopted: no fixed height on a text container, 48 dp targets, every status carries its word, and `ThemeContrastTest` pins the ratios |
 | The depth sheet (§5, Pair detail) | Adopted: `VerifySheet` lists the depths the pair can honour with their cost, and the choice is remembered per pair |
+| A scheduled check (§5, Editor) | Adopted: `Check integrity: Never / Weekly / Monthly` in `Advanced`, shown only where a schedule can carry it, with the same option grid as the other choices |
 | Motion (§3.5) | Adopted: `Motion` holds the duration and the two curves, and the platform's reduced-motion setting collapses them |
 
 The table is the contract: a slice is done when its row says so, and the row is updated by the pull request that lands

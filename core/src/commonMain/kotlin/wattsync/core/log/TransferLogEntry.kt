@@ -29,6 +29,14 @@ data class TransferLogEntry(
     val relativePath: String,
     val sizeBytes: Long,
     val plaintextSha256: String?,
+    /**
+     * A digest of the bytes as they sit on the encrypted side, when an engine knows it.
+     *
+     * No engine writes one: every writer states the plaintext digest (`plaintextSha256`) and leaves this `null`,
+     * because the hash a check compares is over plaintext on both sides — the one thing a Cryptomator vault's random
+     * per-file content keys do not change. The field stays for lines written by earlier versions and because dropping a
+     * column from a line-oriented log is a migration, not a cleanup; a non-null value here is still decoded and kept.
+     */
     val ciphertextSha256: String?,
     val result: TransferResult,
     val errorMessage: String?,

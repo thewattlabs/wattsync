@@ -158,21 +158,16 @@ object BackendCoverageRegistry {
         ),
         BackendCoverage(
             backend = "wattsync.core.mega.MegaBackend",
-            contentWitness = ContentWitnessCoverage.None(
-                "the SDK keeps a CRC64 fingerprint per node, but reaching it needs a MegaGateway method and a "
-                    + "measurement against the in-memory gateway. The gateway surface is what the suite measures, so "
-                    + "the method and its test land together rather than one of them shipping unmeasured",
-            ),
+            contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.CRC64, contentDerived = true),
             measuredBy = "wattsync.core.mega.MegaBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.mega.MegaChangeFeed"),
         ),
         BackendCoverage(
             backend = "wattsync.core.proton.ProtonDriveBackend",
-            contentWitness = ContentWitnessCoverage.None(
-                "the revision manifest carries the per-block digests and is verified before a block is fetched, but a "
-                    + "per-file witness costs a metadata call through the content API that this backend does not open "
-                    + "yet. It is the next witness to add, not a decision that Proton has none",
+            contentWitness = ContentWitnessCoverage.Has(
+                ProviderDigestKind.PROVIDER_MANIFEST,
+                contentDerived = true,
             ),
             measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,

@@ -2,6 +2,7 @@ package wattsync.app
 
 import kotlinx.serialization.json.Json
 import wattsync.core.model.BackendType
+import wattsync.core.model.Schedule
 import wattsync.core.model.SftpAuthMode
 import wattsync.core.model.DeletionPolicy
 import kotlin.test.Test
@@ -104,6 +105,53 @@ class StoredPairTest {
         assertEquals(endpoint, decoded.targetConfig())
         assertEquals("WORKGROUP", decoded.targetConfig().domain)
         assertEquals(445, decoded.targetConfig().port)
+    }
+
+    @Test
+    fun aScheduleStoredBeforeIntegrityChecksLoadsAsOff() {
+        val stored = """
+            {
+              "id": "pair-4",
+              "name": "Nightly",
+              "sourceTreeUri": "content://tree/phone",
+              "targetUrl": "https://dav.example.test/root",
+              "username": "user",
+              "deletionPolicy": "KEEP_ON_TARGET",
+              "schedule": {
+                "intervalMinutes": 1440,
+                "requireUnmeteredNetwork": true,
+                "requireCharging": false
+              }
+            }
+        """.trimIndent()
+
+        val pair = json.decodeFromString(StoredPair.serializer(), stored)
+
+        assertEquals(1440L, pair.schedule?.intervalMinutes)
+        assertNull(pair.schedule?.verifyIntervalDays, "a check is off until it is asked for")
+        assertEquals(VerifyCadence.OFF, VerifyCadence.of(pair.schedule?.verifyIntervalDays))
+        assertNull(PairScheduler.verifyPlan(pair))
+    }
+
+    @Test
+    fun aCheckPeriodSurvivesSerializationRoundtrip() {
+        val pair = StoredPair(
+            id = "pair-5",
+            name = "Weekly check",
+            sourceTreeUri = "content://tree/phone",
+            targetUrl = "https://dav.example.test/root",
+            username = "user",
+            deletionPolicy = DeletionPolicy.KEEP_ON_TARGET,
+            schedule = Schedule(intervalMinutes = 1440, verifyIntervalDays = 7L),
+        )
+
+        val decoded = json.decodeFromString(
+            StoredPair.serializer(),
+            json.encodeToString(StoredPair.serializer(), pair),
+        )
+
+        assertEquals(7L, decoded.schedule?.verifyIntervalDays)
+        assertEquals(7L, PairScheduler.verifyPlan(decoded)?.intervalDays)
     }
 
     @Test

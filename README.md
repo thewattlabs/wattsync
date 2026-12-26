@@ -24,6 +24,10 @@ There is no wattsync cloud. A sync pair is a private arrangement between you and
   pause its schedule without deleting it, and remove it knowing exactly what goes with it.
 - **Check before you commit**: test either side of a pair from the editor, and fetch an SFTP server's host key to compare
   with the one your administrator published, instead of being asked to type 64 hexadecimal characters.
+- **A check you choose the depth of**: from a pair's `⋯`, verify what the target holds — a listing comparison, the
+  digest the provider itself stores, the ends of each file, or every byte — with what each will read stated before it
+  starts. A check reads and reports; it never writes or deletes, and the report separates "differs" from "could not be
+  read".
 - **A record of what happened**: per-run summaries with conflicts and bytes, a transfer log you can filter to one pair
   and open down to the digests, and a debug log you can turn on when something needs diagnosing.
 

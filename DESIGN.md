@@ -222,7 +222,9 @@ never shown.
 Header: name, status pill, one line saying what the pair does. Then a summary block on `surface` — the last run's four
 counts on one meta line, the schedule, the next run. `Run now` is a full-width filled button at the bottom, inside thumb
 reach; while running it becomes `Cancel`, the band runs along the card's top edge, and the counts are honest (`3 copied,
-1 failed`) with no percentage. `⋯` holds Edit, Pause, Browse files, Clear history, Remove.
+1 failed`) with no percentage. `⋯` holds Edit, Pause, Browse files, Verify…, Clear history, Remove. `Verify…` opens the depth sheet described below: one row
+per depth the pair can honour, each with what it reads and the bytes it will read, the unavailable ones disabled with
+their reason rather than hidden. `Run now` stays the only filled button on the screen.
 
 ### Editor
 
@@ -296,6 +298,7 @@ What the code does, as of this document:
 | Activity with the log folded in (§5) | Adopted: one stat strip, then `Runs` and `Files` as two segments |
 | Settings as a list, About as a screen (§5) | Adopted: three rows and three screens; the band is on About |
 | Dynamic type and contrast (§7) | Adopted: no fixed height on a text container, 48 dp targets, every status carries its word, and `ThemeContrastTest` pins the ratios |
+| The depth sheet (§5, Pair detail) | Adopted: `VerifySheet` lists the depths the pair can honour with their cost, and the choice is remembered per pair |
 | Motion (§3.5) | Adopted: `Motion` holds the duration and the two curves, and the platform's reduced-motion setting collapses them |
 
 The table is the contract: a slice is done when its row says so, and the row is updated by the pull request that lands

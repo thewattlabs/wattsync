@@ -3,6 +3,12 @@ package wattsync.core.log
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 
+/** What a run did: moved files, or checked them. */
+enum class RunKind {
+    TRANSFER,
+    VERIFY,
+}
+
 enum class RunStatus {
     SUCCESS,
     PARTIAL,
@@ -34,6 +40,12 @@ data class RunRecord(
     val uploadedBytes: Long = 0,
     val downloadedBytes: Long = 0,
     val errorMessage: String? = null,
+    /** `TRANSFER` for a sync or backup run, `VERIFY` for an integrity check, which moved nothing. */
+    val kind: RunKind = RunKind.TRANSFER,
+    /** Files an integrity check looked at, and the two answers that are not a difference. */
+    val checkedFiles: Int = 0,
+    val mismatchedFiles: Int = 0,
+    val unknownFiles: Int = 0,
 ) {
     val durationMillis: Long
         get() = (finishedAt - startedAt).inWholeMilliseconds

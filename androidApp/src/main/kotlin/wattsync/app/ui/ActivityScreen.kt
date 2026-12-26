@@ -318,6 +318,9 @@ private fun LogEntryRow(entry: TransferLogEntry) {
                 entry.plaintextSha256?.let { digest ->
                     MonoChip(value = digest, label = stringResource(R.string.log_digest_plaintext_short))
                 }
+                entry.expectedSha256?.let { digest ->
+                    MonoChip(value = digest, label = stringResource(R.string.log_digest_expected_short))
+                }
                 entry.ciphertextSha256?.let { digest ->
                     MonoChip(value = digest, label = stringResource(R.string.log_digest_ciphertext_short))
                 }
@@ -333,6 +336,7 @@ private fun glyphOf(direction: TransferDirection): Int = when (direction) {
     TransferDirection.DELETE -> R.drawable.ic_trash
     TransferDirection.SKIP -> R.drawable.ic_dash
     TransferDirection.CONFLICT -> R.drawable.ic_warning
+    TransferDirection.VERIFY -> R.drawable.ic_shield
 }
 
 /**

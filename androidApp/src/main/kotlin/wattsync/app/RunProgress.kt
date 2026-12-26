@@ -11,6 +11,7 @@ data class RunProgress(
     val deleted: Int = 0,
     val failed: Int = 0,
     val conflicts: Int = 0,
+    val checked: Int = 0,
     val currentPath: String? = null,
 )
 
@@ -56,11 +57,13 @@ fun RunProgress.withEntry(entry: TransferLogEntry): RunProgress {
         0
     }
     val conflicts = conflicts + if (entry.direction == TransferDirection.CONFLICT) 1 else 0
+    val checked = checked + if (entry.direction == TransferDirection.VERIFY) 1 else 0
     return copy(
         copied = copied,
         deleted = deleted,
         failed = failed,
         conflicts = conflicts,
+        checked = checked,
         currentPath = entry.relativePath,
     )
 }

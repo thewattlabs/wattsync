@@ -91,6 +91,16 @@ pair and per side and fall back to the scan when a cursor is refused.
 A cursor is opaque to the engines: it may be a token, a version or an encoded snapshot of the previous tree, and the
 backend decides.
 
+### Content witnesses and range reads
+
+Two optional capabilities make a check possible without reading a file back. `Backend.contentWitness` answers what the
+service says a stored file's content is: filen declares the BLAKE3 (or SHA-512) it keeps in the file's own metadata, and
+WebDAV declares its `getetag` as a token (`contentDerived = false`, because some servers answer an inode-mtime-size
+token rather than a digest of the bytes). `Backend.readRange` answers `length` bytes from an offset, or `null` when the
+protocol has no such concept. Both default to "this backend declines", and `BackendCoverageRegistry` records every
+backend's witness or the reason it has none — SMB and SFTP have no digest to declare, MEGA's fingerprint and Proton's
+manifest are reachable but not yet wired, and a vault side can only offer a digest of ciphertext.
+
 ## 4. Engines
 
 **`BackupEngine`** (one-way). Hashes the source, compares against the transfer log, uploads what differs. Deletion
@@ -101,6 +111,15 @@ previous target into `.wattsync-versions/` before replacing it.
 (`SyncStateStore`), computes each side's change set (created / modified / deleted / unchanged), and applies the pair's
 conflict and deletion policies. Delete propagation only happens against a baseline, never on a first run. A move within
 the root is a rename; a move out of it is a deletion for that pair.
+
+**`VerifyEngine`** (read-only). Compares a side against the digest manifest at one of four depths, and never writes,
+moves or deletes at any of them (`AGENTS.md` §2.7). `STRUCTURE` compares the listing's size and modification time;
+`WITNESS` compares the digest the provider itself declares with the one recorded, which costs no content bytes; `SAMPLE`
+reads the first and last 4 KiB and compares them with the head and tail digests recorded from the bytes a run wrote;
+`FULL` reads every byte and hashes it, which is the only depth that proves a target can be restored. A budget stops a
+`FULL` pass between files and a cursor resumes it on the next run. Every outcome is reported separately — matched,
+size-changed, time-changed, missing, unrecorded, mismatched, unknown — because a file that could not be read is not a
+file that is absent, and a file the manifest never saw is not a file that matched.
 
 **`DeletionSafety`** holds the valves every delete path must pass through:
 
@@ -126,6 +145,7 @@ scratch file from being synced as a user file.
 | Sync baseline | `FileSyncStateStore` | Replaced with an atomic move, never delete-then-rename |
 | Change cursors | `FileChangeCursorStore` | Atomic replace |
 | Backend presets | `FileBackendPresetStore` | Atomic replace |
+| Digest manifest | `FileDigestManifestStore` | Atomic replace; one record per path and side, holding the digest a run wrote, so a check has an expectation that survives log compaction and *Clear history* |
 | Debug log | `FileDebugLog` | Off by default; rotated at 4 MB with three kept files; never contains credentials |
 
 `AtomicFile` (in `jvmSharedMain`) is the one implementation of "write a file without leaving a half-written one", used
@@ -294,6 +314,7 @@ that accepts Kotlin 2.5.
 | --- | --- |
 | `crypto-core` unit tests + `tests/primitives.rs` | Every primitive against published vectors: RFC 5297 SIV, vault format 8, filen v3, Proton keys/SRP/blocks/manifests |
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
+| `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops and a cursor resumes; that a witness answers with no content read |
 | `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, the SMB adapter against an in-memory share, and the smbj transport itself against a loopback Samba share the job starts on an unprivileged port — `WATTSYNC_SMB_TEST_REQUIRED` makes a missing server a failure there, so the transport cannot pass by skipping |
 | `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, editor round-tripping, stored-pair serialization, Android backend coverage |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |
@@ -361,6 +382,21 @@ These are documented behaviours, not unknown defects.
 - The deletion valve's description in the editor restates `DeletionSafety.requirePlausiblePlan` in the user's words.
   Changing the thresholds means changing `editor_allow_mass_deletion_help` with them; a test cannot compare prose with
   code, so that pair is kept true by review.
+
+**Integrity checks**
+
+- What each depth does *not* prove is stated where a user chooses it: `STRUCTURE` compares a size and a timestamp, which a
+  corrupted file keeps; `SAMPLE` reads the ends, so damage in the middle passes; `WITNESS` compares a digest the provider
+  itself reports, so a provider that alters the stored bytes *and* its own declared digest consistently cannot be caught
+  by a client with no agent on it, and the record says whether the comparison was ever cross-checked against a digest
+  this app computed. Only `FULL` proves the bytes on the target hash to what was sent, and it inherits the whole-file
+  memory limit above.
+- A first `FULL` pass over paths the manifest has never seen *adopts* what it finds: the record says what the target holds
+  now and `crossChecked = false`, because adopting is not the same as verifying.
+- SFTP, SMB and local storage declare no witness, and filen, MEGA and Proton cannot read a partial file, so a pair on
+  those backends offers the depths its sides can honour and the sheet shows the rest as unavailable with the reason.
+- The check is per pair and per run: it takes the pair's lock, so a scheduled backup and a manual check never interleave,
+  and nothing sweeps across pairs.
 
 **Observability**
 

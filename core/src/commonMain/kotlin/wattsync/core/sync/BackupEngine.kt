@@ -61,6 +61,7 @@ class BackupEngine(
     private val debugLog: DebugLog = NoOpDebugLog,
     private val cursors: ChangeCursorStore = InMemoryChangeCursorStore(),
     private val manifests: DigestManifestStore = InMemoryDigestManifestStore(),
+    private val observer: RunObserver = RunObserver.None,
 ) {
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): BackupRunSummary {
         require(pair.mode == SyncMode.BACKUP) { "BackupEngine only supports BACKUP mode, got ${pair.mode}" }
@@ -126,6 +127,7 @@ class BackupEngine(
                 source = source,
                 target = target,
                 path = file.path,
+                sourceSize = file.sizeBytes,
                 lastUpload = lastUploads[file.path],
                 targetEntry = targetFiles[file.path],
                 runId = runId,
@@ -218,7 +220,17 @@ class BackupEngine(
             val targetEntry = target.metadataOrNull(path)?.let { entry ->
                 FileEntry(path, entry.isDirectory, entry.sizeBytes, entry.modifiedAtEpochMillis, entry.etag)
             }
-            summary = syncFile(pair, source, target, path, lastUploads[path], targetEntry, runId, summary)
+            summary = syncFile(
+                pair = pair,
+                source = source,
+                target = target,
+                path = path,
+                sourceSize = metadata.sizeBytes,
+                lastUpload = lastUploads[path],
+                targetEntry = targetEntry,
+                runId = runId,
+                summary = summary,
+            )
         }
 
         val deletions = gone.distinct().filterNot { SyncPaths.isSystemPath(it) }
@@ -253,12 +265,14 @@ class BackupEngine(
         source: Backend,
         target: Backend,
         path: String,
+        sourceSize: Long?,
         lastUpload: TransferLogEntry?,
         targetEntry: FileEntry?,
         runId: String,
         summary: BackupRunSummary,
     ): BackupRunSummary {
         val actionStart = clock.now()
+        observer.onFileStarted(path, sourceSize)
         val bytes = try {
             source.read(path)
         } catch (e: CancellationException) {

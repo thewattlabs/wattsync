@@ -33,6 +33,7 @@ import wattsync.app.AppViewModel
 import wattsync.app.R
 import wattsync.app.StoredEndpoint
 import wattsync.app.StoredPair
+import wattsync.app.formatBytes
 import wattsync.app.middleEllipsize
 import wattsync.app.progressCount
 import wattsync.app.progressCountText
@@ -55,10 +56,12 @@ fun PairDetailScreen(
     onEdit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val running = appViewModel.runningPairId.value == pair.id
-    val busyElsewhere = appViewModel.hasRunInProgress() && !running
-    val progress = appViewModel.progress.value?.takeIf { it.pairId == pair.id }
-    val verifying = progress?.mode == RunKind.VERIFY
+    val active = appViewModel.activeRun(pair.id)
+    val running = active != null
+    val owned = appViewModel.ownsRun(pair.id)
+    val busyElsewhere = !running && appViewModel.hasRunInProgress()
+    val progress = appViewModel.progressFor(pair.id)
+    val verifying = active?.mode == RunKind.VERIFY
     val lastRun = appViewModel.lastRunFor(pair.id)
     val source = pair.sourceConfig()
     val target = pair.targetConfig()
@@ -151,7 +154,9 @@ fun PairDetailScreen(
                         )
                         progress.currentPath?.let { path ->
                             Text(
-                                text = middleEllipsize(path),
+                                text = progress.currentBytes?.let { size ->
+                                    stringResource(R.string.pairs_progress_file, middleEllipsize(path), formatBytes(size))
+                                } ?: middleEllipsize(path),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.wattsync.muted,
                                 maxLines = 1,
@@ -219,23 +224,23 @@ fun PairDetailScreen(
             PrimaryButton(
                 text = stringResource(
                     when {
-                        !running -> R.string.action_run_now
-                        verifying -> R.string.action_stop_check
-                        else -> R.string.action_cancel
+                        owned -> if (verifying) R.string.action_stop_check else R.string.action_cancel
+                        running -> if (verifying) R.string.status_checking else R.string.status_running
+                        else -> R.string.action_run_now
                     },
                 ),
                 onClick = {
-                    if (running) {
-                        appViewModel.cancelRun()
-                    } else {
-                        appViewModel.runPair(
+                    when {
+                        owned -> appViewModel.cancelRun()
+                        running -> Unit
+                        else -> appViewModel.runPair(
                             pair,
                             runCredentials(sourceCredentials, targetCredentials),
                             saveCredentials,
                         )
                     }
                 },
-                enabled = running || !busyElsewhere,
+                enabled = owned || !running && !busyElsewhere,
                 modifier = Modifier.fillMaxWidth().testTag("pair_primary_action"),
             )
             TextButton(
@@ -277,7 +282,7 @@ fun PairOverflowAction(
     var menuOpen by remember { mutableStateOf(false) }
     var confirmingClear by remember { mutableStateOf(false) }
     var confirmingRemove by remember { mutableStateOf(false) }
-    val running = appViewModel.runningPairId.value == pair.id
+    val running = appViewModel.activeRun(pair.id) != null
 
     Box {
         IconButton(onClick = { menuOpen = true }, modifier = Modifier.testTag("pair_more")) {

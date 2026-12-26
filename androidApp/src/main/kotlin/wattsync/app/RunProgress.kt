@@ -21,7 +21,10 @@ data class RunProgress(
     val failed: Int = 0,
     val conflicts: Int = 0,
     val checked: Int = 0,
+    /** The file being read or written right now — not the last one finished, which is the log entry's job. */
     val currentPath: String? = null,
+    /** That file's size when the run knew it before starting, so the line can say how big the wait is. */
+    val currentBytes: Long? = null,
 )
 
 /**
@@ -74,5 +77,6 @@ fun RunProgress.withEntry(entry: TransferLogEntry): RunProgress {
         conflicts = conflicts,
         checked = checked,
         currentPath = entry.relativePath,
+        currentBytes = entry.sizeBytes,
     )
 }

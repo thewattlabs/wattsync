@@ -23,7 +23,7 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         val pair = services.pairs.load().firstOrNull { it.id == pairId } ?: return Result.failure()
         val runner = PairRunner(services, services.debugLog())
         return try {
-            runner.run(pair)
+            runner.run(pair, owner = RunOwner.SCHEDULED)
             Result.success()
         } catch (e: RunAlreadyInProgressException) {
             Result.success()

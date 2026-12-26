@@ -106,7 +106,7 @@ private class DeviceVerifyStep(
 ) : VerifyStep {
 
     override suspend fun run(): VerifyRunSummary =
-        PairRunner(services, services.debugLog()).verify(pair, depth())
+        PairRunner(services, services.debugLog()).verify(pair, depth(), owner = RunOwner.SCHEDULED)
 
     override fun notifyDamage(differences: Int) = RunNotifier.notifyVerifyFoundDamage(
         context,

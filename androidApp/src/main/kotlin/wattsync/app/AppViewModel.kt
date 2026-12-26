@@ -31,6 +31,7 @@ import wattsync.core.spi.listChildren
 import wattsync.core.model.BackendPreset
 import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
+import wattsync.core.sync.IntegrityDepth
 import wattsync.core.sync.PairHistory
 import wattsync.core.sync.RunAlreadyInProgressException
 

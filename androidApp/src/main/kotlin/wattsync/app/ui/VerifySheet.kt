@@ -29,6 +29,7 @@ import wattsync.app.ManifestSummary
 import wattsync.app.formatBytes
 import wattsync.app.R
 import wattsync.app.StoredPair
+import wattsync.app.requiresCredentialInput
 import wattsync.core.model.BackendType
 import wattsync.core.sync.IntegrityDepth
 

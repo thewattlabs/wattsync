@@ -34,7 +34,6 @@ import wattsync.app.R
 import wattsync.app.StoredEndpoint
 import wattsync.app.StoredPair
 import wattsync.app.middleEllipsize
-import wattsync.app.relativeTime
 import wattsync.app.requiresCredentialInput
 import wattsync.core.model.SftpAuthMode
 

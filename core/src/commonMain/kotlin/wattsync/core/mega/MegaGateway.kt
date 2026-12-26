@@ -90,5 +90,15 @@ interface MegaGateway {
      */
     suspend fun sequenceNumber(): Long?
 
+    /**
+     * The fingerprint MEGA keeps for the file at [path], or `null` for a folder and for a path it has none for.
+     *
+     * MEGA computes a CRC64 over a file's content and reports it per node, so asking for it costs one lookup rather
+     * than a download. It is a checksum, not a cryptographic digest: it detects damage, and `SPECS.md` §13 says what
+     * that leaves out. It is on the gateway rather than reached through the SDK directly because the gateway is what
+     * `MegaBackendConformanceTest` measures, and a capability only the real transport has is one nothing tests.
+     */
+    suspend fun fingerprint(path: String): String?
+
     suspend fun close()
 }

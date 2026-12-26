@@ -40,6 +40,17 @@ class FakeProtonDriveGateway : ProtonDriveGateway {
         return null
     }
 
+    /** How many downloads a run asked for, which is what a witness must not add to. */
+    var downloadCalls: Int = 0
+        private set
+
+    override suspend fun contentDigest(path: String): String? {
+        val normalized = Paths.normalize(path)
+        if (directories.contains(normalized)) return null
+        val bytes = files[normalized] ?: return null
+        return "manifest-" + bytes.contentHashCode().toUInt().toString(16)
+    }
+
     override suspend fun children(path: String): List<ProtonDriveNode> {
         val normalized = Paths.normalize(path)
         if (normalized == failChildrenFor) {
@@ -61,6 +72,7 @@ class FakeProtonDriveGateway : ProtonDriveGateway {
     }
 
     override suspend fun download(path: String): ByteArray {
+        downloadCalls += 1
         val normalized = Paths.normalize(path)
         if (node(normalized)?.isDirectory == true) throw BackendException("not a file: $path")
         return files[normalized] ?: throw NotFoundException("not found: $path")

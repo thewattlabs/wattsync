@@ -44,6 +44,20 @@ interface ProtonDriveGateway {
 
     suspend fun download(path: String): ByteArray
 
+    /**
+     * A comparable statement over the digests the current revision of [path] declares, or `null` when the path is a
+     * folder, has no revision, or [path] is not there.
+     *
+     * The value is the revision's per-block digests, in index order, joined — Proton signs that set, and the signature is
+     * verified before this method answers, so two equal strings mean the same blocks under the same signature. It is
+     * returned as one opaque string rather than as a digest of our own because nothing here may pretend to recompute
+     * Proton's statement: the record stores it whole, and a change in it is what a check reports.
+     *
+     * A revision whose manifest this client cannot verify throws, as a download does: `SPECS.md` §13 lists the three
+     * cases, and a witness that answered anyway would be reporting on blocks nobody had vouched for.
+     */
+    suspend fun contentDigest(path: String): String?
+
     suspend fun upload(path: String, content: ByteArray)
 
     suspend fun createFolder(path: String)

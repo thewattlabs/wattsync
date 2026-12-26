@@ -71,4 +71,11 @@ enum class ProviderDigestKind {
      * necessarily a function of the content — see [ContentWitness.contentDerived].
      */
     PROVIDER_ETAG,
+
+    /**
+     * A provider's own statement over the digest set of a file, which is Proton's case: a revision declares a digest
+     * per block and signs the set. It is a function of the content, but it is not one of ours, so a record stores it
+     * whole rather than pretending it can recompute it.
+     */
+    PROVIDER_MANIFEST,
 }

@@ -26,6 +26,19 @@ class TransferLogCodecTest {
     }
 
     @Test
+    fun aLineThatStillCarriesACiphertextDigestDecodes() {
+        val line = """{"id":7,"syncPairId":"pair-3","timestamp":"2025-01-02T03:04:05Z",""" +
+            """"direction":"UPLOAD","relativePath":"a.txt","sizeBytes":3,""" +
+            """"plaintextSha256":"aa","ciphertextSha256":"bb","result":"SUCCESS",""" +
+            """"errorMessage":null,"durationMillis":1}"""
+
+        val decoded = TransferLogCodec.decode(line)
+
+        assertEquals("aa", decoded.plaintextSha256)
+        assertEquals("bb", decoded.ciphertextSha256, "an older line keeps what it recorded")
+    }
+
+    @Test
     fun decodeHandlesFailureEntries() {
         val entry = TransferLogEntry(
             syncPairId = "pair-2",

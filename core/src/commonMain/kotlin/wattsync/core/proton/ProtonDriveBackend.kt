@@ -4,6 +4,9 @@ import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.ChangeFeed
+import wattsync.core.spi.ContentWitness
+import wattsync.core.spi.ProviderDigest
+import wattsync.core.spi.ProviderDigestKind
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -35,6 +38,25 @@ class ProtonDriveBackend(
      * has been read once would have no way to place an event in a path.
      */
     override val changeFeed: ChangeFeed? get() = gateway.changeFeed
+
+    /**
+     * The revision manifest as a witness: one metadata read per file, and no block transferred.
+     *
+     * It is the strongest cheap evidence in the tree after filen's, because the digests come from the uploader and are
+     * signed. What it is not is a digest this app can recompute — Proton's manifest covers ciphertext blocks — so it is
+     * recorded and compared as the provider's own statement, and the report says the comparison was not cross-checked.
+     */
+    override val contentWitness: ContentWitness = object : ContentWitness {
+
+        override val kind: ProviderDigestKind = ProviderDigestKind.PROVIDER_MANIFEST
+
+        override val contentDerived: Boolean = true
+
+        override suspend fun digest(entry: FileEntry): ProviderDigest? =
+            gateway.contentDigest(gatewayPath(Paths.normalize(entry.path)))
+                ?.takeIf { it.isNotBlank() }
+                ?.let { ProviderDigest(ProviderDigestKind.PROVIDER_MANIFEST, it) }
+    }
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)

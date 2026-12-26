@@ -123,6 +123,16 @@ interface SmbGateway {
 
     suspend fun read(path: String): ByteArray
 
+    /**
+     * [length] bytes of [path] from [offset].
+     *
+     * SMB2 reads at an offset on an open file, so a sample of a share is one request rather than a download. A server
+     * that answers short is telling the truth about a file that ended early, and that is the caller's to interpret; an
+     * absent path is [SmbFailureKind.OBJECT_NAME_NOT_FOUND] and a folder is [SmbFailureKind.FILE_IS_A_DIRECTORY], as
+     * [read] maps them.
+     */
+    suspend fun readRange(path: String, offset: Long, length: Int): ByteArray
+
     /** Creates or truncates the file at [path]. The parent must exist; [SmbBackend] creates it. */
     suspend fun write(path: String, content: ByteArray)
 

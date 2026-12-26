@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import wattsync.app.AppViewModel
 import wattsync.app.R
 import wattsync.app.StoredPair
+import wattsync.core.log.RunKind
 
 /**
  * Sync: the pairs, and the way into one (§5, §4.1).
@@ -50,9 +51,12 @@ fun PairsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(appViewModel.pairs, key = { it.id }) { pair ->
+            val running = appViewModel.runningPairId.value == pair.id
+            val verifying = appViewModel.progress.value?.takeIf { it.pairId == pair.id }?.mode == RunKind.VERIFY
             PairCard(
                 pair = pair,
-                running = appViewModel.runningPairId.value == pair.id,
+                running = running,
+                verifying = verifying,
                 lastRun = appViewModel.lastRunFor(pair.id),
                 onClick = { onOpenPair(pair) },
             )
@@ -64,6 +68,7 @@ fun PairsScreen(
 private fun PairCard(
     pair: StoredPair,
     running: Boolean,
+    verifying: Boolean,
     lastRun: wattsync.core.log.RunRecord?,
     onClick: () -> Unit,
 ) {
@@ -76,7 +81,7 @@ private fun PairCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            StatusPill(pairStatus(pair, running, lastRun))
+            StatusPill(pairStatus(pair, running, lastRun, verifying = verifying))
         }
         Text(
             text = pairWhereLine(pair),

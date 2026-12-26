@@ -335,7 +335,7 @@ that accepts Kotlin 2.5.
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
 | `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops and a cursor resumes; that a witness answers with no content read |
 | `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, the SMB adapter against an in-memory share, and the smbj transport itself against a loopback Samba share the job starts on an unprivileged port — `WATTSYNC_SMB_TEST_REQUIRED` makes a missing server a failure there, so the transport cannot pass by skipping |
-| `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, editor round-tripping, stored-pair serialization, Android backend coverage, the scheduled check's plan and its four outcomes |
+| `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, the counts a transfer and a check each report, the status phrase a check gets, editor round-tripping, stored-pair serialization, Android backend coverage, the scheduled check's plan and its four outcomes |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |
 | `:androidApp:lintDebug` | Android lint, including the sources of the modules the app depends on |
 
@@ -470,7 +470,9 @@ opens the `Debug log` subpage, or returns to Sync respectively.
 
 **Run lifecycle.** A manual run is a `Job` the user can stop. Progress is counted from the transfer log as the run
 writes it — copies, deletions, failures, conflicts and the path in flight — because a run discovers its work as it goes
-and has no honest total to divide by before it starts. Only one run is in progress at a time; the other pairs say so
+and has no honest total to divide by before it starts. A check counts its own two numbers instead, files examined and
+files that differ, and the run's kind travels with the counters (`RunProgress.mode`), so a pass never reports a copy
+count it did not make and its band advances as files are settled. Only one run is in progress at a time; the other pairs say so
 rather than going quietly dead. A scheduled run's outcomes are reported by `SyncWorker`: a missing credential, a
 deletion-guard refusal and a validation refusal stop the pair and notify immediately, because none of them is fixed by
 retrying; anything else is retried five times and notified when the attempts are spent.
@@ -497,7 +499,10 @@ kind of message: something the app did while nobody was looking. Tapping a notif
 pushed, which is where the failure it is about can be read.
 
 **Presentation.** Every enum the user sees is mapped to a phrase (`SyncMode`, `ConflictPolicy`, `DeletionPolicy`,
-`RunStatus`, `TransferDirection`, `TransferResult`, `DebugLevel`), times are rendered in the device's locale and zone
+`RunStatus`, `TransferDirection`, `TransferResult`, `DebugLevel`), and a pair's status has its own value
+(`StatusPhrase`) in which a check in progress is `Checking` rather than `Running`: the pill is where a person finds out
+what the app is doing to their files, and a check reads them without writing anything. A finished check says what it
+checked and how many files differ, in `Activity` as well as on the pair, from one function that knows the two kinds., times are rendered in the device's locale and zone
 with a relative form for recent ones, and a local folder shows the display name `DocumentFile` reports rather than the
 `content://` tree URI the storage layer stores. A pair's status is one of six phrases chosen in one place
 (`pairStatusPhrase`), and its pill always carries the word: the dot and the tint are a second channel, never the only

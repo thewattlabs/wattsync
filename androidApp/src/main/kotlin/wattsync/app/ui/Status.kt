@@ -15,6 +15,7 @@ enum class StatusPhrase {
     PARTLY_SUCCEEDED,
     FAILED,
     RUNNING,
+    CHECKING,
     PAUSED,
     NEVER_RUN,
 }
@@ -24,6 +25,7 @@ fun StatusPhrase.labelRes(): Int = when (this) {
     StatusPhrase.PARTLY_SUCCEEDED -> R.string.status_partial
     StatusPhrase.FAILED -> R.string.status_failed
     StatusPhrase.RUNNING -> R.string.status_running
+    StatusPhrase.CHECKING -> R.string.status_checking
     StatusPhrase.PAUSED -> R.string.status_paused
     StatusPhrase.NEVER_RUN -> R.string.status_never_run
 }
@@ -34,13 +36,19 @@ fun StatusPhrase.labelRes(): Int = when (this) {
  * The order is the one a person reads it in: a run in progress outranks everything, a paused pair says so instead of
  * its last result (it is not going to add another), and a pair that has never run is `Never run` rather than a success
  * nobody had.
+ *
+ * A check is a run in progress that moves nothing, so it gets its own word rather than sharing `Running`: the pill is
+ * where a person looks to find out what the app is doing to their files, and "checking" is the answer that says the
+ * target is being read and not written.
  */
 fun pairStatusPhrase(
     running: Boolean,
     enabled: Boolean,
     hasSchedule: Boolean,
     lastRun: RunStatus?,
+    verifying: Boolean = false,
 ): StatusPhrase = when {
+    verifying -> StatusPhrase.CHECKING
     running -> StatusPhrase.RUNNING
     hasSchedule && !enabled -> StatusPhrase.PAUSED
     lastRun == null -> StatusPhrase.NEVER_RUN

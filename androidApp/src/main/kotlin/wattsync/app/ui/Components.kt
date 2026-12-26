@@ -58,13 +58,13 @@ import wattsync.app.R
 fun StatusPill(phrase: StatusPhrase, modifier: Modifier = Modifier) {
     val extras = MaterialTheme.wattsync
     val foreground = when (phrase) {
-        StatusPhrase.SUCCEEDED, StatusPhrase.RUNNING -> extras.success
+        StatusPhrase.SUCCEEDED, StatusPhrase.RUNNING, StatusPhrase.CHECKING -> extras.success
         StatusPhrase.PARTLY_SUCCEEDED -> extras.warn
         StatusPhrase.FAILED -> extras.danger
         StatusPhrase.PAUSED, StatusPhrase.NEVER_RUN -> extras.muted
     }
     val background = when (phrase) {
-        StatusPhrase.SUCCEEDED, StatusPhrase.RUNNING -> extras.successContainer
+        StatusPhrase.SUCCEEDED, StatusPhrase.RUNNING, StatusPhrase.CHECKING -> extras.successContainer
         StatusPhrase.PARTLY_SUCCEEDED -> extras.warnContainer
         StatusPhrase.FAILED -> extras.dangerContainer
         StatusPhrase.PAUSED, StatusPhrase.NEVER_RUN -> MaterialTheme.colorScheme.surfaceVariant
@@ -460,7 +460,7 @@ fun DetailSheet(
 fun StatusDot(phrase: StatusPhrase, modifier: Modifier = Modifier) {
     val extras = MaterialTheme.wattsync
     val colour = when (phrase) {
-        StatusPhrase.SUCCEEDED, StatusPhrase.RUNNING -> extras.success
+        StatusPhrase.SUCCEEDED, StatusPhrase.RUNNING, StatusPhrase.CHECKING -> extras.success
         StatusPhrase.PARTLY_SUCCEEDED -> extras.warn
         StatusPhrase.FAILED -> extras.danger
         StatusPhrase.PAUSED, StatusPhrase.NEVER_RUN -> extras.muted

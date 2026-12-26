@@ -52,11 +52,21 @@ fun pairWhenLine(pair: StoredPair, lastRun: RunRecord?): String {
     return stringResource(R.string.pairs_card_when, schedule, last)
 }
 
-/** The pill's phrase for a pair, from what the app knows about it. */
-fun pairStatus(pair: StoredPair, running: Boolean, lastRun: RunRecord?): StatusPhrase =
-    pairStatusPhrase(
-        running = running,
-        enabled = pair.enabled,
-        hasSchedule = pair.schedule != null,
-        lastRun = lastRun?.status,
-    )
+/**
+ * The pill's phrase for a pair, from what the app knows about it.
+ *
+ * [verifying] is the one thing the pair cannot answer about itself — it is the app's current run, not the pair's
+ * state — so it is passed in from the progress the screen already holds, and both screens pass it from the same value.
+ */
+fun pairStatus(
+    pair: StoredPair,
+    running: Boolean,
+    lastRun: RunRecord?,
+    verifying: Boolean = false,
+): StatusPhrase = pairStatusPhrase(
+    running = running,
+    enabled = pair.enabled,
+    hasSchedule = pair.schedule != null,
+    lastRun = lastRun?.status,
+    verifying = verifying,
+)

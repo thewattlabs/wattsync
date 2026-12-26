@@ -43,7 +43,9 @@ import wattsync.app.R
 import wattsync.app.formatBytes
 import wattsync.app.formatDuration
 import wattsync.app.formatTimestamp
+import wattsync.app.isCheck
 import wattsync.app.middleEllipsize
+import wattsync.app.runCountText
 import wattsync.core.log.RunRecord
 import wattsync.core.log.TransferDirection
 import wattsync.core.log.TransferLogEntry
@@ -184,22 +186,30 @@ private fun RunsSegment(records: List<RunRecord>, state: LazyListState) {
             FactRow(stringResource(R.string.activity_run_started), formatTimestamp(record.startedAt))
             FactRow(stringResource(R.string.activity_run_finished), formatTimestamp(record.finishedAt))
             FactRow(stringResource(R.string.activity_run_duration), formatDuration(record.durationMillis))
-            FactRow(stringResource(R.string.activity_run_scanned), record.scannedFiles.toString())
-            FactRow(stringResource(R.string.activity_run_counts_label), runCounts(record))
-            if (record.conflictFiles > 0) {
+            if (record.isCheck) {
+                FactRow(stringResource(R.string.activity_run_checked), record.checkedFiles.toString())
+                FactRow(stringResource(R.string.activity_run_differ), record.mismatchedFiles.toString())
+                if (record.unknownFiles > 0) {
+                    FactRow(stringResource(R.string.activity_run_unknown), record.unknownFiles.toString())
+                }
+            } else {
+                FactRow(stringResource(R.string.activity_run_scanned), record.scannedFiles.toString())
+                FactRow(stringResource(R.string.activity_run_counts_label), runCounts(record))
+                if (record.conflictFiles > 0) {
+                    FactRow(
+                        stringResource(R.string.activity_run_conflicts),
+                        record.conflictFiles.toString(),
+                    )
+                }
                 FactRow(
-                    stringResource(R.string.activity_run_conflicts),
-                    record.conflictFiles.toString(),
+                    stringResource(R.string.dash_run_bytes),
+                    stringResource(
+                        R.string.activity_run_bytes,
+                        formatBytes(record.downloadedBytes),
+                        formatBytes(record.uploadedBytes),
+                    ),
                 )
             }
-            FactRow(
-                stringResource(R.string.dash_run_bytes),
-                stringResource(
-                    R.string.activity_run_bytes,
-                    formatBytes(record.downloadedBytes),
-                    formatBytes(record.uploadedBytes),
-                ),
-            )
             record.errorMessage?.let { message ->
                 Text(
                     text = message,
@@ -211,14 +221,12 @@ private fun RunsSegment(records: List<RunRecord>, state: LazyListState) {
     }
 }
 
+/** A run's counts in the words its kind uses, which is the one place that decides it (`CountText.kt`). */
 @Composable
-private fun runCounts(record: RunRecord): String = stringResource(
-    R.string.dash_run_counts,
-    record.uploadedFiles + record.downloadedFiles,
-    record.skippedFiles,
-    record.deletedFiles,
-    record.failedFiles,
-)
+private fun runCounts(record: RunRecord): String {
+    val counts = runCountText(record)
+    return stringResource(counts.resId, *counts.args.toTypedArray())
+}
 
 @Composable
 private fun FilesSegment(entries: List<TransferLogEntry>, state: LazyListState) {

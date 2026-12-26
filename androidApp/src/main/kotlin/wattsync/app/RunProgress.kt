@@ -1,5 +1,6 @@
 package wattsync.app
 
+import wattsync.core.log.RunKind
 import wattsync.core.log.TransferDirection
 import wattsync.core.log.TransferLogEntry
 import wattsync.core.log.TransferLogStore
@@ -7,6 +8,14 @@ import wattsync.core.log.TransferResult
 
 data class RunProgress(
     val pairId: String,
+    /**
+     * Which kind of run this is counting, because the two count different things.
+     *
+     * A transfer has copies, deletions and failures; a check has files examined and files that differ, and no copy
+     * count at all. The distinction is carried here rather than inferred from the counters, because a check that has
+     * examined nothing yet and a transfer that has copied nothing yet look identical.
+     */
+    val mode: RunKind = RunKind.TRANSFER,
     val copied: Int = 0,
     val deleted: Int = 0,
     val failed: Int = 0,

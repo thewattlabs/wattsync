@@ -58,7 +58,7 @@ class PairRunner(
         depth: IntegrityDepth,
         budget: VerifyBudget = VerifyBudget.Unlimited,
         credentials: RunCredentials = RunCredentials(),
-    ): String = runLock.withPairLock(pair.id) { verifyLocked(pair, depth, budget, credentials) }
+    ): VerifyRunSummary = runLock.withPairLock(pair.id) { verifyLocked(pair, depth, budget, credentials) }
 
     /**
      * Throws [RunAlreadyInProgressException] rather than waiting: a user who asked to clear a
@@ -132,7 +132,7 @@ class PairRunner(
         depth: IntegrityDepth,
         budget: VerifyBudget,
         credentials: RunCredentials,
-    ): String {
+    ): VerifyRunSummary {
         val startedAt = Clock.System.now()
         debugLog.info("PairRunner", "verify started for pair ${pair.id} at ${depth.name.lowercase()}")
         val factory = BackendFactory(services)
@@ -159,7 +159,7 @@ class PairRunner(
             val summary = VerifyEngine(hasher, services.digests, logStore, debugLog = debugLog)
                 .run(syncPair, source.backend, target.backend, depth, budget)
             recordRun(pair, startedAt, verify = summary)
-            return summary.describe()
+            return summary
         } catch (e: Exception) {
             debugLog.error("PairRunner", "verify failed for pair ${pair.id}", e)
             recordRun(pair, startedAt, error = e.message ?: e::class.simpleName ?: "verify failed")

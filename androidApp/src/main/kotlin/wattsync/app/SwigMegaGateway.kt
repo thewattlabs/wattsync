@@ -316,6 +316,11 @@ class SwigMegaGateway(
         SharedRoot(owner, node)
     }
 
+    override suspend fun fingerprint(path: String): String? = withContext(Dispatchers.IO) {
+        val node = resolve(Paths.normalize(path)) ?: return@withContext null
+        if (node.isFolder) null else node.fingerprint?.takeIf { it.isNotBlank() }
+    }
+
     private fun SdkMegaNode.describe(path: String): MegaNode =
         megaNode(path, isFolder, size, modificationTime)
 

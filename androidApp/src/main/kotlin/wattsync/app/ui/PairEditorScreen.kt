@@ -373,6 +373,28 @@ private fun AdvancedSection(
             )
         }
 
+        FieldLabel(stringResource(R.string.editor_verify))
+        if (state.scheduleEnabled && state.enabled) {
+            OptionGrid(
+                options = wattsync.app.VerifyCadence.entries.toList(),
+                selected = state.verifyCadence,
+                onSelect = { cadence -> state.verifyCadence = cadence },
+                label = { cadence -> cadence.label() },
+                columns = 3,
+            )
+            Text(
+                text = stringResource(R.string.editor_verify_help),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.wattsync.muted,
+            )
+        } else {
+            Text(
+                text = stringResource(R.string.editor_verify_needs_schedule),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.wattsync.muted,
+            )
+        }
+
         if (scheduleNeedsSaved) {
             CheckboxRow(
                 label = stringResource(R.string.editor_save_credentials),

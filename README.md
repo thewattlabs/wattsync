@@ -27,7 +27,9 @@ There is no wattsync cloud. A sync pair is a private arrangement between you and
 - **A check you choose the depth of**: from a pair's `⋯`, verify what the target holds — a listing comparison, the
   digest the provider itself stores, the ends of each file, or every byte — with what each will read stated before it
   starts. A check reads and reports; it never writes or deletes, and the report separates "differs" from "could not be
-  read".
+  read". A scheduled pair can also check itself: `Check integrity` in the editor offers weekly or monthly, runs under
+  the pair's own network and charging rules, and sends one notification when it finds a file that will not restore.
+  Nothing is sent when the check finds nothing.
 - **A record of what happened**: per-run summaries with conflicts and bytes, a transfer log you can filter to one pair
   and open down to the digests, and a debug log you can turn on when something needs diagnosing.
 

@@ -126,6 +126,9 @@ fun secretKey(pairId: String) = "webdav-password:$pairId"
 
 const val MIN_INTERVAL_MINUTES = 15L
 
+/** The shortest check period offered or accepted: a daily pass over a full backup is a lot of reading already. */
+const val MIN_VERIFY_INTERVAL_DAYS = 1L
+
 fun intervalError(minutes: String): Int? {
     val value = minutes.trim().toLongOrNull() ?: return R.string.editor_interval_error
     return if (value < MIN_INTERVAL_MINUTES) R.string.editor_interval_error else null

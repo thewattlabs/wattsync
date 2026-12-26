@@ -280,6 +280,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             vaultMode = request.vaultMode,
             sourceEndpoint = request.source,
             targetEndpoint = request.target,
+            verifyDepth = existing?.verifyDepth,
         )
         if (existing == null) {
             pairs.add(pair)
@@ -412,12 +413,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * It shares the one-run-at-a-time slot with a transfer, because both open the same backends and one of them
      * writes what the other reads. Progress is reported the same way a run reports it, from the log entries the
      * engine writes, so the screen does not have to know which of the two is running.
+     *
+     * [notifyOnDamage] makes a finding arrive as a notification as well as a message: a check outlives the sheet that
+     * started it, and the user who asked for one and then put the phone down is exactly who a silent finding fails.
+     * A scheduled check announces its findings the same way, through `VerifyWorker`.
      */
     fun verifyPair(
         pair: StoredPair,
         depth: IntegrityDepth,
         credentials: RunCredentials,
         saveCredentials: Boolean,
+        notifyOnDamage: Boolean = false,
     ) {
         if (runningPairId.value != null) {
             emit(text(R.string.pairs_run_running_other))
@@ -447,9 +453,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     progress.value = progress.value?.withEntry(entry)
                 }
                 val summary = PairRunner(services, services.debugLog(), reporting).verify(pair, depth, credentials = credentials)
+                if (notifyOnDamage && summary.differences > 0) {
+                    RunNotifier.notifyVerifyFoundDamage(context, pair.id, pair.name, summary.differences)
+                }
                 emit(
                     UiMessage(
-                        text = text(R.string.msg_verify_finished, pair.name, summary),
+                        text = text(R.string.msg_verify_finished, pair.name, summary.describe()),
                         action = UiAction.OPEN_LOG,
                         actionLabel = text(R.string.action_view_log),
                     ),

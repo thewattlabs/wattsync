@@ -95,11 +95,25 @@ backend decides.
 
 Two optional capabilities make a check possible without reading a file back. `Backend.contentWitness` answers what the
 service says a stored file's content is: filen declares the BLAKE3 (or SHA-512) it keeps in the file's own metadata, and
-WebDAV declares its `getetag` as a token (`contentDerived = false`, because some servers answer an inode-mtime-size
-token rather than a digest of the bytes). `Backend.readRange` answers `length` bytes from an offset, or `null` when the
-protocol has no such concept. Both default to "this backend declines", and `BackendCoverageRegistry` records every
-backend's witness or the reason it has none — SMB and SFTP have no digest to declare, MEGA's fingerprint and Proton's
-manifest are reachable but not yet wired, and a vault side can only offer a digest of ciphertext.
+WebDAV declares its `getetag` as a token. A witness that is derived from the bytes (`contentDerived = true`) can be
+compared with a recorded digest; a token that is not — WebDAV's `getetag`, which some servers answer as an
+inode-mtime-size stamp — is recorded and compared with itself, because "this token moved" is a finding and "this token
+is a digest" is not something the app may assume.
+
+| Backend | Witness | From the bytes |
+| --- | --- | --- |
+| filen | BLAKE3 or SHA-512 from the file's metadata | yes |
+| MEGA | Account `fingerprint` (CRC64) asked of the gateway, never of a downloaded file | yes, as a checksum |
+| Proton Drive | The active revision's block hashes, joined in block order | yes |
+| WebDAV | `getetag` as an opaque token | no |
+| SMB, SFTP | None: neither protocol exposes a digest, so a check there reads bytes | — |
+| Vault side | None: the only digest available is over ciphertext | — |
+
+`Backend.readRange` answers `length` bytes from an offset, or `null` when the protocol has no such concept — WebDAV with
+a `Range` header, SFTP with a read at an offset, and SMB with an SMB2 read at an offset on an open handle. `null`, a
+short answer and a refusal are three different things: `null` means "this provider cannot", a short answer is the truth
+about a file that ended, and a refusal is a failure of the check. Both capabilities default to "this backend declines",
+and `BackendCoverageRegistry` records every backend's witness or the reason it has none.
 
 ## 4. Engines
 
@@ -161,8 +175,10 @@ Implemented in `crypto-core`, following the published Cryptomator vault format 8
 - **Names**: RFC 5297 AES-SIV, deterministic, with the directory id as associated data; directory ids are
   `base32(sha1(siv))`; `dir.c9r`, `name.c9s`, `contents.c9r` node types; long names shortened per the format.
 - **Content**: 68-byte header plus chunked AES-256-GCM, 32 KiB chunks, AAD binding the chunk number and header nonce.
-  Content keys are random per file, so incremental logic compares plaintext hashes; the transfer log stores both the
-  plaintext and the ciphertext hash.
+  Content keys are random per file, so incremental logic compares plaintext hashes: the transfer log records the
+  plaintext digest only, and every engine leaves the ciphertext-digest column `null`. A ciphertext digest would change
+  on every re-upload of identical content and would say nothing about what a restore reads back, and comparing it
+  across a vault and a plaintext side is not a comparison at all.
 - **Vault config**: JWT signed with HS256 over the raw 64-byte vault key.
 - **Refusals**: a format version this build does not implement is refused rather than guessed at; legacy `SIV_CTRMAC`
   vaults are refused.
@@ -241,7 +257,10 @@ hierarchy held inside the Rust crate and addressed by opaque handles, revision m
 address key before a block is fetched, and each block checked against its declared digest before decryption. Session
 tokens live in the `SecretStore` under the pair's own key, and the session type is a class rather than a data class so
 they cannot reach a log line. The build presents an honest identity
-(`x-pm-appversion` from `versionName` and the commit), because Proton requires it.
+(`x-pm-appversion` from `versionName` and the commit), because Proton requires it. A check asks for the active
+revision's block hashes through `ProtonDriveGateway.contentDigest`, which resolves the link and its revision and reads
+the manifest the download path already verifies — so the witness is the same value a restore would check, and no block
+is fetched to produce it.
 
 ## 8. Secrets
 
@@ -316,7 +335,7 @@ that accepts Kotlin 2.5.
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
 | `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops and a cursor resumes; that a witness answers with no content read |
 | `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, the SMB adapter against an in-memory share, and the smbj transport itself against a loopback Samba share the job starts on an unprivileged port — `WATTSYNC_SMB_TEST_REQUIRED` makes a missing server a failure there, so the transport cannot pass by skipping |
-| `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, editor round-tripping, stored-pair serialization, Android backend coverage |
+| `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, editor round-tripping, stored-pair serialization, Android backend coverage, the scheduled check's plan and its four outcomes |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |
 | `:androidApp:lintDebug` | Android lint, including the sources of the modules the app depends on |
 
@@ -376,7 +395,12 @@ These are documented behaviours, not unknown defects.
   app during a long transfer leaves it killable by the system; the run then ends mid-file and the next run continues
   from what is on disk. Scheduled runs do not have this problem, because WorkManager owns them.
 - A successful scheduled run is silent on purpose. Only failures and runs that stop themselves notify; a notification
-  every night is a notification people turn off, and the one that matters goes with it.
+  every night is a notification people turn off, and the one that matters goes with it. A scheduled integrity check is
+  the documented exception: a pass that found differences announces them, because the finding is a file that will not
+  restore and nobody saw the run. A clean check stays silent.
+- An integrity check has no schedule of its own. It runs inside the pair's schedule, under the pair's network and
+  charging rules, so a pair that is not scheduled cannot check itself: the editor says so instead of offering a period
+  that would never fire.
 - `MANUAL` conflict resolution records the conflict and leaves both files alone. The app shows the count and the log,
   and does not offer a resolution screen, so choosing it means reading the log and fixing the file yourself.
 - The deletion valve's description in the editor restates `DeletionSafety.requirePlausiblePlan` in the user's words.
@@ -395,8 +419,14 @@ These are documented behaviours, not unknown defects.
   now and `crossChecked = false`, because adopting is not the same as verifying.
 - SFTP, SMB and local storage declare no witness, and filen, MEGA and Proton cannot read a partial file, so a pair on
   those backends offers the depths its sides can honour and the sheet shows the rest as unavailable with the reason.
+  MEGA's witness is the account's CRC64 — a checksum that catches corruption and says nothing about tampering — and
+  Proton's is the revision manifest, which is the uploader's own statement about the blocks. Neither is compared with a
+  digest this app computed: `ownDigest` has no counterpart for `PROVIDER_MANIFEST`, so the record keeps
+  `crossChecked = false` rather than claiming a cross-check that never happened. A check at `WITNESS` on those two
+  providers proves the file still matches what the provider said when it was written, and no more.
 - The check is per pair and per run: it takes the pair's lock, so a scheduled backup and a manual check never interleave,
-  and nothing sweeps across pairs.
+  and nothing sweeps across pairs. A scheduled check that finds the pair busy reports success for that period and tries
+  again at the next one, rather than queueing behind an unknown-length transfer.
 
 **Observability**
 
@@ -445,6 +475,16 @@ rather than going quietly dead. A scheduled run's outcomes are reported by `Sync
 deletion-guard refusal and a validation refusal stop the pair and notify immediately, because none of them is fixed by
 retrying; anything else is retried five times and notified when the attempts are spent.
 
+**Scheduled checks.** A pair that runs on a schedule can also check itself: the editor's `Advanced` section offers
+`Check integrity: Never / Weekly / Monthly`, stored as `Schedule.verifyIntervalDays` and off by default. The check is a
+second periodic request with its own unique work name, the pair's own network and charging constraints, and it is
+cancelled with the pair. `VerifyWorker` runs it at the pair's stored `verifyDepth`, or at the depth the sheet would have
+offered first, so a scheduled pass never runs at a depth the pair cannot honour. Its outcomes are the four that matter: a
+pair that was busy reports success for that period, a missing credential or a validation refusal notifies once and stops,
+a pass that found differences notifies once naming the pair and the count, a clean pass says nothing, and anything else
+is retried five times. The check runs inside the schedule rather than beside it, and the editor says so when the
+schedule is off, because an interval nothing fires on is a promise the app cannot keep.
+
 **Pair lifecycle.** A pair can be created, edited, paused and removed. Editing keeps the pair's `id`, so its Keystore
 secrets and sync state keep applying to it. Pausing keeps the schedule and the credentials and only stops
 `WorkManager`, which is why resuming needs nothing re-entered. Removing clears the schedule, the secrets, the run
@@ -452,7 +492,8 @@ history, the transfer log, the sync state and the change cursors together, so no
 that could clear it — and it asks first, naming each of those.
 
 **Notifications.** One channel, `runs`, created at startup; `POST_NOTIFICATIONS` is declared and requested when a
-schedule is first turned on, not at launch. Tapping a notification opens Sync with that pair's detail already
+schedule is first turned on, not at launch. The same channel carries a finished check's finding, because it is the same
+kind of message: something the app did while nobody was looking. Tapping a notification opens Sync with that pair's detail already
 pushed, which is where the failure it is about can be read.
 
 **Presentation.** Every enum the user sees is mapped to a phrase (`SyncMode`, `ConflictPolicy`, `DeletionPolicy`,

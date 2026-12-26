@@ -29,6 +29,7 @@
     <string name="pairs_conflicts">Conflicts: %1$s</string>
     <string name="pairs_deletes">Deletions: %1$s</string>
     <string name="pairs_progress_counts">%1$d copied, %2$d deleted, %3$d failed</string>
+    <string name="pairs_progress_file">%1$s \u00b7 %2$s</string>
 
     <string name="remove_title">Remove this sync pair?</string>
     <string name="remove_body">\"%1$s\" stops running, its schedule is cancelled and its saved credentials are deleted from the Android Keystore. Its sync state, transfer log and run history are cleared, so the files themselves are not touched but the next pair starts from nothing.</string>

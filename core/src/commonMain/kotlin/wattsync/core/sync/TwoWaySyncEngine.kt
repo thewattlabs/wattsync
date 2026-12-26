@@ -98,6 +98,7 @@ class TwoWaySyncEngine(
     private val debugLog: DebugLog = NoOpDebugLog,
     private val cursors: ChangeCursorStore = InMemoryChangeCursorStore(),
     private val manifests: DigestManifestStore = InMemoryDigestManifestStore(),
+    private val observer: RunObserver = RunObserver.None,
 ) {
 
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): TwoWayRunSummary {
@@ -728,6 +729,7 @@ class TwoWaySyncEngine(
                 manualSkip(path, "keep-both needs a file on both sides")
                 return
             }
+            observer.onFileStarted(path, tNow.sizeBytes)
             try {
                 val targetBytes = target.read(path)
                 val conflictPath = Paths.conflictPath(path, runId)
@@ -812,6 +814,7 @@ class TwoWaySyncEngine(
                 return true
             }
             val actionStart = clock.now()
+            observer.onFileStarted(path, sNow.sizeBytes)
             try {
                 val bytes = source.read(path)
                 val hash = hasher.sha256Hex(bytes)
@@ -869,6 +872,7 @@ class TwoWaySyncEngine(
                 return true
             }
             val actionStart = clock.now()
+            observer.onFileStarted(path, tNow.sizeBytes)
             try {
                 val bytes = target.read(path)
                 val hash = hasher.sha256Hex(bytes)

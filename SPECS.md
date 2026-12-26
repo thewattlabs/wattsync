@@ -359,7 +359,10 @@ These are documented behaviours, not unknown defects.
 - `d/` directories that nothing points at — from a lost directory-creation race, or a delete racing a write into the
   deleted tree — are reported in the debug log and left in place. Nothing sweeps them: a directory can be unreachable
   for a moment while another client is still writing it.
-- Whole files are held in memory during a transfer; streaming is not implemented. Symlinks are skipped.
+- Whole files are held in memory during a transfer; streaming is not implemented. Symlinks are skipped. Because of
+  that, nothing is reported *inside* one file: a run names the file it is reading or writing, with its size, and a large
+  file therefore shows one unchanging line until it lands. Bytes inside a file would need streaming reads and writes
+  through every backend.
 - SMB shares are case-insensitive in practice: `A.txt` and `a.txt` are one file, and a rename that changes only the case
   reads as a delete plus a create. A name a Windows server cannot store — `\ / : * ? " < > |`, a trailing dot or space,
   `CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, a component past 255 characters — is refused with a message rather than
@@ -391,9 +394,15 @@ These are documented behaviours, not unknown defects.
 
 **The app surface**
 
+- A run's live state lives in the process (`RunActivity`), not on disk: a scheduled run is visible — pill, band, counts,
+  the file in flight — only while the app process is alive to see it. A run that starts and ends with the app closed
+  leaves its run record and its log, which is what a reader finds afterwards.
 - A manual run is not protected by a foreground service. It reports progress and can be stopped, but backgrounding the
   app during a long transfer leaves it killable by the system; the run then ends mid-file and the next run continues
   from what is on disk. Scheduled runs do not have this problem, because WorkManager owns them.
+- A scheduled run is visible in the app while it runs — `Running` or `Checking`, with live counts — but the app does
+  not offer to stop it: only `WorkManager` can cancel its own work, so the button says what is happening and is disabled
+  rather than pretending it can.
 - A successful scheduled run is silent on purpose. Only failures and runs that stop themselves notify; a notification
   every night is a notification people turn off, and the one that matters goes with it. A scheduled integrity check is
   the documented exception: a pass that found differences announces them, because the finding is a file that will not
@@ -472,7 +481,12 @@ opens the `Debug log` subpage, or returns to Sync respectively.
 writes it — copies, deletions, failures, conflicts and the path in flight — because a run discovers its work as it goes
 and has no honest total to divide by before it starts. A check counts its own two numbers instead, files examined and
 files that differ, and the run's kind travels with the counters (`RunProgress.mode`), so a pass never reports a copy
-count it did not make and its band advances as files are settled. Only one run is in progress at a time; the other pairs say so
+count it did not make and its band advances as files are settled. The counts, the run and the file in flight live in
+`RunActivity`, keyed by pair, which is what makes them say the same thing whether a screen or `WorkManager` started the
+run; the path line names the file being read or written *before* it is read, with the size the listing already knew, so
+a long copy on one large file does not look like a stall on the previous one. The `Files` segment of `Activity` grows as
+the run writes: each appended entry is handed to the screens as it is persisted, so the list is not a timer's guess at
+the log. Only one run is in progress at a time; the other pairs say so
 rather than going quietly dead. A scheduled run's outcomes are reported by `SyncWorker`: a missing credential, a
 deletion-guard refusal and a validation refusal stop the pair and notify immediately, because none of them is fixed by
 retrying; anything else is retried five times and notified when the attempts are spent.

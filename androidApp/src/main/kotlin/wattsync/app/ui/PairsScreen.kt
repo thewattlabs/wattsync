@@ -51,8 +51,9 @@ fun PairsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(appViewModel.pairs, key = { it.id }) { pair ->
-            val running = appViewModel.runningPairId.value == pair.id
-            val verifying = appViewModel.progress.value?.takeIf { it.pairId == pair.id }?.mode == RunKind.VERIFY
+            val active = appViewModel.activeRun(pair.id)
+            val running = active != null
+            val verifying = active?.mode == RunKind.VERIFY
             PairCard(
                 pair = pair,
                 running = running,

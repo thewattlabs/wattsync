@@ -67,7 +67,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val failedRuns = mutableStateOf(0)
     val totalBytesTransferred = mutableStateOf(0L)
     val runningPairId = mutableStateOf<String?>(null)
-    val progress = mutableStateOf<RunProgress?>(null)
 
     val messages = MutableSharedFlow<UiMessage>(
         replay = 0,
@@ -78,17 +77,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var runJob: Job? = null
     private var refreshJob: Job? = null
 
+    /**
+     * The listener this view model installs, held so `onCleared` can take it back only if it is still its own.
+     *
+     * A rotation clears the old view model after the new one exists often enough that unconditional removal would
+     * silence a live log for a screen that is still on.
+     */
+    private val liveEntryListener: (TransferLogEntry) -> Unit = { entry -> onLiveEntry(entry) }
+
     init {
         pairs.addAll(pairStore.load())
         refreshLog()
         if (debugLogEnabled.value) refreshDebugLog()
         refreshPresets()
         refreshDashboard()
+        RunActivity.listener = liveEntryListener
         refreshJob = viewModelScope.launch {
             while (isActive) {
                 delay(REFRESH_INTERVAL_MS)
                 refreshDashboard()
-                refreshLog()
             }
         }
     }
@@ -355,7 +362,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         runningPairId.value = pair.id
-        progress.value = RunProgress(pairId = pair.id)
         runJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 storeCredentials(
@@ -374,10 +380,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     source = false,
                     save = saveCredentials,
                 )
-                val reporting = ProgressReportingLog(logStore) { entry ->
-                    progress.value = progress.value?.withEntry(entry)
-                }
-                val summary = PairRunner(services, services.debugLog(), reporting).run(pair, credentials)
+                val summary = PairRunner(services, services.debugLog()).run(pair, credentials)
                 emit(
                     UiMessage(
                         text = text(R.string.msg_run_finished, pair.name, summary),
@@ -400,7 +403,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } finally {
                 runningPairId.value = null
-                progress.value = null
                 refreshLog()
                 refreshDashboard()
             }
@@ -430,7 +432,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         runningPairId.value = pair.id
-        progress.value = RunProgress(pairId = pair.id, mode = RunKind.VERIFY)
         runJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 storeCredentials(
@@ -449,10 +450,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     source = false,
                     save = saveCredentials,
                 )
-                val reporting = ProgressReportingLog(logStore) { entry ->
-                    progress.value = progress.value?.withEntry(entry)
-                }
-                val summary = PairRunner(services, services.debugLog(), reporting).verify(pair, depth, credentials = credentials)
+                val summary = PairRunner(services, services.debugLog()).verify(pair, depth, credentials = credentials)
                 if (notifyOnDamage && summary.differences > 0) {
                     RunNotifier.notifyVerifyFoundDamage(context, pair.id, pair.name, summary.differences)
                 }
@@ -478,7 +476,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } finally {
                 runningPairId.value = null
-                progress.value = null
                 refreshLog()
                 refreshDashboard()
             }
@@ -585,7 +582,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasRunInProgress(): Boolean = runningPairId.value != null
 
+    /** The run happening to this pair right now, whether a screen started it or `WorkManager` did. */
+    fun activeRun(pairId: String): ActiveRun? = RunActivity.active[pairId]
+
+    /** This pair's counters, while it is running. */
+    fun progressFor(pairId: String): RunProgress? = RunActivity.progress[pairId]
+
+    /** Whether this view model holds the job, which is the only case in which `Cancel` can do anything. */
+    fun ownsRun(pairId: String): Boolean = runningPairId.value == pairId
+
+    /**
+     * One entry the run just wrote, put at the top of the list.
+     *
+     * The store has it already — the engine appended it before this was called — so this is a view of the truth, not a
+     * cache of it, and the reload at the end of a run reconciles the two.
+     */
+    private fun onLiveEntry(entry: TransferLogEntry) {
+        logEntries.add(0, entry)
+        while (logEntries.size > LOG_ENTRY_LIMIT) logEntries.removeAt(logEntries.lastIndex)
+    }
+
     override fun onCleared() {
+        if (RunActivity.listener === liveEntryListener) RunActivity.listener = null
         refreshJob?.cancel()
         super.onCleared()
     }

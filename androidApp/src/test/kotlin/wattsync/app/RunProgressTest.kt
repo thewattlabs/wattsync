@@ -108,6 +108,14 @@ class RunProgressTest {
     }
 
     @Test
+    fun aFinishedFileRecordsItsSizeSoTheLineKeepsIt() {
+        val progress = RunProgress("pair").withEntry(entry(TransferDirection.UPLOAD, path = "a.jpg"))
+
+        assertEquals("a.jpg", progress.currentPath)
+        assertEquals(10L, progress.currentBytes)
+    }
+
+    @Test
     fun aFreshProgressStartsWithNothingDone() {
         val progress = RunProgress("pair")
         assertEquals(0, progress.copied)

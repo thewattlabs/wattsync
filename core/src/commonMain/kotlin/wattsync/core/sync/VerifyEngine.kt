@@ -196,6 +196,7 @@ class VerifyEngine(
     private val logStore: TransferLogStore,
     private val clock: Clock = Clock.System,
     private val debugLog: DebugLog = NoOpDebugLog,
+    private val observer: RunObserver = RunObserver.None,
 ) {
 
     suspend fun run(
@@ -317,11 +318,14 @@ class VerifyEngine(
         record: DigestRecord?,
         startedAt: Instant,
         summary: VerifyRunSummary,
-    ): Examined = when (depth) {
-        IntegrityDepth.STRUCTURE -> Examined(structure(pair, sideName, file, record, startedAt))
-        IntegrityDepth.WITNESS -> Examined(witness(pair, side, sideName, backend, file, record, startedAt))
-        IntegrityDepth.SAMPLE -> sample(pair, sideName, backend, file, record, startedAt)
-        IntegrityDepth.FULL -> full(pair, sideName, backend, file, record, startedAt)
+    ): Examined {
+        observer.onFileStarted(file.path, file.sizeBytes)
+        return when (depth) {
+            IntegrityDepth.STRUCTURE -> Examined(structure(pair, sideName, file, record, startedAt))
+            IntegrityDepth.WITNESS -> Examined(witness(pair, side, sideName, backend, file, record, startedAt))
+            IntegrityDepth.SAMPLE -> sample(pair, sideName, backend, file, record, startedAt)
+            IntegrityDepth.FULL -> full(pair, sideName, backend, file, record, startedAt)
+        }
     }
 
     /**

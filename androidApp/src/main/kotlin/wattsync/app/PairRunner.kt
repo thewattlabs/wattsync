@@ -24,6 +24,7 @@ import wattsync.core.sync.VerifyRunSummary
 import wattsync.core.log.RunKind
 import wattsync.core.sync.PairHistory
 import wattsync.core.sync.RunAlreadyInProgressException
+import wattsync.core.sync.RunObserver
 import wattsync.core.sync.TwoWayRunSummary
 import wattsync.core.sync.TwoWaySyncEngine
 
@@ -44,8 +45,18 @@ class PairRunner(
     private val runLock = services.runLock
     private val hasher = MessageDigestHasher()
 
-    suspend fun run(pair: StoredPair, credentials: RunCredentials = RunCredentials()): String =
-        runLock.withPairLock(pair.id) { runLocked(pair, credentials) }
+    suspend fun run(
+        pair: StoredPair,
+        credentials: RunCredentials = RunCredentials(),
+        owner: RunOwner = RunOwner.MANUAL,
+    ): String = runLock.withPairLock(pair.id) {
+        RunActivity.begin(pair.id, RunKind.TRANSFER, owner)
+        try {
+            runLocked(pair, credentials)
+        } finally {
+            RunActivity.end(pair.id)
+        }
+    }
 
     /**
      * Checks what one side holds, at the depth the user asked for, and moves nothing.
@@ -58,7 +69,15 @@ class PairRunner(
         depth: IntegrityDepth,
         budget: VerifyBudget = VerifyBudget.Unlimited,
         credentials: RunCredentials = RunCredentials(),
-    ): VerifyRunSummary = runLock.withPairLock(pair.id) { verifyLocked(pair, depth, budget, credentials) }
+        owner: RunOwner = RunOwner.MANUAL,
+    ): VerifyRunSummary = runLock.withPairLock(pair.id) {
+        RunActivity.begin(pair.id, RunKind.VERIFY, owner)
+        try {
+            verifyLocked(pair, depth, budget, credentials)
+        } finally {
+            RunActivity.end(pair.id)
+        }
+    }
 
     /**
      * Throws [RunAlreadyInProgressException] rather than waiting: a user who asked to clear a
@@ -66,6 +85,18 @@ class PairRunner(
      */
     suspend fun clearHistory(pairId: String) =
         PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore, cursors, services.digests)
+
+    /**
+     * The log a run writes through: the store, and the counters a screen reads.
+     *
+     * Both entry points — a screen's run and a worker's — go through here, which is what makes a scheduled run's
+     * progress visible without a view model.
+     */
+    private fun reporting(): TransferLogStore =
+        ProgressReportingLog(logStore) { entry -> RunActivity.record(entry) }
+
+    private fun observer(pairId: String): RunObserver =
+        RunObserver { path, sizeBytes -> RunActivity.fileStarted(pairId, path, sizeBytes) }
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val startedAt = Clock.System.now()
@@ -96,10 +127,11 @@ class PairRunner(
                 SyncMode.BACKUP -> {
                     val summary = BackupEngine(
                         hasher,
-                        logStore,
+                        reporting(),
                         debugLog = debugLog,
                         cursors = cursors,
                         manifests = services.digests,
+                        observer = observer(pair.id),
                     ).run(syncPair, source.backend, target.backend)
                     recordRun(pair, startedAt, backup = summary)
                     summary.describe()
@@ -107,11 +139,12 @@ class PairRunner(
                 SyncMode.TWO_WAY -> {
                     val engine = TwoWaySyncEngine(
                         hasher,
-                        logStore,
+                        reporting(),
                         stateStore,
                         debugLog = debugLog,
                         cursors = cursors,
                         manifests = services.digests,
+                        observer = observer(pair.id),
                     )
                     val summary = engine.run(syncPair, source.backend, target.backend)
                     recordRun(pair, startedAt, twoWay = summary)
@@ -156,7 +189,13 @@ class PairRunner(
                 allowMassDeletion = pair.allowMassDeletion,
                 createdAt = Clock.System.now(),
             )
-            val summary = VerifyEngine(hasher, services.digests, logStore, debugLog = debugLog)
+            val summary = VerifyEngine(
+                hasher,
+                services.digests,
+                reporting(),
+                debugLog = debugLog,
+                observer = observer(pair.id),
+            )
                 .run(syncPair, source.backend, target.backend, depth, budget)
             recordRun(pair, startedAt, verify = summary)
             return summary

@@ -3,6 +3,7 @@ package wattsync.app
 import kotlinx.coroutines.runBlocking
 import wattsync.core.spi.ValidationException
 import wattsync.core.sync.IntegrityDepth
+import wattsync.core.sync.RunAlreadyInProgressException
 import wattsync.core.sync.VerifyRunSummary
 import kotlin.test.Test
 import kotlin.test.assertEquals

@@ -398,6 +398,8 @@ fun ConfirmSheet(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    confirmEnabled: Boolean = true,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -413,9 +415,11 @@ fun ConfirmSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.wattsync.muted,
             )
+            content?.invoke(this)
             PrimaryButton(
                 text = confirmLabel,
                 onClick = onConfirm,
+                enabled = confirmEnabled,
                 modifier = Modifier.fillMaxWidth(),
             )
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {

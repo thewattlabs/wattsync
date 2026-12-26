@@ -19,6 +19,8 @@ import wattsync.core.spi.ChangePage
 import wattsync.core.spi.metadataOrNull
 import kotlin.coroutines.cancellation.CancellationException
 import wattsync.core.state.ChangeCursorStore
+import wattsync.core.state.DigestManifestStore
+import wattsync.core.state.InMemoryDigestManifestStore
 import wattsync.core.state.FileState
 import wattsync.core.state.InMemoryChangeCursorStore
 import wattsync.core.state.PairSide
@@ -95,6 +97,7 @@ class TwoWaySyncEngine(
     private val clock: Clock = Clock.System,
     private val debugLog: DebugLog = NoOpDebugLog,
     private val cursors: ChangeCursorStore = InMemoryChangeCursorStore(),
+    private val manifests: DigestManifestStore = InMemoryDigestManifestStore(),
 ) {
 
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): TwoWayRunSummary {
@@ -688,6 +691,7 @@ class TwoWaySyncEngine(
                     if (decision.repairBaseline && decision.sNow != null && decision.tNow != null) {
                         stateStore.put(pair.id, path, decision.sNow, decision.tNow)
                     }
+                    rememberStates(path, decision.sNow, decision.tNow)
                     summary = summary.copy(unchangedFiles = summary.unchangedFiles + 1)
                 }
                 DecisionKind.DROP_BASELINE -> stateStore.remove(pair.id, path)
@@ -705,6 +709,7 @@ class TwoWaySyncEngine(
                             decision.sNow ?: FileState.Absent,
                             decision.tNow ?: FileState.Absent,
                         )
+                        rememberStates(path, decision.sNow, decision.tNow)
                         summary = summary.copy(unchangedFiles = summary.unchangedFiles + 1)
                     }
                 }
@@ -752,6 +757,55 @@ class TwoWaySyncEngine(
             }
         }
 
+        /**
+         * Records what both sides hold, for a path this run did not read.
+         *
+         * The digests come from the scan, so a two-way pair's records are written without opening a file twice; the
+         * record says nothing about content beyond SHA-256, which is exactly what a scan knows.
+         */
+        private suspend fun rememberStates(path: String, sNow: FileState?, tNow: FileState?) {
+            recordState(PairSide.SOURCE, path, sNow)
+            recordState(PairSide.TARGET, path, tNow)
+        }
+
+        private suspend fun recordState(side: PairSide, path: String, state: FileState?) {
+            if (state == null || !state.exists || state.sha256 == null) {
+                if (state != null && !state.exists) manifests.forget(pair.id, side, path)
+                return
+            }
+            manifests.record(
+                pair.id,
+                side,
+                path,
+                DigestRecords.fromState(state.sha256!!, state.sizeBytes, state.modifiedAtEpochMillis, clock),
+            )
+        }
+
+        /**
+         * Records the bytes this run just wrote, on both sides, with the digests the target's own provider will be
+         * compared against.
+         */
+        private suspend fun rememberBytes(
+            path: String,
+            bytes: ByteArray,
+            hash: String,
+            sourceModifiedAt: Long?,
+            targetModifiedAt: Long?,
+        ) {
+            manifests.record(
+                pair.id,
+                PairSide.SOURCE,
+                path,
+                DigestRecords.of(hasher, bytes, hash, sourceModifiedAt, source.contentWitness?.kind, clock),
+            )
+            manifests.record(
+                pair.id,
+                PairSide.TARGET,
+                path,
+                DigestRecords.of(hasher, bytes, hash, targetModifiedAt, target.contentWitness?.kind, clock),
+            )
+        }
+
         suspend fun applySourceSide(path: String, sNow: FileState?, tNow: FileState?): Boolean {
             if (sNow == null) {
                 propagateDelete(path, tNow, target, Side.TARGET)
@@ -783,6 +837,7 @@ class TwoWaySyncEngine(
                     FileState(true, hash, bytes.size.toLong(), sNow.modifiedAtEpochMillis),
                     FileState(true, hash, bytes.size.toLong(), null),
                 )
+                rememberBytes(path, bytes, hash, sNow.modifiedAtEpochMillis, null)
                 log(TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
                 summary = summary.copy(
                     uploadedFiles = summary.uploadedFiles + 1,

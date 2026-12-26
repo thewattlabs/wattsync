@@ -20,6 +20,8 @@ import wattsync.core.spi.FileEntry
 import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.metadataOrNull
 import wattsync.core.state.ChangeCursorStore
+import wattsync.core.state.DigestManifestStore
+import wattsync.core.state.InMemoryDigestManifestStore
 import wattsync.core.state.InMemoryChangeCursorStore
 import wattsync.core.state.PairSide
 import kotlin.coroutines.cancellation.CancellationException
@@ -58,6 +60,7 @@ class BackupEngine(
     private val clock: Clock = Clock.System,
     private val debugLog: DebugLog = NoOpDebugLog,
     private val cursors: ChangeCursorStore = InMemoryChangeCursorStore(),
+    private val manifests: DigestManifestStore = InMemoryDigestManifestStore(),
 ) {
     suspend fun run(pair: SyncPair, source: Backend, target: Backend): BackupRunSummary {
         require(pair.mode == SyncMode.BACKUP) { "BackupEngine only supports BACKUP mode, got ${pair.mode}" }
@@ -271,6 +274,7 @@ class BackupEngine(
             targetEntry != null &&
             targetEntry.sizeBytes == bytes.size.toLong()
         ) {
+            remember(pair, target, path, bytes, hash, targetEntry)
             log(pair, TransferDirection.SKIP, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
             return summary.copy(skippedFiles = summary.skippedFiles + 1)
         }
@@ -284,6 +288,7 @@ class BackupEngine(
             }
             target.write(tempPath, bytes)
             target.move(tempPath, path)
+            remember(pair, target, path, bytes, hash, targetEntry)
             log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
             next.copy(
                 uploadedFiles = next.uploadedFiles + 1,
@@ -311,6 +316,7 @@ class BackupEngine(
         val actionStart = clock.now()
         return try {
             var next = summary
+            manifests.forget(pair.id, PairSide.TARGET, path)
             if (pair.deletionPolicy == DeletionPolicy.VERSIONED) {
                 target.move(path, Paths.join(VERSIONS_DIR, runId, path))
                 next = next.copy(versionedFiles = next.versionedFiles + 1)
@@ -342,6 +348,35 @@ class BackupEngine(
         } catch (e: Exception) {
             debugLog.warn(TAG, "pair ${pair.id}: could not read the source's feed cursor", e)
         }
+    }
+
+    /**
+     * Records what the target now holds, from bytes this run already has.
+     *
+     * Both the upload and the skip record: a skip is the run that has the digest in hand and nothing to write, and
+     * it is what heals a manifest that a log compaction or a *Clear history* emptied.
+     */
+    private suspend fun remember(
+        pair: SyncPair,
+        target: Backend,
+        path: String,
+        bytes: ByteArray,
+        hash: String,
+        targetEntry: FileEntry?,
+    ) {
+        manifests.record(
+            pair.id,
+            PairSide.TARGET,
+            path,
+            DigestRecords.of(
+                hasher = hasher,
+                bytes = bytes,
+                sha256 = hash,
+                modifiedAtEpochMillis = targetEntry?.modifiedAtEpochMillis,
+                witnessKind = target.contentWitness?.kind,
+                clock = clock,
+            ),
+        )
     }
 
     private suspend fun listOrFail(

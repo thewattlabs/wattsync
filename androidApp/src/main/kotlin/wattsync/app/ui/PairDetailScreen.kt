@@ -16,6 +16,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ fun PairDetailScreen(
     val sourceCredentials = remember(pair.id) { CredentialState() }
     val targetCredentials = remember(pair.id) { CredentialState() }
     var saveCredentials by remember(pair.id) { mutableStateOf(false) }
+    var showVerify by remember(pair.id) { mutableStateOf(false) }
     val needsCredentials = source.requiresCredentialInput() || target.requiresCredentialInput()
 
     Column(modifier.fillMaxSize()) {
@@ -117,6 +119,18 @@ fun PairDetailScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.wattsync.muted,
                     )
+                    appViewModel.lastVerifyFor(pair.id)?.let { checked ->
+                        Text(
+                            text = stringResource(
+                                R.string.verify_last_verified,
+                                relativeTime(checked.finishedAt),
+                                checked.checkedFiles,
+                                checked.mismatchedFiles,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.wattsync.muted,
+                        )
+                    }
                     pair.schedule?.let { schedule ->
                         Text(
                             text = stringResource(R.string.detail_next_run, schedule.intervalMinutes),
@@ -218,7 +232,24 @@ fun PairDetailScreen(
                 enabled = running || !busyElsewhere,
                 modifier = Modifier.fillMaxWidth().testTag("pair_primary_action"),
             )
+            TextButton(
+                onClick = { showVerify = true },
+                enabled = !running && !busyElsewhere,
+                modifier = Modifier.fillMaxWidth().testTag("pair_verify_action"),
+            ) {
+                Text(text = stringResource(R.string.action_verify))
+            }
         }
+    }
+
+    if (showVerify) {
+        VerifySheet(
+            appViewModel = appViewModel,
+            pair = pair,
+            credentials = runCredentials(sourceCredentials, targetCredentials),
+            credentialsEntered = true,
+            onDismiss = { showVerify = false },
+        )
     }
 }
 
@@ -235,6 +266,7 @@ fun PairOverflowAction(
     onEdit: () -> Unit,
     onBrowseFiles: () -> Unit,
     onRemoved: () -> Unit,
+    onVerify: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmingClear by remember { mutableStateOf(false) }
@@ -277,6 +309,14 @@ fun PairOverflowAction(
                 onClick = {
                     menuOpen = false
                     onBrowseFiles()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_verify)) },
+                enabled = !running,
+                onClick = {
+                    menuOpen = false
+                    onVerify()
                 },
             )
             DropdownMenuItem(

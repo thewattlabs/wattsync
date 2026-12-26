@@ -35,6 +35,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import wattsync.app.AppViewModel
 import wattsync.app.NotificationRoute
 import wattsync.app.PairRunner
+import wattsync.app.RunCredentials
 import wattsync.app.R
 
 /**
@@ -73,6 +74,7 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.LIST) }
     var activitySegment by rememberSaveable { mutableStateOf(ActivitySegment.RUNS) }
     var activityFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var verifyingPairId by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -169,6 +171,7 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
                         editorOpen -> Unit
                         filesPair != null -> Unit
                         openPair != null -> PairOverflowAction(
+                            onVerify = { verifyingPairId = openPair.id },
                             appViewModel = appViewModel,
                             pair = openPair,
                             onEdit = {
@@ -278,6 +281,17 @@ fun WattsyncApp(appViewModel: AppViewModel = viewModel()) {
                 )
             }
         }
+    }
+
+    val verifyingPair = verifyingPairId?.let { id -> appViewModel.pairs.firstOrNull { it.id == id } }
+    if (verifyingPair != null) {
+        VerifySheet(
+            appViewModel = appViewModel,
+            pair = verifyingPair,
+            credentials = RunCredentials(),
+            credentialsEntered = false,
+            onDismiss = { verifyingPairId = null },
+        )
     }
 }
 

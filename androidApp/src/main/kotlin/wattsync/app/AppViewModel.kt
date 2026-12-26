@@ -23,6 +23,7 @@ import wattsync.app.ui.UiText.Raw
 import wattsync.app.ui.text
 import wattsync.core.log.DebugLevel
 import wattsync.core.log.DebugLogEntry
+import wattsync.core.log.RunKind
 import wattsync.core.log.RunRecord
 import wattsync.core.log.RunStatus
 import wattsync.core.log.TransferLogEntry
@@ -30,6 +31,7 @@ import wattsync.core.spi.listChildren
 import wattsync.core.model.BackendPreset
 import wattsync.core.model.BackendType
 import wattsync.core.model.SftpAuthMode
+import wattsync.core.sync.IntegrityDepth
 import wattsync.core.sync.PairHistory
 import wattsync.core.sync.RunAlreadyInProgressException
 
@@ -40,6 +42,9 @@ import wattsync.core.sync.RunAlreadyInProgressException
  * locale decides the wording. And a run is a [Job] the user can stop: progress is reported as the log grows, because
  * that is the only count a run can honestly give before it has finished discovering the work.
  */
+/** How much the manifest knows about a pair, which is what an integrity check has to compare against. */
+data class ManifestSummary(val files: Int, val bytes: Long)
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context = application
@@ -56,6 +61,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val presets = mutableStateListOf<BackendPreset>()
     val runRecords = mutableStateListOf<RunRecord>()
     val lastRunByPair = mutableStateMapOf<String, RunRecord>()
+    val lastVerifyByPair = mutableStateMapOf<String, RunRecord>()
     val totalRuns = mutableStateOf(0)
     val successfulRuns = mutableStateOf(0)
     val failedRuns = mutableStateOf(0)
@@ -177,15 +183,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 runRecords.clear()
                 runRecords.addAll(records)
                 lastRunByPair.clear()
+                lastVerifyByPair.clear()
                 records.forEach { record ->
-                    if (!lastRunByPair.containsKey(record.syncPairId)) {
+                    if (record.kind == RunKind.VERIFY) {
+                        if (!lastVerifyByPair.containsKey(record.syncPairId)) {
+                            lastVerifyByPair[record.syncPairId] = record
+                        }
+                    } else if (!lastRunByPair.containsKey(record.syncPairId)) {
                         lastRunByPair[record.syncPairId] = record
                     }
                 }
-                totalRuns.value = records.size
-                successfulRuns.value = records.count { it.status == RunStatus.SUCCESS }
-                failedRuns.value = records.count { it.status == RunStatus.FAILED }
-                totalBytesTransferred.value = records.sumOf { it.uploadedBytes + it.downloadedBytes }
+                val transfers = records.filter { it.kind == RunKind.TRANSFER }
+                totalRuns.value = transfers.size
+                successfulRuns.value = transfers.count { it.status == RunStatus.SUCCESS }
+                failedRuns.value = transfers.count { it.status == RunStatus.FAILED }
+                totalBytesTransferred.value = transfers.sumOf { it.uploadedBytes + it.downloadedBytes }
             } catch (e: Exception) {
                 emit(text(R.string.error_read_runs, describe(e)))
             }
@@ -394,6 +406,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Checks a pair at [depth], without moving anything.
+     *
+     * It shares the one-run-at-a-time slot with a transfer, because both open the same backends and one of them
+     * writes what the other reads. Progress is reported the same way a run reports it, from the log entries the
+     * engine writes, so the screen does not have to know which of the two is running.
+     */
+    fun verifyPair(
+        pair: StoredPair,
+        depth: IntegrityDepth,
+        credentials: RunCredentials,
+        saveCredentials: Boolean,
+    ) {
+        if (runningPairId.value != null) {
+            emit(text(R.string.pairs_run_running_other))
+            return
+        }
+        runningPairId.value = pair.id
+        progress.value = RunProgress(pairId = pair.id)
+        runJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                storeCredentials(
+                    pair.id,
+                    pair.sourceConfig(),
+                    PairRunner.SOURCE_SIDE,
+                    credentials,
+                    source = true,
+                    save = saveCredentials,
+                )
+                storeCredentials(
+                    pair.id,
+                    pair.targetConfig(),
+                    PairRunner.TARGET_SIDE,
+                    credentials,
+                    source = false,
+                    save = saveCredentials,
+                )
+                val reporting = ProgressReportingLog(logStore) { entry ->
+                    progress.value = progress.value?.withEntry(entry)
+                }
+                val summary = PairRunner(services, services.debugLog(), reporting).verify(pair, depth, credentials = credentials)
+                emit(
+                    UiMessage(
+                        text = text(R.string.msg_verify_finished, pair.name, summary),
+                        action = UiAction.OPEN_LOG,
+                        actionLabel = text(R.string.action_view_log),
+                    ),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                emit(UiMessage(text(R.string.msg_run_cancelled)))
+                throw e
+            } catch (e: RunAlreadyInProgressException) {
+                emit(text(R.string.msg_run_in_progress))
+            } catch (e: Exception) {
+                emit(
+                    UiMessage(
+                        text = Raw(describe(e)),
+                        action = UiAction.OPEN_LOG,
+                        actionLabel = text(R.string.action_view_log),
+                    ),
+                )
+            } finally {
+                runningPairId.value = null
+                progress.value = null
+                refreshLog()
+                refreshDashboard()
+            }
+        }
+    }
+
     fun cancelRun() {
         runJob?.cancel()
     }
@@ -466,7 +548,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * What the manifest holds for one pair, for the sheet's estimate.
+     *
+     * It is a read of app-private state, not of a backend: the sizes were recorded when the files were written, so
+     * showing a user what a check will cost never connects to anything.
+     */
+    suspend fun loadDigestSummary(pairId: String): ManifestSummary {
+        val perSide = services.digests.allForPair(pairId)
+        val records = perSide.values.flatMap { it.values }
+        return ManifestSummary(files = records.size, bytes = records.sumOf { it.sizeBytes })
+    }
+
+    /** Stores the depth a user picked, so the next check does not ask again. */
+    fun rememberVerifyDepth(pair: StoredPair, depth: IntegrityDepth) {
+        val index = pairs.indexOfFirst { it.id == pair.id }
+        if (index < 0) return
+        val updated = pairs[index].copy(verifyDepth = depth)
+        pairs[index] = updated
+        pairStore.save(pairs.toList())
+    }
+
     fun lastRunFor(pairId: String): RunRecord? = lastRunByPair[pairId]
+
+    /** The pair's last integrity check, which is not its last run: one moved files and the other did not. */
+    fun lastVerifyFor(pairId: String): RunRecord? = lastVerifyByPair[pairId]
 
     fun hasRunInProgress(): Boolean = runningPairId.value != null
 
@@ -483,6 +589,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             logStore,
             runRecordStore,
             services.changeCursors,
+            services.digests,
         )
     }
 

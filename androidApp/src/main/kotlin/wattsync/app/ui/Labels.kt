@@ -125,6 +125,7 @@ fun TransferDirection.label(): String = stringResource(
         TransferDirection.DELETE -> R.string.direction_delete
         TransferDirection.SKIP -> R.string.direction_skip
         TransferDirection.CONFLICT -> R.string.direction_conflict
+        TransferDirection.VERIFY -> R.string.direction_verify
     },
 )
 

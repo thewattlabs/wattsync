@@ -37,6 +37,9 @@ looking for more, it does not exist — ask, or write it in the right one.
 5. **Contracts are enforced by tests, not documents.** `BackendConformance` pins the backend SPI; `BackendCoverageRegistry`
    must list every backend, with a reason when it has no conformance run. A new backend without either is incomplete.
 6. **One run per pair.** Anything that touches a pair's state, log or temporary paths runs inside `PairRunLock`.
+7. **A verify pass reads and reports.** `VerifyEngine` never writes, moves or deletes, at any depth. A repair — putting
+   a mismatched file back — is a separate change that reuses `writeReplacing`/`moveParkingExisting`, and adding a write
+   to the check itself is a defect.
 
 ## 3. Documentation is part of the change
 

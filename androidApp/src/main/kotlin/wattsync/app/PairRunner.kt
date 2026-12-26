@@ -17,6 +17,11 @@ import wattsync.core.model.SyncPair
 import wattsync.core.spi.BackendException
 import wattsync.core.sync.BackupEngine
 import wattsync.core.sync.BackupRunSummary
+import wattsync.core.sync.IntegrityDepth
+import wattsync.core.sync.VerifyBudget
+import wattsync.core.sync.VerifyEngine
+import wattsync.core.sync.VerifyRunSummary
+import wattsync.core.log.RunKind
 import wattsync.core.sync.PairHistory
 import wattsync.core.sync.RunAlreadyInProgressException
 import wattsync.core.sync.TwoWayRunSummary
@@ -43,11 +48,24 @@ class PairRunner(
         runLock.withPairLock(pair.id) { runLocked(pair, credentials) }
 
     /**
+     * Checks what one side holds, at the depth the user asked for, and moves nothing.
+     *
+     * It takes the same per-pair lock as a run, because it reads the same manifest a run writes and the two must
+     * not interleave; it is otherwise independent, so a verify can be started on a pair whose schedule is paused.
+     */
+    suspend fun verify(
+        pair: StoredPair,
+        depth: IntegrityDepth,
+        budget: VerifyBudget = VerifyBudget.Unlimited,
+        credentials: RunCredentials = RunCredentials(),
+    ): String = runLock.withPairLock(pair.id) { verifyLocked(pair, depth, budget, credentials) }
+
+    /**
      * Throws [RunAlreadyInProgressException] rather than waiting: a user who asked to clear a
      * history deserves to know a run is using it, not to have the app block for ten minutes.
      */
     suspend fun clearHistory(pairId: String) =
-        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore, cursors)
+        PairHistory.clear(pairId, runLock, stateStore, logStore, runRecordStore, cursors, services.digests)
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val startedAt = Clock.System.now()
@@ -76,13 +94,25 @@ class PairRunner(
             )
             return when (pair.mode) {
                 SyncMode.BACKUP -> {
-                    val summary = BackupEngine(hasher, logStore, debugLog = debugLog, cursors = cursors)
-                        .run(syncPair, source.backend, target.backend)
+                    val summary = BackupEngine(
+                        hasher,
+                        logStore,
+                        debugLog = debugLog,
+                        cursors = cursors,
+                        manifests = services.digests,
+                    ).run(syncPair, source.backend, target.backend)
                     recordRun(pair, startedAt, backup = summary)
                     summary.describe()
                 }
                 SyncMode.TWO_WAY -> {
-                    val engine = TwoWaySyncEngine(hasher, logStore, stateStore, debugLog = debugLog, cursors = cursors)
+                    val engine = TwoWaySyncEngine(
+                        hasher,
+                        logStore,
+                        stateStore,
+                        debugLog = debugLog,
+                        cursors = cursors,
+                        manifests = services.digests,
+                    )
                     val summary = engine.run(syncPair, source.backend, target.backend)
                     recordRun(pair, startedAt, twoWay = summary)
                     summary.describe()
@@ -97,16 +127,60 @@ class PairRunner(
         }
     }
 
+    private suspend fun verifyLocked(
+        pair: StoredPair,
+        depth: IntegrityDepth,
+        budget: VerifyBudget,
+        credentials: RunCredentials,
+    ): String {
+        val startedAt = Clock.System.now()
+        debugLog.info("PairRunner", "verify started for pair ${pair.id} at ${depth.name.lowercase()}")
+        val factory = BackendFactory(services)
+        val opened = mutableListOf<OpenedBackend>()
+        try {
+            val sourceConfig = pair.sourceConfig()
+            val targetConfig = pair.targetConfig()
+            val source = factory.open(pair, sourceConfig, SOURCE_SIDE, credentials, allowVaultCreation = true)
+                .also { opened.add(it) }
+            val target = factory.open(pair, targetConfig, TARGET_SIDE, credentials, allowVaultCreation = true)
+                .also { opened.add(it) }
+            val syncPair = SyncPair(
+                id = pair.id,
+                name = pair.name,
+                source = endpointRef(pair, sourceConfig, SOURCE_SIDE, pair.sourceVault),
+                target = endpointRef(pair, targetConfig, TARGET_SIDE, pair.targetVault),
+                mode = pair.mode,
+                conflictPolicy = pair.conflictPolicy,
+                deletionPolicy = pair.deletionPolicy,
+                schedule = pair.schedule,
+                allowMassDeletion = pair.allowMassDeletion,
+                createdAt = Clock.System.now(),
+            )
+            val summary = VerifyEngine(hasher, services.digests, logStore, debugLog = debugLog)
+                .run(syncPair, source.backend, target.backend, depth, budget)
+            recordRun(pair, startedAt, verify = summary)
+            return summary.describe()
+        } catch (e: Exception) {
+            debugLog.error("PairRunner", "verify failed for pair ${pair.id}", e)
+            recordRun(pair, startedAt, error = e.message ?: e::class.simpleName ?: "verify failed")
+            throw e
+        } finally {
+            opened.forEach { openedBackend -> runCatching { openedBackend.close() } }
+        }
+    }
+
     private suspend fun recordRun(
         pair: StoredPair,
         startedAt: Instant,
         backup: BackupRunSummary? = null,
         twoWay: TwoWayRunSummary? = null,
+        verify: VerifyRunSummary? = null,
         error: String? = null,
     ) {
         val failedFiles = backup?.failedFiles ?: twoWay?.failedFiles ?: 0
         val status = when {
             error != null -> RunStatus.FAILED
+            verify != null && verify.differences > 0 -> RunStatus.PARTIAL
             failedFiles > 0 -> RunStatus.PARTIAL
             else -> RunStatus.SUCCESS
         }
@@ -128,6 +202,10 @@ class PairRunner(
                 uploadedBytes = backup?.uploadedBytes ?: twoWay?.uploadedBytes ?: 0,
                 downloadedBytes = twoWay?.downloadedBytes ?: 0,
                 errorMessage = error,
+                kind = if (verify != null) RunKind.VERIFY else RunKind.TRANSFER,
+                checkedFiles = verify?.examined ?: 0,
+                mismatchedFiles = verify?.let { it.mismatched + it.missing + it.sizeChanged + it.mtimeChanged } ?: 0,
+                unknownFiles = verify?.unknown ?: 0,
             ),
         )
     }

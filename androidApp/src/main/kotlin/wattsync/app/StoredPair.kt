@@ -7,6 +7,7 @@ import wattsync.core.model.DeletionPolicy
 import wattsync.core.model.Schedule
 import wattsync.core.model.SftpAuthMode
 import wattsync.core.model.SyncMode
+import wattsync.core.sync.IntegrityDepth
 
 enum class VaultMode {
     EXISTING,
@@ -51,6 +52,13 @@ data class StoredPair(
     val vaultMode: VaultMode = VaultMode.EXISTING,
     val sourceEndpoint: StoredEndpoint? = null,
     val targetEndpoint: StoredEndpoint? = null,
+    /**
+     * The depth this pair was last verified at, or `null` for "not chosen yet".
+     *
+     * `null` preselects the cheapest depth that can actually detect damaged content on this pair, computed from the
+     * backends' witnesses; a stored value is the user's own choice and is offered back unchanged.
+     */
+    val verifyDepth: IntegrityDepth? = null,
 ) {
     fun sourceConfig(): StoredEndpoint = sourceEndpoint ?: StoredEndpoint(
         type = BackendType.LOCAL,

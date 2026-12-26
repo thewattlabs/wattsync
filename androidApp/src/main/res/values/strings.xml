@@ -312,4 +312,27 @@
         <item quantity="one">%1$d day ago</item>
         <item quantity="other">%1$d days ago</item>
     </plurals>
+
+    <string name="action_verify">Verify\u2026</string>
+    <string name="verify_title">Check %1$s</string>
+    <string name="verify_body">A check reads and compares; it never writes, moves or deletes anything.</string>
+    <string name="verify_start">Start check</string>
+    <string name="verify_needs_credentials">Enter this pair\u2019s credentials on its screen first: a check has to open both sides.</string>
+    <string name="verify_depth_structure">Structure</string>
+    <string name="verify_depth_structure_help">Compares each file\u2019s size and modified time with what this app recorded. Reads nothing.</string>
+    <string name="verify_depth_witness">Provider digest</string>
+    <string name="verify_depth_witness_help">Compares the digest the provider stores with the one it stored when this app wrote the file.</string>
+    <string name="verify_depth_sample">Ends of each file</string>
+    <string name="verify_depth_sample_help">Reads the first and last 4 KiB of each file. A file damaged in the middle still passes.</string>
+    <string name="verify_depth_full">Every byte</string>
+    <string name="verify_depth_full_help">Reads every file and hashes it. The only check that proves the copy can be restored.</string>
+    <string name="verify_depth_unavailable_no_witness">This provider does not say what digest it stores.</string>
+    <string name="verify_depth_unavailable_no_range">This provider cannot read part of a file.</string>
+    <string name="verify_depth_unavailable_vault">A Cryptomator vault can only offer the ciphertext, so this check would prove nothing.</string>
+    <string name="verify_estimate_none">No file content will be read.</string>
+    <string name="verify_estimate_bytes">About %1$s will be read.</string>
+    <string name="verify_last_verified">Last checked %1$s \u00b7 %2$d files, %3$d differ</string>
+    <string name="direction_verify">Check</string>
+    <string name="log_digest_expected_short">expected</string>
+    <string name="msg_verify_finished">%1$s: %2$s</string>
 </resources>

@@ -20,6 +20,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import wattsync.core.spi.ContentWitness
+import wattsync.core.spi.ProviderDigest
+import wattsync.core.spi.ProviderDigestKind
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -190,6 +193,18 @@ class FilenBackend private constructor(
      * requests, so it is asked once per folder.
      */
     private val connectedFolders = mutableMapOf<String, Boolean>()
+
+    /**
+     * filen publishes a digest of the plaintext in the file's own metadata, which is the strongest witness in
+     * the tree: this app writes both a BLAKE3 and a SHA-512 into that metadata on upload, and filen's own
+     * clients do the same, so a listing already carries the answer and a verify pass costs no content bytes.
+     *
+     * Which of the two a path answers with depends on the client that uploaded it, so the kind comes back with the
+     * value: a 64-character hex digest is the BLAKE3 and a 128-character one is the SHA-512. Anything else — a
+     * folder's uuid, an entry with no digest at all — is `null`, because "this provider has nothing for this path"
+     * is a different answer from "it declares a digest".
+     */
+    override val contentWitness: ContentWitness = FilenContentWitness
 
     override suspend fun list(path: String): List<FileEntry> {
         val normalized = Paths.normalize(path)
@@ -809,6 +824,25 @@ class FilenBackend private constructor(
     private fun encryptCurrent(plaintext: String): String =
         crypto.encryptMetadata(plaintext, session.currentEncryptionKey, session.metadataVersion)
 
+    private object FilenContentWitness : ContentWitness {
+
+        override val kind: ProviderDigestKind = ProviderDigestKind.BLAKE3
+
+        override val contentDerived: Boolean = true
+
+        override suspend fun digest(entry: FileEntry): ProviderDigest? {
+            val value = entry.etag?.takeIf { it.isNotBlank() } ?: return null
+            val kind = when {
+                value.length == BLAKE3_HEX_LENGTH && value.isHex() -> ProviderDigestKind.BLAKE3
+                value.length == SHA512_HEX_LENGTH && value.isHex() -> ProviderDigestKind.SHA512
+                else -> return null
+            }
+            return ProviderDigest(kind, value)
+        }
+
+        private fun String.isHex(): Boolean = all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    }
+
     private fun hashName(name: String): String =
         crypto.hashName(name, session.authVersion, session.hmacKey)
 
@@ -849,6 +883,10 @@ class FilenBackend private constructor(
         MIME_TYPES[name.substringAfterLast('.', "").lowercase()] ?: "application/octet-stream"
 
     companion object {
+
+        private const val BLAKE3_HEX_LENGTH = 64
+        private const val SHA512_HEX_LENGTH = 128
+
         private const val CHUNK_SIZE = 1024 * 1024
         private const val PARKED_SUFFIX = ".wattsync-parked"
         private const val UPLOAD_PASSES = 2

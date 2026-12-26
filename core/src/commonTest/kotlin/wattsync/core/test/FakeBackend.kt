@@ -80,6 +80,21 @@ class FakeBackend(private val exposesFeed: Boolean = true) : Backend {
         return files[path]?.copyOf() ?: throw NotFoundException("not found: $path")
     }
 
+    /**
+     * A range read, which the kernel, a real file and this double all support.
+     *
+     * The integrity check's `SAMPLE` depth is measured against this, so the double has to answer it the way a plain
+     * filesystem does: the bytes at the offset asked for, and never the whole file pretending to be a range.
+     */
+    override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? {
+        if (length <= 0) return ByteArray(0)
+        val bytes = read(path)
+        if (offset >= bytes.size) return ByteArray(0)
+        val from = offset.toInt()
+        val to = minOf(bytes.size, from + length)
+        return bytes.copyOfRange(from, to)
+    }
+
     override suspend fun write(path: String, content: ByteArray) {
         if (path == failWritesFor) throw BackendException("injected write failure")
         val existed = files.containsKey(path)

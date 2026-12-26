@@ -11,6 +11,7 @@ import wattsync.core.log.NoOpDebugLog
 import wattsync.core.secrets.AndroidKeystoreSecretStore
 import wattsync.core.state.FileBackendPresetStore
 import wattsync.core.state.FileChangeCursorStore
+import wattsync.core.state.FileDigestManifestStore
 import wattsync.core.state.FileSyncStateStore
 import wattsync.core.sync.PairRunLock
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,14 @@ class AppServices private constructor(val context: Context) {
      * the tree again — which for Proton is the traversal its rules forbid.
      */
     val changeCursors = FileChangeCursorStore(File(context.filesDir, CHANGE_CURSORS_FILE))
+
+    /**
+     * What each run wrote, per pair and side, so a later pass can tell what a side holds now.
+     *
+     * It is not the transfer log: the log is compacted, trimmed and cleared with the pair's history, and this
+     * survives all three because a verify pass needs an expectation that outlives a history.
+     */
+    val digests = FileDigestManifestStore(File(context.filesDir, DIGESTS_FILE))
     val presets = FileBackendPresetStore(File(context.filesDir, PRESETS_FILE))
     val runRecords = FileRunRecordStore(File(context.filesDir, RUN_RECORDS_FILE))
     val secrets = AndroidKeystoreSecretStore(context)
@@ -83,6 +92,7 @@ class AppServices private constructor(val context: Context) {
         const val TRANSFER_LOG_FILE = "transfer-log.jsonl"
         const val SYNC_STATE_FILE = "sync-state.json"
         const val CHANGE_CURSORS_FILE = "change-cursors.json"
+        const val DIGESTS_FILE = "digests.json"
         const val LOCKS_DIR = "locks"
         const val DEBUG_DIR = "debug"
         const val DEBUG_LOG_FILE = "debug-log.jsonl"

@@ -1,6 +1,8 @@
 package wattsync.core.smb
 
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 
 /**
  * One entry of an SMB share, addressed by the path `SmbBackend` speaks.
@@ -144,6 +146,25 @@ interface SmbGateway {
      * park the old copy and move the new one in. Without it, an existing target is [SmbFailureKind.OBJECT_NAME_COLLISION].
      */
     suspend fun rename(sourcePath: String, targetPath: String, replaceExisting: Boolean): Boolean
+
+    /**
+     * The file at [path] a buffer at a time, without ever holding it whole.
+     *
+     * It serves the same bytes as [read], in the same order, and makes the same refusals, but it makes them **at
+     * open**: an absent path is [SmbFailureKind.OBJECT_NAME_NOT_FOUND] before a source exists to close, and a folder
+     * is [SmbFailureKind.FILE_IS_A_DIRECTORY]. A handle stays open on the share for as long as the source does, so a
+     * source that is never closed is a request the server keeps alive.
+     */
+    suspend fun openSource(path: String): ByteSource
+
+    /**
+     * Creates or truncates the file at [path] and serves it a buffer at a time, until the sink is closed.
+     *
+     * A sink writes the path it is given and nowhere else: staging and the rename that makes a staged file real are
+     * [SmbBackend]'s, exactly as they are for [write]. [ByteSink.abort] has to leave nothing behind, which for this
+     * transport means closing the handle **and** removing what was written — a share cannot un-write a request.
+     */
+    suspend fun openSink(path: String): ByteSink
 
     /** Removes [path]: a file, or a folder with everything below it when [recursive]. Absent is an error here. */
     suspend fun remove(path: String, recursive: Boolean)

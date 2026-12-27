@@ -13,10 +13,13 @@ import wattsync.core.net.retrying
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.PARKED_SUFFIX
+import wattsync.core.spi.Streaming
 
 /**
  * What an SMB failure means to the retry policy, in the two shapes the policy needs.
@@ -223,6 +226,40 @@ class SmbBackend(
             throw e
         } catch (cleanup: Exception) {
             failure.addSuppressed(cleanup)
+        }
+    }
+
+    /**
+     * The share's own file handles, a buffer at a time.
+     *
+     * The same two refusals [read] makes, made before a handle exists: a folder is not a file, and a reparse point is
+     * not followed. [read] and [write] keep their own paths — a staged write is a sequence of requests that the retry
+     * policy can repeat and a stream is a handle that cannot be replayed — and the conformance suite asserts that the
+     * two agree byte for byte.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource {
+            val normalized = Paths.normalize(path)
+            return repeatable {
+                val entry = gateway.stat(resolve(normalized)) ?: throw NotFoundException("not found: $path")
+                if (entry.isDirectory) throw BackendException("not a file: $path")
+                if (entry.isReparsePoint) {
+                    throw BackendException("symlinks and reparse points are not supported: $path")
+                }
+                gateway.openSource(resolve(normalized))
+            }
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            val normalized = Paths.normalize(path)
+            if (normalized.isEmpty()) throw BackendException("cannot write the backend root")
+            SmbNames.validatePath(normalized)
+            val target = resolve(normalized)
+            return repeatable {
+                ensureDirectory(remoteParent(target))
+                gateway.openSink(target)
+            }
         }
     }
 

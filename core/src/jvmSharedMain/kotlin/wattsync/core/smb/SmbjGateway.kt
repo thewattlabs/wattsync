@@ -30,6 +30,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 
 /**
  * The SMB statuses as the kinds [SmbBackend] and its tests agree on.
@@ -176,6 +178,93 @@ class SmbjGateway(private val config: SmbConfig) : SmbGateway {
                 setOf(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
             ).use { file ->
                 file.outputStream.use { it.write(content) }
+            }
+        }
+    }
+
+    /**
+     * One open handle, read at an offset as the caller asks.
+     *
+     * smbj reads at an offset on the handle, so a source costs one open request and then one request per buffer — not
+     * a re-open per buffer, which is what a ranged read amounts to. Every read still goes through [call], which is
+     * what keeps the share's requests serialized, translates the failures and bounds the wait with the deadline.
+     */
+    override suspend fun openSource(path: String): ByteSource {
+        val file = call { disk ->
+            val info = disk.getFileInformation(path)
+            if (info.standardInformation.isDirectory) {
+                throw SmbApiException(SmbFailureKind.FILE_IS_A_DIRECTORY, "not a file: $path")
+            }
+            disk.openFile(
+                path,
+                setOf(AccessMask.GENERIC_READ),
+                null,
+                SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OPEN,
+                setOf(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+            )
+        }
+        var position = 0L
+        var closed = false
+        return object : ByteSource {
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (closed || length <= 0) return 0
+                val read = call { _ -> file.read(buffer, position, offset, length) }
+                if (read <= 0) return 0
+                position += read
+                return read
+            }
+
+            override suspend fun close() {
+                if (closed) return
+                closed = true
+                call { _ -> file.close() }
+            }
+        }
+    }
+
+    /**
+     * One open handle, written at an offset as the caller asks.
+     *
+     * [ByteSink.abort] closes the handle and then removes the file through the same `remove` a delete uses, because an
+     * SMB write cannot be taken back once the server has acknowledged it.
+     */
+    override suspend fun openSink(path: String): ByteSink {
+        val file = call { disk ->
+            if (disk.folderExists(path)) {
+                throw SmbApiException(SmbFailureKind.FILE_IS_A_DIRECTORY, "not a file: $path")
+            }
+            disk.openFile(
+                path,
+                setOf(AccessMask.GENERIC_WRITE),
+                null,
+                SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                setOf(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+            )
+        }
+        var position = 0L
+        var finished = false
+        return object : ByteSink {
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                if (length <= 0) return
+                val written = call { _ -> file.write(buffer, position, offset, length) }
+                position += written
+            }
+
+            override suspend fun flush() = Unit
+
+            override suspend fun close() {
+                if (finished) return
+                finished = true
+                call { _ -> file.close() }
+            }
+
+            override suspend fun abort() {
+                if (finished) return
+                finished = true
+                runCatching { call { _ -> file.close() } }
+                remove(path, recursive = false)
             }
         }
     }

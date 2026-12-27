@@ -132,7 +132,7 @@ object BackendCoverageRegistry {
         BackendCoverage(
             backend = "wattsync.core.webdav.WebDavBackend",
             contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.PROVIDER_ETAG, contentDerived = false),
-            streaming = StreamingCoverage.None("whole-file today: the transport streams over the response channel and a length-known PUT in #238"),
+            streaming = StreamingCoverage.Has("a GET body channel for reads, and a ByteChannel-backed PUT for writes"),
             measuredBy = "wattsync.core.webdav.WebDavBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.webdav.WebDavChangeFeed"),

@@ -7,9 +7,17 @@ import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -28,7 +36,12 @@ import wattsync.core.spi.ContentWitness
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.ProviderDigestKind
+import wattsync.core.spi.STREAM_BUFFER_BYTES
+import wattsync.core.spi.Streaming
+import wattsync.core.spi.readAll
 import wattsync.core.spi.ValidationException
 import kotlin.io.encoding.Base64
 
@@ -42,6 +55,14 @@ class WebDavBackend(
     private val retrySleep: (suspend (Long) -> Unit)? = null,
     private val wallClockMillis: (() -> Long)? = null,
 ) : Backend {
+
+    /**
+     * Where a streamed `PUT` runs.
+     *
+     * A channel body is consumed while the caller produces it, so the request cannot be the same coroutine as the
+     * writer. One scope per backend, with a supervisor so a failed upload cannot cancel the next one.
+     */
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val rootUrl = baseUrl.trimEnd('/')
     private val secure: Boolean = rootUrl.startsWith("https://")
@@ -122,10 +143,12 @@ class WebDavBackend(
     }
 
     override suspend fun read(path: String): ByteArray {
-        val normalized = Paths.normalize(path)
-        val response = send(normalized, HttpMethod.Get, "GET $normalized")
-        requireSuccess(response.status.value, "GET $normalized")
-        return response.body()
+        val source = streaming.openSource(path)
+        return try {
+            source.readAll()
+        } finally {
+            source.close()
+        }
     }
 
     /**
@@ -151,6 +174,13 @@ class WebDavBackend(
         return null
     }
 
+    /**
+     * A whole-body `PUT`, which is the one the retry policy can repeat.
+     *
+     * [streaming]'s sink exists for callers that never hold the file; this path stays because a caller that does hold it
+     * gets the HTTP-level retry a channel body cannot have — a 503 or a 429 on a `PUT` is waited out and retried, and
+     * `WebDavRetryTest` holds that promise. The two agree byte for byte, which the conformance suite asserts.
+     */
     override suspend fun write(path: String, content: ByteArray) {
         val normalized = Paths.normalize(path)
         val parent = Paths.parent(normalized)
@@ -159,6 +189,71 @@ class WebDavBackend(
         }
         val response = send(normalized, HttpMethod.Put, "PUT $normalized") { setBody(content) }
         requireSuccess(response.status.value, "PUT $normalized")
+    }
+
+    /**
+     * WebDAV over the two Ktor channels, which is what the transport already had.
+     *
+     * The read is a `GET` whose body is consumed as it arrives. The write is a `PUT` fed by a `ByteChannel` the caller
+     * writes into: the request runs in [scope] because a channel body is consumed *while* it is produced, so a caller
+     * and a request cannot be the same coroutine without deadlocking. That also means a streamed `PUT` is not retried at
+     * the HTTP level — a channel cannot be replayed — which is why [write] stages and why a failure is reported as a
+     * failed file rather than silently resent.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource {
+            val normalized = Paths.normalize(path)
+            val response = send(normalized, HttpMethod.Get, "GET $normalized")
+            requireSuccess(response.status.value, "GET $normalized")
+            val channel = response.bodyAsChannel()
+            return object : ByteSource {
+                override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    channel.readAvailable(buffer, offset, length).let { if (it < 0) 0 else it }
+
+                override suspend fun close() {
+                    runCatching { channel.cancel(null) }
+                }
+            }
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            val normalized = Paths.normalize(path)
+            val parent = Paths.parent(normalized)
+            if (parent.isNotEmpty()) createDirectory(parent)
+            val body = ByteChannel(autoFlush = true)
+            val put = scope.async {
+                val response = client.request(urlFor(normalized)) {
+                    method = HttpMethod.Put
+                    applyAuth()
+                    setBody(body)
+                }
+                requireSuccess(response.status.value, "PUT $normalized")
+            }
+            return object : ByteSink {
+                private var finished = false
+
+                override suspend fun write(buffer: ByteArray, offset: Int, length: Int) =
+                    body.writeFully(buffer, offset, length)
+
+                override suspend fun flush() = body.flush()
+
+                override suspend fun close() {
+                    if (finished) return
+                    finished = true
+                    body.flush()
+                    body.close()
+                    put.await()
+                }
+
+                override suspend fun abort() {
+                    if (finished) return
+                    finished = true
+                    runCatching { body.cancel(CancellationException("the upload was abandoned")) }
+                    put.cancel()
+                }
+            }
+        }
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {

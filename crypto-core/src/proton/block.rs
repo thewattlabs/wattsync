@@ -220,7 +220,7 @@ fn symmetric_algorithm(name: &str) -> Result<SymmetricKeyAlgorithm, CryptoError>
 mod tests {
     use super::*;
 
-    use pgp::composed::{Deserializable, Message};
+    use pgp::composed::Message;
     use serde_json::Value;
 
     use crate::proton::fixtures;

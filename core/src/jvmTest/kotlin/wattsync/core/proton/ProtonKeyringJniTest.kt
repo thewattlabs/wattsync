@@ -503,10 +503,12 @@ class ProtonKeyringJniTest {
             .toSet()
 
         assertEquals(
-            setOf("publicKeyArmor", "signManifest", "encryptXattr"),
+            setOf("publicKeyArmor", "signManifest", "encryptXattr", "blockSignature", "verificationToken"),
             bytes,
-            "a keyring answers three kinds of bytes and none of them is a key: the public half of one it holds, a " +
-                "signature it made with one, and a message it sealed to one. Every other call names a handle",
+            "a keyring answers five kinds of bytes and none of them is a key: the public half of one it holds, a " +
+                "signature it made with one (a revision's manifest, and a block's), a message it sealed to one, and " +
+                "the token a block place carries, which is XORed out of a content key packet rather than out of a key " +
+                "the ring holds. Every other call names a handle",
         )
     }
 }

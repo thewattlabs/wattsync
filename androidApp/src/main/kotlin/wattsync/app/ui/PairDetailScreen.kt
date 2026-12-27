@@ -33,6 +33,7 @@ import wattsync.app.AppViewModel
 import wattsync.app.R
 import wattsync.app.StoredEndpoint
 import wattsync.app.StoredPair
+import wattsync.app.fileFraction
 import wattsync.app.formatBytes
 import wattsync.app.middleEllipsize
 import wattsync.app.progressCount

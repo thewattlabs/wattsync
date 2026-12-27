@@ -357,7 +357,9 @@ impl ProtonKeyring {
         use base64::Engine as _;
         let packet = base64::engine::general_purpose::STANDARD
             .decode(content_key_packet_base64.trim())
-            .map_err(|e| CryptoError::InvalidInput(format!("a content key packet is not base64: {e}")))?;
+            .map_err(|e| {
+                CryptoError::InvalidInput(format!("a content key packet is not base64: {e}"))
+            })?;
         let code = proton::verification_code(&packet)?;
         Ok(proton::verification_token(&code, encrypted).to_vec())
     }

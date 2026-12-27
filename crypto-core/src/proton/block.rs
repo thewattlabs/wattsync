@@ -249,11 +249,21 @@ mod tests {
         let encrypted: Vec<u8> = (0..40u8).map(|value| value.wrapping_mul(2)).collect();
 
         let token = verification_token(&code, &encrypted);
-        let expected: Vec<u8> = (0..32u8).map(|index| code[index as usize] ^ encrypted[index as usize]).collect();
+        let expected: Vec<u8> = (0..32u8)
+            .map(|index| code[index as usize] ^ encrypted[index as usize])
+            .collect();
         assert_eq!(token.to_vec(), expected);
 
         let short = verification_token(&code, &[0xFFu8; 4]);
-        assert_eq!(short[..4], [code[0] ^ 0xFF, code[1] ^ 0xFF, code[2] ^ 0xFF, code[3] ^ 0xFF]);
+        assert_eq!(
+            short[..4],
+            [
+                code[0] ^ 0xFF,
+                code[1] ^ 0xFF,
+                code[2] ^ 0xFF,
+                code[3] ^ 0xFF
+            ]
+        );
         assert_eq!(short[4..], code[4..], "a short block is XORed with zeroes");
     }
 
@@ -278,10 +288,15 @@ mod tests {
             armored.starts_with("-----BEGIN PGP MESSAGE-----"),
             "the value a place request carries is an armored message: {armored}"
         );
-        Message::from_string(armored.as_str()).expect("a sealed signature is a well-formed OpenPGP message");
+        Message::from_string(armored.as_str())
+            .expect("a sealed signature is a well-formed OpenPGP message");
 
-        let other = block_signature(b"another block", &signer, &file_key).expect("a block must sign");
-        assert_ne!(armored, other, "the signature is over the plaintext, not a constant");
+        let other =
+            block_signature(b"another block", &signer, &file_key).expect("a block must sign");
+        assert_ne!(
+            armored, other,
+            "the signature is over the plaintext, not a constant"
+        );
     }
 
     fn content_block() -> Value {

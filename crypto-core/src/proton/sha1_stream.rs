@@ -64,10 +64,9 @@ pub fn finish_hex(handle: u64) -> Option<String> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.get(&handle).map(|hasher| {
-        let mut hasher = hasher.clone();
-        hex::encode(hasher.finalize())
-    })
+    guard
+        .get(&handle)
+        .map(|hasher| hex::encode(hasher.clone().finalize()))
 }
 
 /// Drops a hasher. Returns whether there was one to drop.

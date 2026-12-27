@@ -176,7 +176,24 @@ interface ProtonKeyring : AutoCloseable {
      * commit body carries; the key that made it stays inside the library, and this is the only call here that produces a
      * secret rather than answering a question about one.
      */
-    fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray
+    fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray    /**
+     * The armored signature a v2 block-place request carries beside a block.
+     *
+     * A detached signature over [plaintext] by the content signing key, sealed to the file key and armored — the value
+     * the reference client builds in `EncryptContentBlockAsync`. Nothing on this side checks it: a revision's integrity
+     * root is the manifest signature, and this is a field the service wants on upload.
+     */
+    fun blockSignature(signer: ProtonKeyHandle, fileKey: ProtonKeyHandle, plaintext: ByteArray): ByteArray
+
+    /**
+     * The verification token a v2 block-place request carries beside a block.
+     *
+     * The last 32 bytes of the revision's content key packet, XORed with the head of the ciphertext. [contentKeyPacket]
+     * is that packet as the link carries it, base64.
+     */
+    fun verificationToken(contentKeyPacket: String, encrypted: ByteArray): ByteArray
+
+
 
     /**
      * The identity of a node that does not exist yet, generated under the folder whose key is [parent].

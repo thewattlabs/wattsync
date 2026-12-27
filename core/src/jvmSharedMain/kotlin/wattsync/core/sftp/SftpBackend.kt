@@ -9,8 +9,11 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.SftpException
 import com.jcraft.jsch.SftpProgressMonitor
 import com.jcraft.jsch.UserInfo
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
@@ -32,9 +35,13 @@ import wattsync.core.net.retrying
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.STREAM_BUFFER_BYTES
+import wattsync.core.spi.Streaming
 
 class SftpConfig(
     val host: String,
@@ -357,6 +364,109 @@ class SftpBackend(
             failure.addSuppressed(cleanup)
         }
     }
+
+    /**
+     * SFTP's own transfer, one direction at a time.
+     *
+     * **Reads hold the channel's request.** JSch's `get` is a stream the caller pulls from, so a source keeps the
+     * channel's request id for as long as it is open and each read is one request, taken under [mutex] like every other
+     * operation on this session — the channel is not thread-safe, and a read that ran beside a listing would corrupt
+     * both. A read that fails is reported, not repeated: a stream has an offset and a replayed request cannot be told
+     * from a fresh one, which is why [read] keeps the ranged path it can retry.
+     *
+     * **Writes go through a local scratch file.** JSch's `put` pulls from a stream the caller owns, so a push-style
+     * sink has nothing to hand it; the sink therefore buffers to a scratch file in the temporary directory and uploads
+     * it at [ByteSink.close]. Memory stays bounded at [STREAM_BUFFER_BYTES], and the upload keeps [write]'s two-step
+     * rename, so an interrupted transfer never leaves a half file under the real name.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource {
+            val normalized = Paths.normalize(path)
+            val remote = resolve(normalized)
+            val stream = withChannel(SftpFailures.repeatable) { sftp ->
+                val attrs = try {
+                    sftp.lstat(remote)
+                } catch (e: SftpException) {
+                    if (e.isMissing()) throw NotFoundException("not found: $path", e) else throw e
+                }
+                if (attrs.isLink || attrs.isDir) throw BackendException("not a file: $path")
+                sftp.get(remote)
+            }
+            return object : ByteSource {
+                override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int = onChannel {
+                    stream.read(buffer, offset, length).let { if (it < 0) 0 else it }
+                }
+
+                override suspend fun close() {
+                    onChannel { runCatching { stream.close() } }
+                }
+            }
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            val normalized = Paths.normalize(path)
+            if (normalized.isEmpty()) throw BackendException("cannot write the backend root")
+            val remote = resolve(normalized)
+            val scratch = Files.createTempFile("wattsync-sftp-", ".part")
+            val stream = BufferedOutputStream(Files.newOutputStream(scratch), STREAM_BUFFER_BYTES)
+            var finished = false
+            return object : ByteSink {
+                override suspend fun write(buffer: ByteArray, offset: Int, length: Int) =
+                    stream.write(buffer, offset, length)
+
+                override suspend fun flush() = stream.flush()
+
+                override suspend fun close() {
+                    if (finished) return
+                    finished = true
+                    stream.close()
+                    try {
+                        uploadScratch(scratch, remote)
+                    } finally {
+                        runCatching { Files.deleteIfExists(scratch) }
+                    }
+                }
+
+                override suspend fun abort() {
+                    if (finished) return
+                    finished = true
+                    runCatching { stream.close() }
+                    runCatching { Files.deleteIfExists(scratch) }
+                }
+            }
+        }
+    }
+
+    /**
+     * The scratch file to [remote], under the temporary name [write] uses and the same parked-copy rename.
+     *
+     * [scratch] is deleted by the caller whatever happens, so a failed upload leaves nothing on this machine either.
+     */
+    private suspend fun uploadScratch(scratch: Path, remote: String) {
+        val temporary = remote + TEMPORARY_INFIX + randomSuffix()
+        try {
+            withChannel(SftpFailures.repeatable) { sftp ->
+                mkdirs(sftp, remoteParent(remote))
+                sftp.put(scratch.toAbsolutePath().toString(), temporary, ChannelSftp.OVERWRITE)
+                renameOver(sftp, temporary, remote)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            discardTemporary(temporary, e)
+            throw e
+        }
+    }
+
+    /**
+     * One stream operation on the shared channel: the mutex this session lives under, off the caller's thread.
+     *
+     * No retry loop, and that is the difference from [withChannel]: the request that failed belongs to an open handle,
+     * and a repeated request would answer about a stream whose offset has already moved.
+     */
+    private suspend fun <T> onChannel(block: () -> T): T =
+        mutex.withLock { withContext(Dispatchers.IO) { block() } }
 
     override suspend fun delete(path: String, recursive: Boolean) {
         val normalized = Paths.normalize(path)

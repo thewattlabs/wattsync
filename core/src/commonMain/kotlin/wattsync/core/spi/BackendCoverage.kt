@@ -143,7 +143,10 @@ object BackendCoverageRegistry {
                 "SFTP version 3 has no checksum request: a client can list, stat and read, and nothing in the "
                     + "protocol answers \"what digest do you hold\"",
             ),
-            streaming = StreamingCoverage.None("whole-file today: JSch channel streams land in #239"),
+            streaming = StreamingCoverage.Has(
+                "JSch's `get` stream for reads, and a local scratch file the sink uploads at close — JSch's `put` " +
+                    "pulls from a stream, so there is no push side to hand it",
+            ),
             measuredBy = "wattsync.core.sftp.SftpBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -157,7 +160,9 @@ object BackendCoverageRegistry {
                 "SMB2/3's file information classes answer with size, three timestamps, attributes and file ids and "
                     + "no content checksum; the integrity streams NTFS and ReFS keep are not exposed through them",
             ),
-            streaming = StreamingCoverage.None("whole-file today: smbj file streams land in #239"),
+            streaming = StreamingCoverage.Has(
+                "one smbj file handle per stream, read and written at an offset under the share's mutex",
+            ),
             measuredBy = "wattsync.core.smb.SmbBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(

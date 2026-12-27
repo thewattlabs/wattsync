@@ -221,7 +221,10 @@ SSH wire encoding) verified before authentication; configured-root confinement; 
 into a sibling `<name>.wattsync-tmp-<random>` and renames into place; a rename over an existing target parks the old
 version first, because SFTP version 3 has no portable overwriting rename. `SftpConfig.callTimeoutMillis` is enforced by
 disconnecting the session from a watchdog, because JSch answers a timed-out read with a keep-alive and would otherwise
-wait forever on a wedged server.
+wait forever on a wedged server. Reads stream through the channel's own `get`, each buffer one request taken under the
+session's mutex; a failed read is reported rather than repeated, since an open stream has an offset a replay cannot be
+told from. Writes stream into a scratch file in the JVM's temporary directory and upload it as one `put` at close,
+because JSch's transfer is pull-based — memory stays at the buffer size and the staged rename is unchanged.
 
 **SMB.** smbj 0.15.0 (Apache-2.0, SMB 2.0.2 – 3.1.1, no native code; SMB1 is not in its dialect set, so the protocol
 cannot fall back to it). The share is the first segment of the pair's location, `/photos/2024` meaning share `photos`,
@@ -237,6 +240,9 @@ closing the connection — smbj blocks the calling thread, so nothing else would
 (reserved characters, a trailing dot or space, the Windows device names, an over-long component) are refused before the
 request. Statuses are mapped once, in the transport: absent is `NotFoundException`, a sharing violation, access denial, a
 delete pending or a non-empty folder are reported with what a person can do about them, and a lost session is transport.
+Streams are one open handle per file, read and written at an offset, each buffer one request under the share's mutex, so
+a streamed copy costs one open rather than one per buffer; a sink writes the path it is given and `abort` closes the
+handle and removes what was written.
 
 **filen.io.** Native v3 API: auth v2 (PBKDF2-HMAC-SHA512) and v3 (Argon2id), master-key history, v3 DEK and RSA-derived
 HMAC name hashes, metadata v2/v3 and data v2/v3, 1 MiB chunks, trash-based deletion, and every mutation under the
@@ -362,8 +368,11 @@ These are documented behaviours, not unknown defects.
 - A file is streamed where the transport allows it, and held whole where it does not. The two passes a backup makes are
   separate decisions: the digest pass always streams when the side it reads can (`Backend.streaming`), and the copy
   streams only when *both* ends can — so a local-to-local copy never buffers, and a copy whose target declines streaming
-  (every remote until #238/#239/#240/#241 land) still holds the file once, on the write side. `BackendCoverageRegistry`
-  names which backend streams and which does not.
+  (filen, MEGA, Proton Drive and the vault until #240–#242 land) still holds the file once, on the write side.
+  `BackendCoverageRegistry` names which backend streams and which does not, and what it streams over. Local storage,
+  SAF, WebDAV, SFTP and SMB stream in both directions; SFTP's sink stages into a local scratch file because JSch's `put`
+  pulls from a stream rather than accepting a pushed one, and SMB reads and writes one handle at an offset under the
+  share's mutex. MEGA counts as streaming only when its SDK passthrough lands (#242).
 - A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
   than the content.
 - Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its

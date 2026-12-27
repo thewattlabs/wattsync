@@ -1,9 +1,12 @@
 package wattsync.core.test
 
+import java.io.ByteArrayOutputStream
 import wattsync.core.smb.SmbApiException
 import wattsync.core.smb.SmbEntry
 import wattsync.core.smb.SmbFailureKind
 import wattsync.core.smb.SmbGateway
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 
 /**
  * An SMB share in memory, with the behaviour of one.
@@ -155,6 +158,79 @@ class FakeSmbGateway(private val caseInsensitive: Boolean = true) : SmbGateway {
             throw SmbApiException(SmbFailureKind.NOT_A_DIRECTORY, "not a folder: $parent")
         }
         nodes[key(normalized)] = Node(normalized, isDirectory = false, content = content.copyOf())
+    }
+
+    /**
+     * A handle over the node's bytes, read at an offset.
+     *
+     * The bytes are captured at open, which is what a handle over a file being replaced underneath looks like: a small
+     * extra copy in a test double, and nothing a real share does.
+     */
+    override suspend fun openSource(path: String): ByteSource {
+        val normalized = normalize(path)
+        record("openSource", normalized)
+        val node = nodes[key(normalized)]
+            ?: throw SmbApiException(SmbFailureKind.OBJECT_NAME_NOT_FOUND, "not found: $path")
+        if (node.isDirectory) throw SmbApiException(SmbFailureKind.FILE_IS_A_DIRECTORY, "not a file: $path")
+        denyIfListed(normalized)
+        val content = node.content.copyOf()
+        var position = 0
+        var closed = false
+        return object : ByteSource {
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (closed) return 0
+                val remaining = content.size - position
+                if (remaining <= 0) return 0
+                val take = minOf(length, remaining)
+                content.copyInto(buffer, offset, position, position + take)
+                position += take
+                return take
+            }
+
+            override suspend fun close() {
+                closed = true
+            }
+        }
+    }
+
+    /** A buffer that becomes the file at close, and leaves nothing at abort — what a share does with a truncate-and-write. */
+    override suspend fun openSink(path: String): ByteSink {
+        val normalized = normalize(path)
+        record("openSink", normalized)
+        val existing = nodes[key(normalized)]
+        if (existing != null && existing.isDirectory) {
+            throw SmbApiException(SmbFailureKind.FILE_IS_A_DIRECTORY, "not a file: $path")
+        }
+        if (sharingViolations.any { it.equalsKey(normalized) }) {
+            throw SmbApiException(SmbFailureKind.SHARING_VIOLATION, "sharing violation on $path")
+        }
+        val parent = parentOf(normalized)
+        val parentNode = nodes[key(parent)]
+            ?: throw SmbApiException(SmbFailureKind.OBJECT_PATH_NOT_FOUND, "no such folder: $parent")
+        if (!parentNode.isDirectory) {
+            throw SmbApiException(SmbFailureKind.NOT_A_DIRECTORY, "not a folder: $parent")
+        }
+        val staged = ByteArrayOutputStream()
+        var finished = false
+        return object : ByteSink {
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                staged.write(buffer, offset, length)
+            }
+
+            override suspend fun flush() = Unit
+
+            override suspend fun close() {
+                if (finished) return
+                finished = true
+                nodes[key(normalized)] = Node(normalized, isDirectory = false, content = staged.toByteArray())
+            }
+
+            override suspend fun abort() {
+                if (finished) return
+                finished = true
+                nodes[key(normalized)]?.let { if (!it.isDirectory) nodes.remove(key(normalized)) }
+            }
+        }
     }
 
     override suspend fun rename(sourcePath: String, targetPath: String, replaceExisting: Boolean): Boolean {

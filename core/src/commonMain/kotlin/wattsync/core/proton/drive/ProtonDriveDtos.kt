@@ -213,6 +213,101 @@ data class ProtonCreateRevisionDto(
 )
 
 /**
+ * A draft file, as the v2 generation of the API takes it.
+ *
+ * The same values the legacy `POST /drive/shares/{shareID}/files` carries, plus two the newer generation adds: the
+ * `ClientUID` by which the service tells this client's own stale draft from another client's, and the intended upload
+ * size, which is what lets the service refuse a file that cannot fit the quota before a byte is transferred. Neither is
+ * required — the reference client sends the size only when it knows it, and the id only when it has one — so both are
+ * optional rather than invented.
+ */
+@Serializable
+data class ProtonCreateFileDraftDto(
+    @SerialName("ParentLinkID") val parentLinkId: String,
+    @SerialName("Name") val encryptedName: String,
+    @SerialName("Hash") val nameHash: String,
+    @SerialName("MIMEType") val mimeType: String,
+    @SerialName("NodeKey") val nodeKey: String,
+    @SerialName("NodePassphrase") val nodePassphrase: String,
+    @SerialName("NodePassphraseSignature") val nodePassphraseSignature: String,
+    @SerialName("ContentKeyPacket") val contentKeyPacket: String,
+    @SerialName("ContentKeyPacketSignature") val contentKeyPacketSignature: String? = null,
+    @SerialName("SignatureAddress") val signatureAddress: String? = null,
+    @SerialName("ClientUID") val clientUid: String? = null,
+    @SerialName("IntendedUploadSize") val intendedUploadSize: Long? = null,
+)
+
+/**
+ * A draft revision over a file that already exists, as the v2 generation takes it.
+ *
+ * `CurrentRevisionID` is what makes the revision a successor rather than a second file, and the two optional fields are
+ * the draft's identity and its declared size for the same reasons as [ProtonCreateFileDraftDto].
+ */
+@Serializable
+data class ProtonCreateRevisionDraftDto(
+    @SerialName("CurrentRevisionID") val currentRevisionId: String,
+    @SerialName("ClientUID") val clientUid: String? = null,
+    @SerialName("IntendedUploadSize") val intendedUploadSize: Long? = null,
+)
+
+/**
+ * What a draft revision answers when an upload asks how its blocks are verified.
+ *
+ * `VerificationCode` is the tail of the content key packet, which is what a block's place token is XORed with, and
+ * `ContentKeyPacket` is the draft's own packet — the key the blocks being uploaded are encrypted under, asserted by the
+ * service rather than taken from the listing.
+ */
+@Serializable
+data class ProtonVerificationDto(
+    @SerialName("VerificationCode") val verificationCode: String = "",
+    @SerialName("ContentKeyPacket") val contentKeyPacket: String = "",
+)
+
+/**
+ * What commits a draft revision, as the v2 generation takes it.
+ *
+ * The same three values the legacy commit carries, plus `ChecksumVerified`: whether this client checked the plaintext
+ * against a digest it already had. Nothing else about the file travels here — the size and the block layout are inside
+ * the sealed `XAttr`, and the digests are inside the manifest the signature covers.
+ */
+@Serializable
+data class ProtonCommitDraftDto(
+    @SerialName("ManifestSignature") val manifestSignature: String,
+    @SerialName("XAttr") val encryptedXattr: String,
+    @SerialName("SignatureAddress") val signatureAddress: String? = null,
+    @SerialName("ChecksumVerified") val checksumVerified: Boolean = false,
+)
+
+/**
+ * One block, as a v2 place request declares it.
+ *
+ * `EncSignature` is the armored signature from `ProtonKeyring.blockSignature` and `Verifier` is the token from
+ * `ProtonKeyring.verificationToken`. The API marks both deprecated — "once clients do not validate the block signature,
+ * it should also not be calculated and uploaded anymore" — so they are optional here: the block's integrity is the
+ * digest its revision's manifest covers, and a caller that can produce them says so.
+ */
+@Serializable
+data class ProtonBlockPlaceDto(
+    @SerialName("Index") val index: Int,
+    @SerialName("EncSignature") val armoredSignature: String? = null,
+    @SerialName("Verifier") val verifier: ProtonBlockVerifierDto? = null,
+)
+
+/** The verifier a v2 place request carries beside a block: a token, not a key. */
+@Serializable
+data class ProtonBlockVerifierDto(@SerialName("Token") val token: String)
+
+/** A v2 place request: where one draft revision's blocks may be put. */
+@Serializable
+data class ProtonBlockPlaceRequestDto(
+    @SerialName("VolumeID") val volumeId: String,
+    @SerialName("LinkID") val linkId: String,
+    @SerialName("RevisionID") val revisionId: String,
+    @SerialName("AddressID") val addressId: String?,
+    @SerialName("BlockList") val blocks: List<ProtonBlockPlaceDto>,
+)
+
+/**
  * One block of a draft revision, as an upload asks to store it.
  *
  * `Index` and the ciphertext's declared digest are what the service matches the upload against, so both are ours to

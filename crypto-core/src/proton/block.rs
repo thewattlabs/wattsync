@@ -219,10 +219,69 @@ fn symmetric_algorithm(name: &str) -> Result<SymmetricKeyAlgorithm, CryptoError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use pgp::composed::{Deserializable, Message};
     use serde_json::Value;
+
+    use crate::proton::fixtures;
+    use crate::proton::hierarchy::unlocked_key;
 
     fn file() -> Value {
         serde_json::from_str(include_str!("../../tests/vectors/proton/drive/file.json")).unwrap()
+    }
+
+    #[test]
+    fn a_verification_code_is_the_tail_of_the_content_key_packet() {
+        let packet: Vec<u8> = (0..40u8).collect();
+
+        let code = verification_code(&packet).expect("a packet longer than the code");
+
+        assert_eq!(code.to_vec(), (8u8..40).collect::<Vec<u8>>());
+        assert!(
+            verification_code(&[1u8; 8]).is_err(),
+            "a packet shorter than the code is malformed input, not a padded code"
+        );
+    }
+
+    #[test]
+    fn a_verification_token_is_the_code_xored_with_the_head_of_the_ciphertext() {
+        let code: [u8; 32] = core::array::from_fn(|index| index as u8);
+        let encrypted: Vec<u8> = (0..40u8).map(|value| value.wrapping_mul(2)).collect();
+
+        let token = verification_token(&code, &encrypted);
+        let expected: Vec<u8> = (0..32u8).map(|index| code[index as usize] ^ encrypted[index as usize]).collect();
+        assert_eq!(token.to_vec(), expected);
+
+        let short = verification_token(&code, &[0xFFu8; 4]);
+        assert_eq!(short[..4], [code[0] ^ 0xFF, code[1] ^ 0xFF, code[2] ^ 0xFF, code[3] ^ 0xFF]);
+        assert_eq!(short[4..], code[4..], "a short block is XORed with zeroes");
+    }
+
+    #[test]
+    fn a_block_signature_is_an_armored_message_for_the_file_key_that_holds_the_signer_signature() {
+        let vector = fixtures::load("xattr");
+        let signer = unlocked_key(
+            fixtures::text(&vector, &["address", "lockedKey"]).as_bytes(),
+            fixtures::text(&vector, &["address", "passphrase"]).as_bytes(),
+        )
+        .expect("the address key must unlock");
+        let file_key = unlocked_key(
+            fixtures::text(&vector, &["node", "lockedKey"]).as_bytes(),
+            fixtures::text(&vector, &["node", "passphrase"]).as_bytes(),
+        )
+        .expect("the node key must unlock");
+        let plaintext = b"one block of a file";
+
+        let armored = block_signature(plaintext, &signer, &file_key).expect("a block must sign");
+
+        assert!(
+            armored.starts_with("-----BEGIN PGP MESSAGE-----"),
+            "the value a place request carries is an armored message: {armored}"
+        );
+        Message::from_string(armored.as_str()).expect("a sealed signature is a well-formed OpenPGP message");
+
+        let other = block_signature(b"another block", &signer, &file_key).expect("a block must sign");
+        assert_ne!(armored, other, "the signature is over the plaintext, not a constant");
     }
 
     fn content_block() -> Value {

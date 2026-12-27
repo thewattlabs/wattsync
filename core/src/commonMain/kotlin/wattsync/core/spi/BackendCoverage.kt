@@ -55,12 +55,29 @@ sealed interface ContentWitnessCoverage {
     data class None(val reason: String) : ContentWitnessCoverage
 }
 
+/**
+ * What a backend's [Streaming] situation is.
+ *
+ * The same contract as [ChangeFeedCoverage] and for the same reason: a streamed copy is what keeps a large file off the
+ * heap, so "this transport streams" and "this one reads the whole file" are both decisions somebody made. A backend that
+ * declines says which issue lands it, so the gap is tracked rather than remembered.
+ */
+sealed interface StreamingCoverage {
+
+    /** The backend moves bytes a buffer at a time; [transport] names what it does it with. */
+    data class Has(val transport: String) : StreamingCoverage
+
+    /** The backend moves whole files, and this is the state of that decision. */
+    data class None(val reason: String) : StreamingCoverage
+}
+
 data class BackendCoverage(
     val backend: String,
     val measuredBy: String,
     val measurement: BackendMeasurement,
     val changeFeed: ChangeFeedCoverage,
     val contentWitness: ContentWitnessCoverage,
+    val streaming: StreamingCoverage,
     val reason: String? = null,
     /**
      * Further conformance runs over the same implementation, beyond [measuredBy].
@@ -91,6 +108,7 @@ object BackendCoverageRegistry {
                 "a test double has no digest of its own: the conformance suite reads whatever a test installs, "
                     + "and inventing one would measure the double rather than the contract",
             ),
+            streaming = StreamingCoverage.Has("an in-memory source and sink over the files map"),
             measuredBy = "wattsync.core.test.FakeBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.test.ScriptedChangeFeed"),
@@ -102,6 +120,7 @@ object BackendCoverageRegistry {
                     + "filesystem's own checksums are not readable through a portable API, and an Android app has no "
                     + "block-level checksum at all",
             ),
+            streaming = StreamingCoverage.Has("Files.newInputStream and newOutputStream on the staged path"),
             measuredBy = "wattsync.core.local.NioLocalBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -113,6 +132,7 @@ object BackendCoverageRegistry {
         BackendCoverage(
             backend = "wattsync.core.webdav.WebDavBackend",
             contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.PROVIDER_ETAG, contentDerived = false),
+            streaming = StreamingCoverage.None("whole-file today: the transport streams over the response channel and a length-known PUT in #238"),
             measuredBy = "wattsync.core.webdav.WebDavBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.webdav.WebDavChangeFeed"),
@@ -123,6 +143,7 @@ object BackendCoverageRegistry {
                 "SFTP version 3 has no checksum request: a client can list, stat and read, and nothing in the "
                     + "protocol answers \"what digest do you hold\"",
             ),
+            streaming = StreamingCoverage.None("whole-file today: JSch channel streams land in #239"),
             measuredBy = "wattsync.core.sftp.SftpBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -136,6 +157,7 @@ object BackendCoverageRegistry {
                 "SMB2/3's file information classes answer with size, three timestamps, attributes and file ids and "
                     + "no content checksum; the integrity streams NTFS and ReFS keep are not exposed through them",
             ),
+            streaming = StreamingCoverage.None("whole-file today: smbj file streams land in #239"),
             measuredBy = "wattsync.core.smb.SmbBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -149,6 +171,7 @@ object BackendCoverageRegistry {
         BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",
             contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.BLAKE3, contentDerived = true),
+            streaming = StreamingCoverage.None("whole-file today: per-chunk streaming lands in #241"),
             measuredBy = "wattsync.core.filen.FilenBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -159,6 +182,7 @@ object BackendCoverageRegistry {
         BackendCoverage(
             backend = "wattsync.core.mega.MegaBackend",
             contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.CRC64, contentDerived = true),
+            streaming = StreamingCoverage.None("whole-file today: the SDK stages to a temp file and the RAM copy is removed in #242"),
             measuredBy = "wattsync.core.mega.MegaBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.mega.MegaChangeFeed"),
@@ -169,6 +193,7 @@ object BackendCoverageRegistry {
                 ProviderDigestKind.PROVIDER_MANIFEST,
                 contentDerived = true,
             ),
+            streaming = StreamingCoverage.None("whole-file today: per-block streaming lands in #241"),
             measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.proton.drive.ProtonDriveFeed"),
@@ -180,6 +205,7 @@ object BackendCoverageRegistry {
                 "the only digest a vault side can offer covers ciphertext: the content key and header nonce are "
                     + "random per write, so its digest says nothing about the plaintext a record holds",
             ),
+            streaming = StreamingCoverage.None("whole-file today: chunk-wise encryption lands in #240"),
             measuredBy = "wattsync.core.vault.VaultBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(
@@ -193,6 +219,7 @@ object BackendCoverageRegistry {
                 "SAF publishes size and modification time and no digest, for the same reason a directory on disk "
                     + "does not",
             ),
+            streaming = StreamingCoverage.Has("ContentResolver.openInputStream and openOutputStream"),
             measuredBy = "",
             measurement = BackendMeasurement.OTHER_PLATFORM,
             changeFeed = ChangeFeedCoverage.None(
@@ -233,6 +260,14 @@ object BackendCoverageRegistry {
             val witness = it.contentWitness
             witness is ContentWitnessCoverage.Has && witness.kind.name.isBlank() ||
                 witness is ContentWitnessCoverage.None && witness.reason.isBlank()
+        }
+
+    /** Entries that move whole files and do not say why, or that name a stream without naming it. */
+    fun undecidedStreaming(registry: List<BackendCoverage> = entries): List<BackendCoverage> =
+        registry.filter {
+            val streaming = it.streaming
+            streaming is StreamingCoverage.Has && streaming.transport.isBlank() ||
+                streaming is StreamingCoverage.None && streaming.reason.isBlank()
         }
 
     /** Entries that have no change feed and do not say why the engines will scan them instead. */

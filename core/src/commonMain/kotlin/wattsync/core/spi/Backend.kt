@@ -86,6 +86,15 @@ interface Backend {
      */
     suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? = null
 
+    /**
+     * This backend's streaming transport, or `null` when it moves whole files only.
+     *
+     * The same kind of answer as [readRange]: a backend that can hand out and take in a buffer at a time says so, and
+     * one that cannot says nothing. The engines copy through a stream when it is there and fall back to [read] and
+     * [write] when it is not, so declining costs the ceiling and never correctness.
+     */
+    val streaming: Streaming? get() = null
+
     suspend fun write(path: String, content: ByteArray)
 
     suspend fun delete(path: String, recursive: Boolean)

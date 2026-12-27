@@ -57,6 +57,11 @@ class BackendCoverageTest {
             BackendCoverageRegistry.undecidedChangeFeed(),
             "a backend either has a change feed or has to say why the engines will scan it instead",
         )
+        assertEquals(
+            emptyList(),
+            BackendCoverageRegistry.undecidedStreaming(),
+            "a backend either streams a buffer at a time or has to say why it moves whole files",
+        )
     }
 
     @Test

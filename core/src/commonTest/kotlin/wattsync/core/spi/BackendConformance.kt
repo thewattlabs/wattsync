@@ -301,6 +301,84 @@ abstract class BackendConformance {
         assertEquals(FEED_MOVED, moved.single().path)
     }
 
+    /**
+     * Streaming, for a backend that has it — and the fallback, for one that does not.
+     *
+     * The two halves are both assertions. A backend that streams must produce exactly what the whole-file path produces,
+     * because two paths that disagree are worse than one: a copy would land different bytes depending on whether the
+     * source happened to be large. A backend that declines must still be conformant, since declining is what
+     * `BackendCoverageRegistry` records and the engines fall back to `read`/`write`.
+     */
+    @Test
+    fun streamingAgreesWithTheWholeFilePath() = runTest {
+        val streaming = backend.streaming
+        val path = "streamed.bin"
+        val content = ByteArray(3 * STREAM_BUFFER_BYTES + 17) { index -> (index % 251).toByte() }
+
+        if (streaming == null) {
+            backend.write(path, content)
+            assertContentEquals(content, backend.read(path), "the whole-file path is the contract when there is no stream")
+            return@runTest
+        }
+
+        val sink = streaming.openSink(path)
+        try {
+            copyStream(ChunkedSource(content, 4096), sink, bufferBytes = 4096)
+            sink.close()
+        } catch (e: Throwable) {
+            sink.abort()
+            throw e
+        }
+
+        assertContentEquals(content, backend.read(path))
+        val source = streaming.openSource(path)
+        val streamedBack = try {
+            source.readAll()
+        } finally {
+            source.close()
+        }
+        assertContentEquals(content, streamedBack)
+        backend.delete(path, recursive = false)
+    }
+
+    @Test
+    fun aStreamedSourceOfAnAbsentPathFailsAtOpen() = runTest {
+        val streaming = backend.streaming ?: return@runTest
+
+        assertFailsWith<NotFoundException> { streaming.openSource("streamed-absent.bin") }
+    }
+
+    @Test
+    fun anAbortedSinkLeavesNothingBehind() = runTest {
+        val streaming = backend.streaming ?: return@runTest
+        val path = "streamed-aborted.bin"
+
+        val sink = streaming.openSink(path)
+        sink.write("half a file".encodeToByteArray(), 0, 11)
+        sink.abort()
+
+        assertFailsWith<NotFoundException> { backend.metadata(path) }
+    }
+
+    /** A source over a byte array, at a buffer size that is not the engine's, so short reads are exercised. */
+    private class ChunkedSource(
+        private val bytes: ByteArray,
+        private val chunk: Int,
+    ) : ByteSource {
+        private var offset = 0
+
+        override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val remaining = bytes.size - this.offset
+            if (remaining <= 0) return 0
+            val take = minOf(length, minOf(chunk, remaining))
+            bytes.copyInto(buffer, offset, this.offset, this.offset + take)
+            this.offset += take
+            return take
+        }
+
+        override suspend fun close() = Unit
+    }
+
     private suspend fun assertNoLeftoverStagingFiles() {
         val leftovers = backend.list("")
             .map { it.path }

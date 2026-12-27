@@ -1,14 +1,21 @@
 package wattsync.core.local
 
 import android.content.Context
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import androidx.documentfile.provider.DocumentFile
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.PARKED_SUFFIX
+import wattsync.core.spi.STREAM_BUFFER_BYTES
+import wattsync.core.spi.Streaming
+import wattsync.core.spi.readAll
 
 class SafLocalBackend(private val context: Context, private val root: DocumentFile) : Backend {
 
@@ -58,23 +65,81 @@ class SafLocalBackend(private val context: Context, private val root: DocumentFi
     }
 
     override suspend fun read(path: String): ByteArray {
-        val file = navigate(Paths.normalize(path)) ?: throw NotFoundException("not found: $path")
-        if (!file.isFile) throw BackendException("not a file: $path")
-        return context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
-            ?: throw BackendException("cannot open: $path")
+        val source = streaming.openSource(path)
+        return try {
+            source.readAll()
+        } finally {
+            source.close()
+        }
     }
 
     override suspend fun write(path: String, content: ByteArray) {
-        val normalized = Paths.normalize(path)
-        val parent = ensureDirectory(Paths.parent(normalized))
-            ?: throw BackendException("cannot create parent for: $path")
-        val name = Paths.name(normalized)
-        val file = parent.findFile(name)
-            ?: parent.createFile("application/octet-stream", name)
-            ?: throw BackendException("cannot create: $path")
-        val stream = context.contentResolver.openOutputStream(file.uri, "wt")
-            ?: throw BackendException("cannot write: $path")
-        stream.use { it.write(content) }
+        val sink = streaming.openSink(path)
+        try {
+            sink.write(content, 0, content.size)
+            sink.close()
+        } catch (e: Throwable) {
+            sink.abort()
+            throw e
+        }
+    }
+
+    /**
+     * The same document through SAF, a buffer at a time.
+     *
+     * [read] and [write] go through this, so a streamed copy and a whole-file one cannot disagree; SAF's own buffered
+     * streams are what keep the buffer size in one place.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource {
+            val file = navigate(Paths.normalize(path)) ?: throw NotFoundException("not found: $path")
+            if (!file.isFile) throw BackendException("not a file: $path")
+            val stream = context.contentResolver.openInputStream(file.uri)
+                ?.let { BufferedInputStream(it, STREAM_BUFFER_BYTES) }
+                ?: throw BackendException("cannot open: $path")
+            return object : ByteSource {
+                override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    stream.read(buffer, offset, length).let { if (it < 0) 0 else it }
+
+                override suspend fun close() = stream.close()
+            }
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            val normalized = Paths.normalize(path)
+            val parent = ensureDirectory(Paths.parent(normalized))
+                ?: throw BackendException("cannot create parent for: $path")
+            val name = Paths.name(normalized)
+            val file = parent.findFile(name)
+                ?: parent.createFile("application/octet-stream", name)
+                ?: throw BackendException("cannot create: $path")
+            val stream = context.contentResolver.openOutputStream(file.uri, "wt")
+                ?.let { BufferedOutputStream(it, STREAM_BUFFER_BYTES) }
+                ?: throw BackendException("cannot write: $path")
+            return object : ByteSink {
+                private var finished = false
+
+                override suspend fun write(buffer: ByteArray, offset: Int, length: Int) =
+                    stream.write(buffer, offset, length)
+
+                override suspend fun flush() = stream.flush()
+
+                override suspend fun close() {
+                    if (finished) return
+                    finished = true
+                    stream.close()
+                }
+
+                override suspend fun abort() {
+                    if (!finished) {
+                        finished = true
+                        runCatching { stream.close() }
+                    }
+                    runCatching { delete(normalized, recursive = false) }
+                }
+            }
+        }
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {

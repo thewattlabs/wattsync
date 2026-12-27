@@ -7,7 +7,10 @@ import wattsync.core.spi.ChangeFeed
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.Streaming
 
 /**
  * An in-memory backend.
@@ -86,6 +89,90 @@ class FakeBackend(private val exposesFeed: Boolean = true) : Backend {
      * The integrity check's `SAMPLE` depth is measured against this, so the double has to answer it the way a plain
      * filesystem does: the bytes at the offset asked for, and never the whole file pretending to be a range.
      */
+    /**
+     * The in-memory stream, with the two failures a stream can have and a whole-file read cannot.
+     *
+     * [failAfterBytesServed] and [failAfterBytesWritten] exist because the interesting streaming bug is the one that
+     * happens halfway: a test that only ever fails at the beginning proves nothing about a partial file.
+     */
+    var failAfterBytesServed: Int? = null
+    var failAfterBytesWritten: Int? = null
+
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource {
+            if (path == failReadsFor) throw BackendException("injected read failure")
+            val normalized = Paths.normalize(path)
+            val bytes = files[normalized]?.copyOf() ?: throw NotFoundException("not found: $path")
+            return object : ByteSource {
+                private var offset = 0
+                private var closed = false
+
+                override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (length <= 0) return 0
+                    val limit = failAfterBytesServed
+                    if (limit != null && this.offset >= limit) {
+                        throw BackendException("injected mid-stream read failure")
+                    }
+                    val remaining = bytes.size - this.offset
+                    if (remaining <= 0) return 0
+                    var take = minOf(length, remaining)
+                    if (limit != null) take = minOf(take, limit - this.offset)
+                    if (take <= 0) throw BackendException("injected mid-stream read failure")
+                    bytes.copyInto(buffer, offset, this.offset, this.offset + take)
+                    this.offset += take
+                    return take
+                }
+
+                override suspend fun close() {
+                    closed = true
+                }
+
+                override fun toString(): String = "FakeByteSource(${normalized}, closed=$closed)"
+            }
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            if (path == failWritesFor) throw BackendException("injected write failure")
+            val normalized = Paths.normalize(path)
+            return object : ByteSink {
+                private var buffer = ByteArray(1024)
+                private var size = 0
+                private var finished = false
+                private var written = 0
+
+                override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                    if (finished) throw BackendException("sink already finished: $normalized")
+                    failAfterBytesWritten?.let { limit ->
+                        if (written + length > limit) {
+                            throw BackendException("injected mid-stream write failure")
+                        }
+                    }
+                    if (size + length > this.buffer.size) {
+                        var next = this.buffer.size * 2
+                        while (next < size + length) next *= 2
+                        this.buffer = this.buffer.copyOf(next)
+                    }
+                    buffer.copyInto(this.buffer, size, offset, offset + length)
+                    size += length
+                    written += length
+                }
+
+                override suspend fun flush() = Unit
+
+                override suspend fun close() {
+                    if (finished) return
+                    finished = true
+                    this@FakeBackend.write(normalized, buffer.copyOf(size))
+                }
+
+                override suspend fun abort() {
+                    finished = true
+                }
+            }
+        }
+    }
+
     override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? {
         if (length <= 0) return ByteArray(0)
         val bytes = read(path)

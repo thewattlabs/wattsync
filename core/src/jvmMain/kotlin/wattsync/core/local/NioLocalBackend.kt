@@ -3,9 +3,16 @@ package wattsync.core.local
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.STREAM_BUFFER_BYTES
+import wattsync.core.spi.Streaming
+import wattsync.core.spi.readAll
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -58,16 +65,73 @@ class NioLocalBackend(private val root: File) : Backend {
     }
 
     override suspend fun read(path: String): ByteArray {
-        val file = resolve(path)
-        if (!file.exists()) throw NotFoundException("not found: $path")
-        if (!file.isFile) throw BackendException("not a file: $path")
-        return file.readBytes()
+        val source = streaming.openSource(path)
+        return try {
+            source.readAll()
+        } finally {
+            source.close()
+        }
     }
 
     override suspend fun write(path: String, content: ByteArray) {
-        val file = resolve(path)
-        file.parentFile?.mkdirs()
-        file.writeBytes(content)
+        val sink = streaming.openSink(path)
+        try {
+            sink.write(content, 0, content.size)
+            sink.close()
+        } catch (e: Throwable) {
+            sink.abort()
+            throw e
+        }
+    }
+
+    /**
+     * The same file on disk, a buffer at a time.
+     *
+     * [read] and [write] go through this, so there is one implementation of each direction and a streamed copy cannot
+     * disagree with a whole-file one: the only difference is who holds the buffer.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource {
+            val file = resolve(path)
+            if (!file.exists()) throw NotFoundException("not found: $path")
+            if (!file.isFile) throw BackendException("not a file: $path")
+            val stream = BufferedInputStream(file.inputStream(), STREAM_BUFFER_BYTES)
+            return object : ByteSource {
+                override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    stream.read(buffer, offset, length).let { if (it < 0) 0 else it }
+
+                override suspend fun close() = stream.close()
+            }
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            val file = resolve(path)
+            file.parentFile?.mkdirs()
+            val stream = BufferedOutputStream(file.outputStream(), STREAM_BUFFER_BYTES)
+            return object : ByteSink {
+                private var finished = false
+
+                override suspend fun write(buffer: ByteArray, offset: Int, length: Int) =
+                    stream.write(buffer, offset, length)
+
+                override suspend fun flush() = stream.flush()
+
+                override suspend fun close() {
+                    if (finished) return
+                    finished = true
+                    stream.close()
+                }
+
+                override suspend fun abort() {
+                    if (!finished) {
+                        finished = true
+                        runCatching { stream.close() }
+                    }
+                    file.delete()
+                }
+            }
+        }
     }
 
     override suspend fun delete(path: String, recursive: Boolean) {

@@ -118,6 +118,15 @@ private class FakeProtonKeyring(
     override fun signManifest(signer: ProtonKeyHandle, digests: List<String>): ByteArray =
         throw AssertionError("the joining never signs a manifest")
 
+    override fun blockSignature(
+        signer: ProtonKeyHandle,
+        fileKey: ProtonKeyHandle,
+        plaintext: ByteArray,
+    ): ByteArray = throw AssertionError("the joining never signs a block")
+
+    override fun verificationToken(contentKeyPacket: String, encrypted: ByteArray): ByteArray =
+        throw AssertionError("the joining never makes a verification token")
+
     override fun newNode(
         parent: ProtonKeyHandle,
         signer: ProtonKeyHandle,

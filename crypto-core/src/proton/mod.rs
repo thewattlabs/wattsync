@@ -65,11 +65,15 @@ mod hierarchy;
 mod keyring;
 pub mod manifest;
 mod names;
+pub mod sha1_stream;
 mod node;
 mod sealed;
 mod xattr;
 
-pub use block::{block_digest, decrypt_block, encrypt_block, verify_block};
+pub use block::{
+    block_digest, block_signature, decrypt_block, encrypt_block, verification_code, verification_token,
+    verify_block,
+};
 pub use contentkey::{unwrap_content_key, ContentKey};
 pub use hierarchy::{
     decrypt_node_passphrase, public_key_armor, unlock_child_key, verify_passphrase_signature,

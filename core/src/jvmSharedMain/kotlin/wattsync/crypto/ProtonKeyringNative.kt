@@ -12,6 +12,26 @@ object ProtonKeyringNative {
         System.loadLibrary("wattsync_crypto")
     }
 
+    /**
+     * The armored signature a v2 block-place request carries beside a block.
+     *
+     * The plaintext is signed by the content signing key and sealed to the file key, in the library; what comes back is
+     * what the request body holds.
+     */
+    @JvmStatic external fun blockSignature(
+        keyring: Long,
+        signer: Long,
+        fileKey: Long,
+        plaintext: ByteArray,
+    ): ByteArray
+
+    /** The verification token a v2 block-place request carries beside a block, from the revision's content key packet. */
+    @JvmStatic external fun verificationToken(
+        keyring: Long,
+        contentKeyPacket: ByteArray,
+        encrypted: ByteArray,
+    ): ByteArray
+
     @JvmStatic external fun newKeyring(): Long
 
     @JvmStatic external fun closeKeyring(keyring: Long): Boolean

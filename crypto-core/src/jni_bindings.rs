@@ -1028,6 +1028,155 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyNative_publicKeyArmor<'loca
 /// Nothing here answers private key material. A keyring is an id, a key is a handle, and the keys themselves live in
 /// `proton::keyring`, so a caller cannot hold one, log one, or hand one back. A handle that was closed is refused with
 /// "no key is held under handle N" rather than silently naming whatever key came after it.
+/// The armored signature a v2 block-place request carries beside a block.
+///
+/// Two key handles and the plaintext cross, and an armored message comes back: neither key is named by the caller, and
+/// nothing but the signature leaves the keyring.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_blockSignature<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    signer: jlong,
+    file_key: jlong,
+    plaintext: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let plaintext = match get_bytes(env, &plaintext) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            respond_string(
+                env,
+                proton::registry::call(keyring as u64, |ring| {
+                    ring.block_signature(handle_of(signer), handle_of(file_key), &plaintext)
+                }),
+            )
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The token a v2 block-place request carries beside a block.
+///
+/// The content key packet crosses as the base64 text the link carries, so the code it decides never has to be re-derived
+/// on the Kotlin side.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_verificationToken<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    keyring: jlong,
+    content_key_packet: JByteArray<'local>,
+    encrypted: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let packet = match get_bytes(env, &content_key_packet) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let packet = match String::from_utf8(packet) {
+                Ok(value) => value,
+                Err(e) => {
+                    return fail(
+                        env,
+                        crate::error::CryptoError::InvalidInput(format!(
+                            "the content key packet is not text: {e}"
+                        )),
+                    )
+                }
+            };
+            let encrypted = match get_bytes(env, &encrypted) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            match proton::registry::call(keyring as u64, |ring| {
+                ring.verification_token(&packet, &encrypted)
+            }) {
+                Ok(token) => to_jbyte_array(env, &token),
+                Err(e) => fail(env, e),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The SHA-1 an upload finishes at commit, fed a block at a time.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Sha1Native_sha1New(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jlong {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jlong> {
+            Ok(proton::sha1_stream::create() as jlong)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Sha1Native_sha1Update<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    buffer: JByteArray<'local>,
+    offset: jint,
+    length: jint,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jboolean> {
+            let bytes = match get_bytes(env, &buffer) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let from = offset.max(0) as usize;
+            let to = (from + length.max(0) as usize).min(bytes.len());
+            Ok(proton::sha1_stream::update(handle as u64, &bytes[from..to]) as jboolean)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Sha1Native_sha1FinishHex<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let answer = match proton::sha1_stream::finish_hex(handle as u64) {
+                Some(hex) => Ok(hex),
+                None => Err(crate::error::CryptoError::UnknownHandle(handle as u64)),
+            };
+            respond_string(env, answer)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Sha1Native_sha1Close(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jboolean> {
+            Ok(proton::sha1_stream::close(handle as u64) as jboolean)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Sha1Native_sha1OpenHandles(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jint {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jint> {
+            Ok(proton::sha1_stream::open_handles() as jint)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 fn handle_of(value: jlong) -> proton::KeyHandle {
     proton::KeyHandle::from_value(value as u64)
 }

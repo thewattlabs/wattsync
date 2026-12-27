@@ -30,7 +30,9 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::error::CryptoError;
+use crate::proton::sealed::{detached_signature, seal};
 use crate::proton::ContentKey;
+use crate::proton::SignedSecretKey;
 use crate::random::os_rng;
 
 /// The base64 SHA-256 Proton stores beside a block, over the bytes it served.
@@ -59,6 +61,60 @@ pub fn verify_block(declared_base64: &str, encrypted: &[u8]) -> Result<(), Crypt
 pub fn block_digest(encrypted: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(Sha256::digest(encrypted))
 }
+
+/// The 32 bytes a revision's blocks are checked against, taken from its content key packet.
+///
+/// `@protontech/drive-sdk`'s `BlockVerifier.getVerificationCode` is literally `contentKeyPacket.subarray(-32)`, and the
+/// C# client's `VerificationCodeLength` is the same number: the tail of the *packet*, not of the derived key, is what
+/// the place request's token is built from. The packet is a fixed-size ECDH session-key packet, so the tail is present
+/// for every packet a share can hold; a packet that is shorter than the code is refused rather than padded.
+pub fn verification_code(content_key_packet: &[u8]) -> Result<[u8; 32], CryptoError> {
+    if content_key_packet.len() < VERIFICATION_CODE_LEN {
+        return Err(CryptoError::InvalidInput(format!(
+            "a content key packet is {} bytes and its verification code is its last {}",
+            content_key_packet.len(),
+            VERIFICATION_CODE_LEN
+        )));
+    }
+    let mut code = [0u8; VERIFICATION_CODE_LEN];
+    code.copy_from_slice(&content_key_packet[content_key_packet.len() - VERIFICATION_CODE_LEN..]);
+    Ok(code)
+}
+
+/// The token an upload sends beside a block: the verification code XORed with the head of the ciphertext.
+///
+/// The reference client writes it as `verificationCode.map((value, index) => value ^ (encryptedData[index] || 0))`, and
+/// the C# client's `VerificationToken.Create` is the same operation over the ciphertext's data packet. A block shorter
+/// than the code is XORed with zeroes, which is why the tail of a short block is the code itself and not an error.
+pub fn verification_token(code: &[u8; 32], encrypted: &[u8]) -> [u8; 32] {
+    let mut token = [0u8; VERIFICATION_CODE_LEN];
+    for (index, slot) in token.iter_mut().enumerate() {
+        *slot = code[index] ^ encrypted.get(index).copied().unwrap_or(0);
+    }
+    token
+}
+
+/// The armored signature a v2 block-place request carries beside a block.
+///
+/// The reference implementation makes a detached signature over the block's *plaintext* with the content signing key,
+/// encrypts those signature bytes to the file key, and armors the result (`RevisionCryptography.EncryptContentBlockAsync`
+/// in the C# client: `PgpEncrypter.Encrypt(signature, secrets.FileKey)` then `PgpArmoredMessage.Encode`). That is what
+/// this composes, out of the two primitives this tree already had: [`detached_signature`] and [`seal`].
+///
+/// Nothing on this side verifies it, and nothing has to: the integrity root of a revision is the manifest signature over
+/// the block digests, which [`crate::proton::verify_manifest`] checks before a download fetches a byte. This is a field
+/// the service wants on upload.
+pub fn block_signature(
+    plaintext: &[u8],
+    signer: &SignedSecretKey,
+    file_key: &SignedSecretKey,
+) -> Result<String, CryptoError> {
+    let signature = detached_signature(plaintext, signer)?;
+    seal(signature.as_bytes(), file_key, "a block signature")
+}
+
+/// The length of a content key packet's verification code, as both reference clients define it.
+pub const VERIFICATION_CODE_LEN: usize = 32;
 
 /// Decrypt one content block with the revision's content key.
 ///

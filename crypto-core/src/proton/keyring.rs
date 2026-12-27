@@ -328,6 +328,40 @@ impl ProtonKeyring {
     }
 
     /// The armored public half of a key that is held, which is what a signature check takes.
+    /// The armored signature a v2 block-place request carries beside a block.
+    ///
+    /// The block's plaintext, signed by the content signing key and sealed to the file key: what
+    /// `RevisionCryptography.EncryptContentBlockAsync` in the reference C# client builds before armoring. Both keys are
+    /// handles, so neither travels to the caller.
+    pub fn block_signature(
+        &self,
+        signer: KeyHandle,
+        file_key: KeyHandle,
+        plaintext: &[u8],
+    ) -> Result<String, CryptoError> {
+        let signer = self.key(signer)?;
+        let file_key = self.key(file_key)?;
+        proton::block_signature(plaintext, &signer, &file_key)
+    }
+
+    /// The token a v2 block-place request carries beside a block.
+    ///
+    /// The revision's content key packet, as the link hands it over, decides the code; the block's ciphertext decides the
+    /// rest. The packet is base64 in every answer this client has, and a packet that is not base64 is malformed input
+    /// rather than a mismatch.
+    pub fn verification_token(
+        &self,
+        content_key_packet_base64: &str,
+        encrypted: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        use base64::Engine as _;
+        let packet = base64::engine::general_purpose::STANDARD
+            .decode(content_key_packet_base64.trim())
+            .map_err(|e| CryptoError::InvalidInput(format!("a content key packet is not base64: {e}")))?;
+        let code = proton::verification_code(&packet)?;
+        Ok(proton::verification_token(&code, encrypted).to_vec())
+    }
+
     pub fn public_key_armor(&self, handle: KeyHandle) -> Result<Vec<u8>, CryptoError> {
         let key = self.key(handle)?;
         public_key_of(&key)

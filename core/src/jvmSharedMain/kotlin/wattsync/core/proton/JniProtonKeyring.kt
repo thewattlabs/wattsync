@@ -224,6 +224,23 @@ class JniProtonKeyring : ProtonKeyring {
         ProtonKeyringNative.closeKeyring(closing)
     }
 
+
+    override fun blockSignature(
+        signer: ProtonKeyHandle,
+        fileKey: ProtonKeyHandle,
+        plaintext: ByteArray,
+    ): ByteArray = try {
+        ProtonKeyringNative.blockSignature(id, signer.value, fileKey.value, plaintext)
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "the block could not be signed", e)
+    }
+
+    override fun verificationToken(contentKeyPacket: String, encrypted: ByteArray): ByteArray = try {
+        ProtonKeyringNative.verificationToken(id, contentKeyPacket.encodeToByteArray(), encrypted)
+    } catch (e: IllegalStateException) {
+        throw ProtonKeyException(e.message ?: "the verification token could not be made", e)
+    }
+
     private fun handle(what: String, call: () -> Long): ProtonKeyHandle = try {
         ProtonKeyHandle(call())
     } catch (e: IllegalStateException) {

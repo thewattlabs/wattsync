@@ -37,6 +37,7 @@ internal suspend fun digestOf(
     path: String,
     hasher: Hasher,
     witnessKind: ProviderDigestKind? = null,
+    onBytes: (read: Long) -> Unit = {},
 ): FileDigest {
     val streaming = backend.streaming
     if (streaming == null) return digestOfWholeFile(backend, path, hasher, witnessKind)
@@ -53,6 +54,7 @@ internal suspend fun digestOf(
             sha.update(buffer, 0, read)
             witness?.update(buffer, 0, read)
             headTail.update(buffer, 0, read)
+            onBytes(headTail.totalBytes)
         }
     } finally {
         source.close()

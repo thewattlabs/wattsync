@@ -89,6 +89,19 @@ class RunActivityTest {
     }
 
     @Test
+    fun aStreamedFileReportsHowFarItHasGot() {
+        RunActivity.begin("pair-1", RunKind.TRANSFER, RunOwner.MANUAL)
+        RunActivity.fileStarted("pair-1", "big.mkv", 1_000L)
+
+        RunActivity.fileProgress("pair-1", 250L, 1_000L)
+
+        val progress = RunActivity.progress["pair-1"]
+        assertEquals(250L, progress?.bytesRead)
+        assertEquals(1_000L, progress?.bytesTotal)
+        assertEquals(0.25f, fileFraction(progress!!))
+    }
+
+    @Test
     fun aReportedFileKeepsItsSizeOnceItLands() {
         RunActivity.begin("pair-1", RunKind.TRANSFER, RunOwner.MANUAL)
         RunActivity.fileStarted("pair-1", "a.jpg", null)
@@ -145,6 +158,15 @@ class RunActivityTest {
         assertNull(RunActivity.active["pair-1"])
         assertNull(RunActivity.progress["pair-1"])
         assertTrue(RunActivity.active.isEmpty())
+    }
+
+    @Test
+    fun bytesForAFileNobodyStartedAreIgnored() {
+        RunActivity.begin("pair-1", RunKind.TRANSFER, RunOwner.MANUAL)
+
+        RunActivity.fileProgress("pair-1", 10L, 100L)
+
+        assertEquals(0L, RunActivity.progress["pair-1"]?.bytesRead, "no path in flight means nowhere to put the bytes")
     }
 
     @Test

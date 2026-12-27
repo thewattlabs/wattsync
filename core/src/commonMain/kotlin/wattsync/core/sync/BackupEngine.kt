@@ -276,7 +276,9 @@ class BackupEngine(
         // First pass: the digest, without holding the file. It is what the skip decision is made of, and on an untouched
         // tree it is the only read a run pays for a file — the same one a whole-file run paid, minus the buffer.
         val incoming = try {
-            digestOf(source, path, hasher, target.contentWitness?.kind)
+            digestOf(source, path, hasher, target.contentWitness?.kind) { read ->
+                observer.onBytes(path, read, sourceSize)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -303,7 +305,9 @@ class BackupEngine(
                 next = next.copy(versionedFiles = next.versionedFiles + 1)
             }
             // Second pass: the copy itself, streamed when both ends can carry it.
-            val copied = copyInto(source, target, path, tempPath, hasher, target.contentWitness?.kind)
+            val copied = copyInto(source, target, path, tempPath, hasher, target.contentWitness?.kind) { read ->
+                observer.onBytes(path, read, sourceSize)
+            }
             target.move(tempPath, path)
             remember(pair, target, path, copied, copied.sha256, targetEntry)
             log(pair, TransferDirection.UPLOAD, path, copied.sizeBytes, copied.sha256, TransferResult.SUCCESS, null, actionStart)

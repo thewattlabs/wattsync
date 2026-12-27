@@ -7,19 +7,29 @@ package wattsync.core.sync
  * file. That is the wrong file during the interesting case: one that takes minutes. The engines know the answer before
  * they start — they have the path and, usually, the size — so this is where they say it.
  *
- * A callback promises exactly two things: it is called once per file, and it is called before any bytes move for that
- * file. It says nothing about progress *inside* one file, because a transfer and a `FULL` check hold the file in memory
- * whole (`SPECS.md` §13) and there is nothing in between to report.
+ * A run promises two things. It calls [onFileStarted] once per file, before any bytes move for it. It calls [onBytes]
+ * as the file goes past, which is only possible because a streamed copy never holds the file: a whole-file read has
+ * nothing to say between "starting" and "finished", and a backend that declines streaming simply reports nothing.
  *
- * It is called from whatever thread the run is on, so an implementation must be cheap and must not throw: it is a
- * report, not a step the run can fail.
+ * Both are called from whatever thread the run is on, so an implementation must be cheap and must not throw: they are
+ * reports, not steps the run can fail.
  */
-fun interface RunObserver {
+interface RunObserver {
 
     fun onFileStarted(path: String, sizeBytes: Long?)
 
+    /**
+     * How far the file in flight has got.
+     *
+     * [readBytes] is the running total for this file; [totalBytes] is what the run knows the file's size to be, and is
+     * `null` when it does not know — a provider that lists without sizes, or a source whose stream ends when it ends.
+     */
+    fun onBytes(path: String, readBytes: Long, totalBytes: Long?) {}
+
     companion object {
         /** The observer of a run nobody is watching, which is every test and every headless caller. */
-        val None: RunObserver = RunObserver { _, _ -> }
+        val None: RunObserver = object : RunObserver {
+            override fun onFileStarted(path: String, sizeBytes: Long?) = Unit
+        }
     }
 }

@@ -528,7 +528,9 @@ class VerifyEngine(
         // The digest is collected as the file goes past: a full check never needs the file, only its hash, and the
         // head and tail slices the record keeps are two small pieces of a buffer it is already reading.
         val checked = try {
-            digestOf(backend, file.path, hasher, record?.providerDigestKind)
+            digestOf(backend, file.path, hasher, record?.providerDigestKind) { read ->
+                observer.onBytes(file.path, read, file.sizeBytes)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: NotFoundException) {

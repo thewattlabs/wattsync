@@ -124,4 +124,30 @@ class RunProgressTest {
         assertEquals(0, progress.failed)
         assertNull(progress.currentPath)
     }
+
+    @Test
+    fun aFileInFlightGivesTheBandAFraction() {
+        val progress = RunProgress("pair", currentPath = "a.mkv", bytesRead = 25, bytesTotal = 100)
+
+        assertEquals(0.25f, fileFraction(progress))
+    }
+
+    @Test
+    fun aFileOfUnknownSizeLeavesTheBandSweeping() {
+        assertNull(fileFraction(RunProgress("pair", currentPath = "a.mkv", bytesRead = 25)))
+    }
+
+    @Test
+    fun aZeroLengthFileIsNotADivisionByNothing() {
+        assertNull(fileFraction(RunProgress("pair", currentPath = "empty.txt", bytesTotal = 0)))
+    }
+
+    @Test
+    fun aFinishedFileRecordsItsWholeSize() {
+        val progress = RunProgress("pair").withEntry(entry(TransferDirection.UPLOAD, path = "a.jpg"))
+
+        assertEquals(10L, progress.bytesRead)
+        assertEquals(10L, progress.bytesTotal)
+        assertEquals(1f, fileFraction(progress))
+    }
 }

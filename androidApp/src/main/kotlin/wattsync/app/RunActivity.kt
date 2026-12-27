@@ -63,6 +63,21 @@ object RunActivity {
     /** One file started, which is what the path line shows while the file is still in flight. */
     fun fileStarted(pairId: String, path: String, sizeBytes: Long?) {
         val current = progress[pairId] ?: return
-        progress[pairId] = current.copy(currentPath = path, currentBytes = sizeBytes)
+        progress[pairId] = current.copy(currentPath = path, currentBytes = sizeBytes, bytesRead = 0, bytesTotal = sizeBytes)
+    }
+
+    /**
+     * How far the file in flight has got.
+     *
+     * It only moves within the file that [fileStarted] named: an out-of-order report from a stream that is closing must
+     * not put bytes on the next file's line.
+     */
+    fun fileProgress(pairId: String, readBytes: Long, totalBytes: Long?) {
+        val current = progress[pairId] ?: return
+        if (current.currentPath == null) return
+        progress[pairId] = current.copy(
+            bytesRead = readBytes,
+            bytesTotal = totalBytes ?: current.currentBytes,
+        )
     }
 }

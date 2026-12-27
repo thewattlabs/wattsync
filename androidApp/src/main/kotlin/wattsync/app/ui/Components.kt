@@ -235,13 +235,14 @@ fun MonoChip(
  * does. The four hard stops are the point, so it is drawn as four rectangles and never as a gradient.
  */
 @Composable
-fun BandProgress(count: Int, modifier: Modifier = Modifier) {
+fun BandProgress(count: Int, modifier: Modifier = Modifier, fraction: Float? = null) {
     val stops = MaterialTheme.wattsync.band
     val phase by animateFloatAsState(
         targetValue = (count % stops.size).toFloat(),
         animationSpec = tween(durationMillis = motionDurationMs(), easing = Motion.enter),
     )
-    BandRule(thickness = 2.dp, highlight = phase / stops.size, modifier = modifier)
+    val shown = fraction?.coerceIn(0f, 1f) ?: (phase / stops.size)
+    BandRule(thickness = 2.dp, highlight = shown, modifier = modifier)
 }
 
 /** The band as brand (§3.2): the About screen's 4 dp rule, and nowhere else. */

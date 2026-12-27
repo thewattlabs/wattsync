@@ -14,9 +14,41 @@ package wattsync.core.hash
  * implemented twice: it goes to `crypto-core`, which already computes it for filen.
  */
 interface Hasher {
+
     fun sha256Hex(data: ByteArray): String
 
     fun sha512Hex(data: ByteArray): String
 
     fun blake3Hex(data: ByteArray): String
+
+    /**
+     * The same digests, computed over a file that arrives a buffer at a time.
+     *
+     * It exists because a streamed copy never holds the file: the engines feed each buffer to [DigestSink.update] and
+     * ask for the answer once. It is a function rather than a property because BLAKE3's state lives in `crypto-core`
+     * behind a handle, which is created here and closed by [DigestSink.finishHex], so a sink that is dropped without
+     * finishing is a leak the JVM test for open handles catches.
+     */
+    fun incremental(kind: DigestKind): DigestSink
+}
+
+/** The three digests this app computes, named for the sink that computes one of them. */
+enum class DigestKind {
+    SHA256,
+    SHA512,
+    BLAKE3,
+}
+
+/**
+ * One digest, fed as the file arrives.
+ *
+ * [update] takes a range so a caller can hand over a partially filled buffer — which is what a stream read produces —
+ * without copying it first. [finishHex] closes whatever the sink holds and answers once; it is safe to call twice only
+ * because the answer is cached, and a sink may not be updated afterwards.
+ */
+interface DigestSink {
+
+    fun update(buffer: ByteArray, offset: Int = 0, length: Int = buffer.size)
+
+    fun finishHex(): String
 }

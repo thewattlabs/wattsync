@@ -1,3 +1,4 @@
+pub mod blake3_stream;
 pub mod der;
 pub mod error;
 pub mod filen;

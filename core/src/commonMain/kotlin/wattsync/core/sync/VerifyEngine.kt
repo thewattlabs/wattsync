@@ -525,8 +525,10 @@ class VerifyEngine(
         record: DigestRecord?,
         startedAt: Instant,
     ): Examined {
-        val bytes = try {
-            backend.read(file.path)
+        // The digest is collected as the file goes past: a full check never needs the file, only its hash, and the
+        // head and tail slices the record keeps are two small pieces of a buffer it is already reading.
+        val checked = try {
+            digestOf(backend, file.path, hasher, record?.providerDigestKind)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NotFoundException) {
@@ -537,7 +539,7 @@ class VerifyEngine(
             log(pair, sideName, file.path, file.sizeBytes ?: 0, null, record?.sha256, TransferResult.PARTIAL, "could not read the file: ${e.describe()}", startedAt)
             return Examined(VerifyOutcome.UNKNOWN)
         }
-        val digest = hasher.sha256Hex(bytes)
+        val digest = checked.sha256
         if (record == null) {
             manifests.record(
                 pair.id,
@@ -545,22 +547,22 @@ class VerifyEngine(
                 file.path,
                 DigestRecord(
                     sha256 = digest,
-                    sizeBytes = bytes.size.toLong(),
+                    sizeBytes = checked.sizeBytes,
                     modifiedAtEpochMillis = file.modifiedAtEpochMillis,
                     recordedAtEpochMillis = clock.now().toEpochMilliseconds(),
-                    headSha256 = hasher.sha256Hex(bytes.head()),
-                    tailSha256 = hasher.sha256Hex(bytes.tail()),
+                    headSha256 = checked.headSha256,
+                    tailSha256 = checked.tailSha256,
                 ),
             )
-            log(pair, sideName, file.path, bytes.size.toLong(), digest, null, TransferResult.PARTIAL, "adopted: recorded what is there now, which proves nothing about what was", startedAt)
-            return Examined(VerifyOutcome.ADOPTED, bytes.size.toLong())
+            log(pair, sideName, file.path, checked.sizeBytes, digest, null, TransferResult.PARTIAL, "adopted: recorded what is there now, which proves nothing about what was", startedAt)
+            return Examined(VerifyOutcome.ADOPTED, checked.sizeBytes)
         }
         if (digest != record.sha256) {
-            log(pair, sideName, file.path, bytes.size.toLong(), digest, record.sha256, TransferResult.FAILED, "the content hashes to $digest", startedAt)
-            return Examined(VerifyOutcome.MISMATCHED, bytes.size.toLong())
+            log(pair, sideName, file.path, checked.sizeBytes, digest, record.sha256, TransferResult.FAILED, "the content hashes to $digest", startedAt)
+            return Examined(VerifyOutcome.MISMATCHED, checked.sizeBytes)
         }
-        log(pair, sideName, file.path, bytes.size.toLong(), digest, record.sha256, TransferResult.SUCCESS, null, startedAt)
-        return Examined(VerifyOutcome.MATCHED, bytes.size.toLong())
+        log(pair, sideName, file.path, checked.sizeBytes, digest, record.sha256, TransferResult.SUCCESS, null, startedAt)
+        return Examined(VerifyOutcome.MATCHED, checked.sizeBytes)
     }
 
     private fun ByteArray.head(): ByteArray = if (size <= SAMPLE_BYTES) this else copyOfRange(0, SAMPLE_BYTES)

@@ -38,6 +38,28 @@ internal object DigestRecords {
     )
 
     /**
+     * The record for bytes that were hashed as they moved, which is the streamed copy's shape.
+     *
+     * Nothing here needs the content: the digest and the two slices were collected on the way past, and the provider's
+     * digest (when one was asked for) came from the same pass. That is the whole point — a run can record what it wrote
+     * without ever holding it.
+     */
+    fun of(
+        digest: FileDigest,
+        modifiedAtEpochMillis: Long?,
+        clock: Clock = Clock.System,
+    ): DigestRecord = DigestRecord(
+        sha256 = digest.sha256,
+        sizeBytes = digest.sizeBytes,
+        modifiedAtEpochMillis = modifiedAtEpochMillis,
+        recordedAtEpochMillis = clock.now().toEpochMilliseconds(),
+        blake3Hex = digest.blake3Hex,
+        sha512Hex = digest.sha512Hex,
+        headSha256 = digest.headSha256,
+        tailSha256 = digest.tailSha256,
+    )
+
+    /**
      * The record for a file whose content this run never held.
      *
      * A scan knows a digest and a size and nothing else, so a two-way run can record what it saw without reading

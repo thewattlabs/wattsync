@@ -5,6 +5,7 @@ import io.ktor.client.engine.cio.CIO
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlinx.coroutines.test.runTest
+import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendConformance
 
@@ -23,6 +24,7 @@ class FilenBackendConformanceTest : BackendConformance() {
         filen = FilenBackend.connect(
             client,
             JniFilenCrypto(),
+            MessageDigestHasher(),
             server.email,
             server.password,
             rootPath = "",

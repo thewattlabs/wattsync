@@ -4,6 +4,7 @@ import android.net.Uri
 import java.io.File
 import androidx.documentfile.provider.DocumentFile
 import wattsync.core.filen.FilenBackend
+import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.filen.JniFilenCrypto
 import wattsync.core.local.SafLocalBackend
 import wattsync.core.model.BackendType
@@ -177,6 +178,7 @@ class BackendFactory(private val services: AppServices) {
             FilenBackend.connect(
                 services.http,
                 JniFilenCrypto(),
+                MessageDigestHasher(),
                 username,
                 password,
                 twoFactorCode = twoFactorFor(credentials, side) ?: "XXXXXX",

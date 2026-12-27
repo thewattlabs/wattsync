@@ -41,12 +41,21 @@ class MockFilenServer(
     val requestLog = mutableListOf<String>()
     val lockOperations = mutableListOf<String>()
     val uploadedChunkIndices = mutableListOf<Int>()
+    val downloadedChunkIndices = mutableListOf<Int>()
     var refuseLock: Boolean = false
 
     private val sharedUuids = mutableSetOf<String>()
     private val linkedUuids = mutableSetOf<String>()
     private val requestFailures = mutableMapOf<String, Int>()
     private var chunkFailures = 0
+
+    /**
+     * Answers 503 to every chunk upload at or after this index.
+     *
+     * A failure at a chosen chunk is what a mid-file failure looks like: everything before it is accepted, so a test
+     * can assert what the server is left holding rather than only that the upload failed.
+     */
+    var failChunkUploadsFrom: Int? = null
     private var heldLock: String? = null
     private var raceFolderName: String? = null
 
@@ -334,6 +343,19 @@ class MockFilenServer(
             return
         }
         val query = query(exchange)
+        failChunkUploadsFrom?.let { first ->
+            if (query.getValue("index").toInt() >= first) {
+                respond(
+                    emptyMap(),
+                    exchange,
+                    success = false,
+                    message = "injected chunk failure",
+                    code = "injected",
+                    httpStatus = 503,
+                )
+                return
+            }
+        }
         if (query.getValue("hash") != crypto.sha512Hex(body)) {
             respond(emptyMap(), exchange, success = false, message = "hash mismatch", code = "hash_mismatch")
             return
@@ -503,6 +525,7 @@ class MockFilenServer(
             respond(emptyMap(), exchange, httpStatus = 404)
             return
         }
+        downloadedChunkIndices.add(parts[3].toInt())
         exchange.sendResponseHeaders(200, chunk.size.toLong())
         exchange.responseBody.use { it.write(chunk) }
     }

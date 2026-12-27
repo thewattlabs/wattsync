@@ -249,7 +249,13 @@ HMAC name hashes, metadata v2/v3 and data v2/v3, 1 MiB chunks, trash-based delet
 account's `/v3/user/lock` `drive-write` lease. A write over an existing file uploads the new version under a fresh id and
 only then trashes the previous one. A folder that is shared or public-linked is refused, because filen keeps a share's
 per-recipient item list as a separate encrypted copy this app does not rewrite. Legacy auth v1, metadata v1 and file
-encryption v1/v1.5 are refused. filen crypto is verified against vectors that the official Go SDK reproduces.
+encryption v1/v1.5 are refused. filen crypto is verified against vectors that the official Go SDK reproduces. A streamed
+read is one 1 MiB chunk at a time — fetched, decrypted and served, never the file — and a streamed write encrypts and
+uploads each 1 MiB as it arrives, computing the plaintext SHA-512 and BLAKE3 the file's metadata publishes as the bytes
+pass. The `drive-write` lease is held for the sink's lifetime rather than the call's, because a streamed upload is one
+long write to every other client of the account. `/upload/done` is what creates the item, so a stream that fails partway
+leaves no file in the tree and the chunks already accepted unreferenced on the server — the next run uploads the file
+again from its first chunk, and nothing is parked or repaired.
 
 **MEGA.** The official BSD-2-Clause C++ SDK, pinned and built by `scripts/build-mega-sdk.sh` into
 `androidApp/build/mega`, driven through `MegaApiJava`. `MegaBackend` is written against the small `MegaGateway` node
@@ -370,9 +376,10 @@ These are documented behaviours, not unknown defects.
   streams only when *both* ends can — so a local-to-local copy never buffers, and a copy whose target declines streaming
   (filen, MEGA, Proton Drive and the vault until #240–#242 land) still holds the file once, on the write side.
   `BackendCoverageRegistry` names which backend streams and which does not, and what it streams over. Local storage,
-  SAF, WebDAV, SFTP and SMB stream in both directions; SFTP's sink stages into a local scratch file because JSch's `put`
-  pulls from a stream rather than accepting a pushed one, and SMB reads and writes one handle at an offset under the
-  share's mutex. MEGA counts as streaming only when its SDK passthrough lands (#242).
+  SAF, WebDAV, SFTP, SMB and filen stream in both directions; SFTP's sink stages into a local scratch file because JSch's
+  `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an offset under the
+  share's mutex, and filen's unit is the 1 MiB chunk it already transfers. MEGA and Proton Drive count as streaming only
+  when their SDK and block passthrough land (#242, #241).
 - A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
   than the content.
 - Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its

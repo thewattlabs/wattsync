@@ -176,7 +176,10 @@ object BackendCoverageRegistry {
         BackendCoverage(
             backend = "wattsync.core.filen.FilenBackend",
             contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.BLAKE3, contentDerived = true),
-            streaming = StreamingCoverage.None("whole-file today: per-chunk streaming lands in #241"),
+            streaming = StreamingCoverage.Has(
+                "the 1 MiB chunks filen already transfers: one decrypted chunk for a read, one encrypted chunk per " +
+                    "upload for a write, with the drive-write lease held for the sink's lifetime",
+            ),
             measuredBy = "wattsync.core.filen.FilenBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(

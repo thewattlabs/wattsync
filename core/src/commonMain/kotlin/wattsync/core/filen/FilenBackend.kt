@@ -12,7 +12,10 @@ import io.ktor.http.HttpMethod
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.time.Clock
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -20,6 +23,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import wattsync.core.hash.DigestKind
+import wattsync.core.hash.DigestSink
+import wattsync.core.hash.Hasher
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.ContentWitness
 import wattsync.core.spi.ProviderDigest
 import wattsync.core.spi.ProviderDigestKind
@@ -37,6 +45,7 @@ import wattsync.core.spi.BackendException
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.Streaming
 
 private val RETRYABLE_STATUSES = setOf(408, 429, 500, 502, 503, 504)
 
@@ -183,6 +192,7 @@ class FilenBackend private constructor(
     private val crypto: FilenCrypto,
     private val session: FilenSession,
     private val retry: FilenRetryPolicy,
+    private val hasher: Hasher,
 ) : Backend {
     private var rootUuid = session.baseFolderUuid
 
@@ -242,28 +252,13 @@ class FilenBackend private constructor(
     }
 
     override suspend fun read(path: String): ByteArray {
-        val item = requireItem(Paths.normalize(path))
-        if (item.isDirectory) throw BackendException("not a file: $path")
-        if (item.version != 2 && item.version != 3) {
-            throw BackendException("unsupported Filen file encryption version ${item.version}")
-        }
+        val item = requireStreamableFile(path)
         if (item.size == 0L) return ByteArray(0)
         val outputSize = item.size.toIntExact()
-        val expectedChunks = (item.size - 1) / CHUNK_SIZE + 1
-        if (item.chunks.toLong() != expectedChunks) {
-            throw BackendException(
-                "Filen chunk count ${item.chunks} does not match file size ${item.size}",
-            )
-        }
         val out = ByteArray(outputSize)
         var offset = 0
         for (index in 0 until item.chunks) {
-            val encrypted = session.api.downloadChunk(item.region, item.bucket, item.uuid, index)
-            val decrypted = try {
-                crypto.decryptData(encrypted, item.fileKey, item.version)
-            } catch (e: Exception) {
-                throw BackendException("Could not decrypt Filen file chunk $index", e)
-            }
+            val decrypted = decryptChunk(item, index)
             if (offset + decrypted.size > out.size) {
                 throw BackendException("Filen chunks exceed the decrypted file size")
             }
@@ -274,6 +269,267 @@ class FilenBackend private constructor(
             throw BackendException("Filen decrypted size $offset does not match metadata size ${out.size}")
         }
         return out
+    }
+
+    /**
+     * The file at [path], one decrypted chunk at a time.
+     *
+     * filen stores a file as 1 MiB chunks with a per-chunk key derivation, so the unit of streaming is the chunk the
+     * server already serves: a source pulls chunk `n` when the caller reaches it, decrypts it, and serves the bytes out
+     * of that one buffer. Nothing above one chunk plus the caller's buffer is ever held, which is the whole difference
+     * from [read] — the bytes and the validation are the same.
+     *
+     * A chunk that fails to arrive or to decrypt is reported rather than retried inside the source: the engines retry
+     * files, and a repeated chunk request would be the transport's retry, which this layer does not have. Closing a
+     * source is free — nothing is held open between reads.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource = openChunkedSource(path)
+
+        override suspend fun openSink(path: String): ByteSink = openChunkedSink(path)
+    }
+
+    private suspend fun openChunkedSource(path: String): ByteSource {
+        val item = requireStreamableFile(path)
+        return object : ByteSource {
+            private var chunk: ByteArray = ByteArray(0)
+            private var position = 0
+            private var index = 0
+            private var served = 0L
+
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (length <= 0) return 0
+                while (position >= chunk.size) {
+                    if (index >= item.chunks) return 0
+                    chunk = decryptChunk(item, index)
+                    position = 0
+                    index++
+                }
+                val remaining = item.size - served
+                if (remaining <= 0) return 0
+                val take = minOf(length, chunk.size - position, remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                chunk.copyInto(buffer, offset, position, position + take)
+                position += take
+                served += take
+                return take
+            }
+
+            override suspend fun close() = Unit
+        }
+    }
+
+    /**
+     * A file written one encrypted chunk at a time.
+     *
+     * Each 1 MiB of plaintext is encrypted and sent as it arrives, so the sink holds one chunk and the caller's buffer
+     * and never the file. The plaintext digests filen publishes in its metadata — SHA-512 and BLAKE3 — are computed by
+     * the stream as it passes and are finished once, before the file is announced.
+     *
+     * **A failed stream leaves nothing visible and nothing repairable.** `/upload/done` is what creates the file, so a
+     * sink that fails before it (a refused chunk, a cancelled run) leaves the chunks already sent unreferenced on the
+     * server and no item in the tree — the same state a failed [write] leaves today, and the reason the next run uploads
+     * the file again from its first chunk. Nothing is parked and nothing needs repair: an unreferenced chunk costs
+     * storage until filen's own garbage collection, and the tree never lists a half file.
+     *
+     * The drive-write lease is held from open to close, because a streamed upload is one long write as far as filen's
+     * other clients are concerned — the reason [write] takes it for the call, taken here for the sink's lifetime.
+     */
+    private suspend fun openChunkedSink(path: String): ByteSink {
+        val normalized = Paths.normalize(path)
+        if (normalized.isEmpty()) throw BackendException("cannot write the backend root")
+        val parent = ensureDirectory(Paths.parent(normalized))
+        requireSyncable(parent.uuid, "the folder \"${label(parent)}\"")
+        val name = validatedName(Paths.name(normalized))
+        val existing = findInDirectory(parent.uuid, name)
+        if (existing?.isDirectory == true) {
+            throw BackendException("a directory already exists at $normalized")
+        }
+        requireNoUndiscoveredFile(parent.uuid, name, existing)
+
+        val lease = acquireDriveLease()
+        val uuid = crypto.newUuid()
+        val fileVersion = session.fileVersion
+        val fileKey = if (fileVersion == 3) crypto.randomHex(32) else crypto.randomAlphanumeric(32)
+        val uploadKey = crypto.randomString(32)
+        val created = Clock.System.now().toEpochMilliseconds()
+        val mime = mimeType(name)
+        val sha512 = hasher.incremental(DigestKind.SHA512)
+        val blake3 = hasher.incremental(DigestKind.BLAKE3)
+        val chunk = ByteArray(CHUNK_SIZE)
+        var buffered = 0
+        var total = 0L
+        var chunks = 0
+        var region: String? = null
+        var bucket: String? = null
+        var finished = false
+
+        suspend fun sendChunk(content: ByteArray) {
+            val encrypted = crypto.encryptData(content, fileKey, fileVersion)
+            var lastFailure: Exception? = null
+            for (pass in 1..UPLOAD_PASSES) {
+                try {
+                    val answer = session.api.uploadChunk(
+                        uuid,
+                        chunks,
+                        parent.uuid,
+                        uploadKey,
+                        crypto.sha512Hex(encrypted),
+                        encrypted,
+                    )
+                    val chunkRegion = answer.requiredString("region")
+                    val chunkBucket = answer.requiredString("bucket")
+                    if (region == null) {
+                        region = chunkRegion
+                        bucket = chunkBucket
+                    } else if (region != chunkRegion || bucket != chunkBucket) {
+                        throw BackendException("Filen changed bucket or region during an upload")
+                    }
+                    chunks++
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastFailure = e
+                }
+            }
+            throw BackendException(
+                "Filen upload of $uuid failed at chunk $chunks after $UPLOAD_PASSES passes; " +
+                    "the chunks sent so far stay on the server and the file is not created",
+                lastFailure,
+            )
+        }
+
+        suspend fun announce(sha512Hex: String, blake3Hex: String) {
+            val metadata = buildJsonObject {
+                put("name", name)
+                put("size", total)
+                put("mime", mime)
+                put("key", fileKey)
+                put("lastModified", created)
+                put("creation", created)
+                put("hash", sha512Hex)
+                put("blake3", blake3Hex)
+            }
+            val request = buildJsonObject {
+                put("uuid", uuid)
+                put("name", crypto.encryptMetadata(name, fileKey, session.metadataVersion))
+                put("nameHashed", hashName(name))
+                put("size", crypto.encryptMetadata(total.toString(), fileKey, session.metadataVersion))
+                put("parent", parent.uuid)
+                put("mime", crypto.encryptMetadata(mime, fileKey, session.metadataVersion))
+                put("metadata", encryptCurrent(metadata.toString()))
+                put("version", fileVersion)
+            }
+            if (total == 0L) {
+                session.api.gateway("/upload/empty", request)
+            } else {
+                session.api.gateway(
+                    "/upload/done",
+                    JsonObject(
+                        request + mapOf(
+                            "chunks" to JsonPrimitive(chunks),
+                            "rm" to JsonPrimitive(crypto.randomString(32)),
+                            "uploadKey" to JsonPrimitive(uploadKey),
+                        ),
+                    ),
+                )
+            }
+            existing?.let { trash(it) }
+        }
+
+        return object : ByteSink {
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                if (finished) throw BackendException("the stream to $normalized is already finished")
+                var from = offset
+                var remaining = length
+                while (remaining > 0) {
+                    val take = minOf(remaining, CHUNK_SIZE - buffered)
+                    buffer.copyInto(chunk, buffered, from, from + take)
+                    sha512.update(buffer, from, take)
+                    blake3.update(buffer, from, take)
+                    buffered += take
+                    from += take
+                    remaining -= take
+                    total += take
+                    if (buffered == CHUNK_SIZE) {
+                        sendChunk(chunk)
+                        buffered = 0
+                    }
+                }
+            }
+
+            override suspend fun flush() = Unit
+
+            override suspend fun close() {
+                if (finished) return
+                finished = true
+                try {
+                    if (buffered > 0) sendChunk(chunk.copyOf(buffered))
+                    announce(sha512.finishHex(), blake3.finishHex())
+                } finally {
+                    finishQuietly(sha512)
+                    finishQuietly(blake3)
+                    lease.release()
+                }
+            }
+
+            override suspend fun abort() {
+                if (finished) return
+                finished = true
+                finishQuietly(sha512)
+                finishQuietly(blake3)
+                lease.release()
+            }
+        }
+    }
+
+    /**
+     * The file at [path] as a whole, validated before a single chunk is asked for.
+     *
+     * The refusals are [read]'s, made once: a folder is not a file, an encryption version this build cannot decrypt is
+     * refused, and a chunk count that disagrees with the size means the tree and the metadata disagree — which is
+     * reported rather than streamed, because a source that served the bytes anyway would be inventing the file.
+     */
+    private suspend fun requireStreamableFile(path: String): FilenItem {
+        val item = requireItem(Paths.normalize(path))
+        if (item.isDirectory) throw BackendException("not a file: $path")
+        if (item.version != 2 && item.version != 3) {
+            throw BackendException("unsupported Filen file encryption version ${item.version}")
+        }
+        if (item.size > 0) {
+            val expectedChunks = (item.size - 1) / CHUNK_SIZE + 1
+            if (item.chunks.toLong() != expectedChunks) {
+                throw BackendException(
+                    "Filen chunk count ${item.chunks} does not match file size ${item.size}",
+                )
+            }
+        }
+        return item
+    }
+
+    /**
+     * Closes a digest sink that may already have been finished.
+     *
+     * [Hasher.incremental] hands back a sink holding a handle in `crypto-core`, and only [DigestSink.finishHex] closes
+     * it — so both the path that announces the file and the path that abandons it finish both sinks. Finishing twice is
+     * safe because the answer is cached; the second call here is what happens when the announcement failed halfway.
+     */
+    private fun finishQuietly(sink: DigestSink) {
+        try {
+            sink.finishHex()
+        } catch (_: Exception) {
+            // Nothing to do: the upload is already failing, or already announced, and the handle is what this was for.
+        }
+    }
+
+    private suspend fun decryptChunk(item: FilenItem, index: Int): ByteArray {
+        val encrypted = session.api.downloadChunk(item.region, item.bucket, item.uuid, index)
+        return try {
+            crypto.decryptData(encrypted, item.fileKey, item.version)
+        } catch (e: Exception) {
+            throw BackendException("Could not decrypt Filen file chunk $index", e)
+        }
     }
 
     override suspend fun write(path: String, content: ByteArray) {
@@ -639,10 +895,42 @@ class FilenBackend private constructor(
      * overwrite its rename or upload. The lease lasts 60 seconds and is refreshed while held; a
      * release that fails costs the account's other devices the rest of the lease and nothing else.
      */
-    private suspend fun <T> withDriveLock(block: suspend () -> T): T = coroutineScope {
+    private suspend fun <T> withDriveLock(block: suspend () -> T): T {
+        val lease = acquireDriveLease()
+        try {
+            return block()
+        } finally {
+            lease.release()
+        }
+    }
+
+    /**
+     * A held drive-write lease, refreshed until it is released.
+     *
+     * [release] is idempotent and never fails the work that already succeeded: the lease expires on its own, so a lost
+     * release delays the account's other clients rather than leaving it locked. It lives apart from [withDriveLock]
+     * because a streamed upload is not one call — the sink holds the lease from open to close, and a scope around the
+     * call would release it while the stream is still going.
+     */
+    private class DriveLease(private val refresher: Job, private val releaseRequest: suspend () -> Unit) {
+
+        suspend fun release() {
+            refresher.cancel()
+            try {
+                releaseRequest()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The lease expires on its own; nothing is left to do about it here.
+            }
+        }
+    }
+
+    private suspend fun acquireDriveLease(): DriveLease {
         val uuid = crypto.newUuid()
         acquireDriveLock(uuid)
-        val refresher = launch {
+        val scope = CoroutineScope(SupervisorJob())
+        val refresher = scope.launch {
             while (true) {
                 delay(LOCK_REFRESH_MILLIS)
                 val refreshed = try {
@@ -657,18 +945,9 @@ class FilenBackend private constructor(
                 if (!refreshed) return@launch
             }
         }
-        try {
-            block()
-        } finally {
-            refresher.cancel()
-            try {
-                lockRequest(uuid, "release")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // The lease expires on its own, so a lost release delays other devices rather
-                // than leaving the account locked; it must not fail work that already succeeded.
-            }
+        return DriveLease(refresher) {
+            scope.cancel()
+            lockRequest(uuid, "release")
         }
     }
 
@@ -945,6 +1224,7 @@ class FilenBackend private constructor(
         suspend fun connect(
             client: HttpClient,
             crypto: FilenCrypto,
+            hasher: Hasher,
             email: String,
             password: String,
             twoFactorCode: String = "XXXXXX",
@@ -1023,7 +1303,7 @@ class FilenBackend private constructor(
                 hmacKey = hmacKey,
                 baseFolderUuid = baseFolder,
             )
-            val backend = FilenBackend(crypto, session, retry)
+            val backend = FilenBackend(crypto, session, retry, hasher)
             val normalizedRoot = Paths.normalize(rootPath)
             if (normalizedRoot.isNotEmpty()) {
                 val root = backend.findItem(normalizedRoot)

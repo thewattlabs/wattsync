@@ -3,6 +3,7 @@ package wattsync.core.filen
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import kotlinx.coroutines.test.runTest
+import wattsync.core.hash.MessageDigestHasher
 import wattsync.core.spi.BackendException
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -159,6 +160,7 @@ class FilenBackendTest {
             FilenBackend.connect(
                 client,
                 crypto,
+                MessageDigestHasher(),
                 server.email,
                 "wrong password",
                 endpoints = endpointsFor(server),
@@ -346,6 +348,7 @@ class FilenBackendTest {
     ): FilenBackend = FilenBackend.connect(
         client,
         crypto,
+        MessageDigestHasher(),
         server.email,
         server.password,
         rootPath = rootPath,

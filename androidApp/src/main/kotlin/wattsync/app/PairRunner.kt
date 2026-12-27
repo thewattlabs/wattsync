@@ -96,7 +96,13 @@ class PairRunner(
         ProgressReportingLog(logStore) { entry -> RunActivity.record(entry) }
 
     private fun observer(pairId: String): RunObserver =
-        RunObserver { path, sizeBytes -> RunActivity.fileStarted(pairId, path, sizeBytes) }
+        object : RunObserver {
+            override fun onFileStarted(path: String, sizeBytes: Long?) =
+                RunActivity.fileStarted(pairId, path, sizeBytes)
+
+            override fun onBytes(path: String, readBytes: Long, totalBytes: Long?) =
+                RunActivity.fileProgress(pairId, readBytes, totalBytes)
+        }
 
     private suspend fun runLocked(pair: StoredPair, credentials: RunCredentials): String {
         val startedAt = Clock.System.now()

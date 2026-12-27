@@ -33,6 +33,7 @@ import wattsync.app.AppViewModel
 import wattsync.app.R
 import wattsync.app.StoredEndpoint
 import wattsync.app.StoredPair
+import wattsync.app.fileFraction
 import wattsync.app.formatBytes
 import wattsync.app.middleEllipsize
 import wattsync.app.progressCount
@@ -99,7 +100,7 @@ fun PairDetailScreen(
 
             SurfaceBlock {
                 if (running && progress != null) {
-                    BandProgress(count = progressCount(progress))
+                    BandProgress(count = progressCount(progress), fraction = fileFraction(progress))
                 }
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -154,7 +155,14 @@ fun PairDetailScreen(
                         )
                         progress.currentPath?.let { path ->
                             Text(
-                                text = progress.currentBytes?.let { size ->
+                                text = progress.bytesTotal?.let { total ->
+                                    stringResource(
+                                        R.string.pairs_progress_file_bytes,
+                                        middleEllipsize(path),
+                                        formatBytes(progress.bytesRead),
+                                        formatBytes(total),
+                                    )
+                                } ?: progress.currentBytes?.let { size ->
                                     stringResource(R.string.pairs_progress_file, middleEllipsize(path), formatBytes(size))
                                 } ?: middleEllipsize(path),
                                 style = MaterialTheme.typography.labelSmall,

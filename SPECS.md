@@ -359,10 +359,17 @@ These are documented behaviours, not unknown defects.
 - `d/` directories that nothing points at — from a lost directory-creation race, or a delete racing a write into the
   deleted tree — are reported in the debug log and left in place. Nothing sweeps them: a directory can be unreachable
   for a moment while another client is still writing it.
-- Whole files are held in memory during a transfer; streaming is not implemented. Symlinks are skipped. Because of
-  that, nothing is reported *inside* one file: a run names the file it is reading or writing, with its size, and a large
-  file therefore shows one unchanging line until it lands. Bytes inside a file would need streaming reads and writes
-  through every backend.
+- A file is streamed where the transport allows it, and held whole where it does not. The two passes a backup makes are
+  separate decisions: the digest pass always streams when the side it reads can (`Backend.streaming`), and the copy
+  streams only when *both* ends can — so a local-to-local copy never buffers, and a copy whose target declines streaming
+  (every remote until #238/#239/#240/#241 land) still holds the file once, on the write side. `BackendCoverageRegistry`
+  names which backend streams and which does not.
+- A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
+  than the content.
+- Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its
+  size, and — when the run knows how far it has read — how much of it has moved, with the band showing that fraction
+  instead of its sweep. A whole-file read has nothing to say between "started" and "finished", and says nothing.
+- Symlinks are skipped.
 - SMB shares are case-insensitive in practice: `A.txt` and `a.txt` are one file, and a rename that changes only the case
   reads as a delete plus a create. A name a Windows server cannot store — `\ / : * ? " < > |`, a trailing dot or space,
   `CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, a component past 255 characters — is refused with a message rather than

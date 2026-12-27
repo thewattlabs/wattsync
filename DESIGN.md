@@ -227,8 +227,9 @@ reads `Stop check`, the counts read `1 204 files checked, 3 differ`, and the pil
 and writes nothing, so it must not look like a transfer that is doing nothing.
 
 Under the counts is one line naming the file in flight — `holiday/2024-07.mkv · 3.1 GiB` — set before the file is read,
-not after it lands, because the interesting wait is the one on a single large file. It is the file, not a proportion of
-it: a transfer holds a file in memory whole, so there is nothing honest to say about its middle (SPECS §13).
+not after it lands, because the interesting wait is the one on a single large file. When the run is streaming that file
+it also knows how far it has got, and the line says so (`1.2 GiB of 3.1 GiB`) while the band shows that fraction rather
+than its sweep. A transport that moves whole files has nothing to say about the middle, and keeps the sweep.
 
 A run `WorkManager` started looks the same, except the button holds the status word instead of an action: `Running` or
 `Checking`, disabled. Only the app's own job can be cancelled, and a button that offered otherwise would lie. `⋯` holds Edit, Pause, Browse files, Verify…, Clear history, Remove. `Verify…` opens the depth sheet described below: one row

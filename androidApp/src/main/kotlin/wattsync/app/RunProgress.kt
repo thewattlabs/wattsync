@@ -25,6 +25,10 @@ data class RunProgress(
     val currentPath: String? = null,
     /** That file's size when the run knew it before starting, so the line can say how big the wait is. */
     val currentBytes: Long? = null,
+    /** How much of that file has been read or written, when the run is streaming it and can say. */
+    val bytesRead: Long = 0,
+    /** What that file will be, when the run knows; `null` when the transport does not say. */
+    val bytesTotal: Long? = null,
 )
 
 /**
@@ -78,5 +82,19 @@ fun RunProgress.withEntry(entry: TransferLogEntry): RunProgress {
         checked = checked,
         currentPath = entry.relativePath,
         currentBytes = entry.sizeBytes,
+        bytesRead = entry.sizeBytes,
+        bytesTotal = entry.sizeBytes,
     )
+}
+
+/**
+ * How much of the file in flight has moved, for the band, or `null` when the run cannot say.
+ *
+ * A streamed copy knows this; a whole-file read only knows "started" and "finished", and a fraction of nothing would be
+ * a lie, so the band keeps its sweep instead.
+ */
+fun fileFraction(progress: RunProgress): Float? {
+    val total = progress.bytesTotal ?: return null
+    if (total <= 0) return null
+    return (progress.bytesRead.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
 }

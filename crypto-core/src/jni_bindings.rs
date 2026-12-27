@@ -4,6 +4,7 @@ use jni::strings::JNIString;
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::{jni_str, Env, EnvUnowned};
 
+use crate::blake3_stream;
 use crate::filen;
 use crate::proton;
 use crate::srp;
@@ -1706,5 +1707,81 @@ pub extern "system" fn Java_wattsync_crypto_ProtonKeyringNative_contentDigest<'l
             };
             to_jbyte_array(env, proton::content_digest(&plaintext).as_bytes())
         })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The BLAKE3 streaming surface: a hash of a file that is still arriving.
+///
+/// A streamed copy cannot hand `blake3_hex` the whole file, so the hasher is held here and named by a handle. Nothing
+/// hands out the hasher itself, and a handle that was closed is refused rather than quietly beginning a new digest.
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Blake3Native_blake3New<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jlong {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jlong> { Ok(blake3_stream::create() as jlong) })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Blake3Native_blake3Update<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    data: JByteArray<'local>,
+) -> jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jboolean> {
+            let bytes = match get_bytes(env, &data) {
+                Ok(value) => value,
+                Err(_) => return missing_argument(env),
+            };
+            let updated = blake3_stream::update(handle as u64, &bytes);
+            Ok(if updated { JNI_TRUE } else { JNI_FALSE })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Blake3Native_blake3FinishHex<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            match blake3_stream::finish_hex(handle as u64) {
+                Some(hex) => to_jbyte_array(env, hex.as_bytes()),
+                None => Ok(JByteArray::null()),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Blake3Native_blake3Close<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jboolean> {
+            Ok(if blake3_stream::close(handle as u64) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_Blake3Native_blake3OpenHandles<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jint {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jint> { Ok(blake3_stream::open_handles() as jint) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }

@@ -20,10 +20,13 @@ import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
 import wattsync.core.model.EndpointRef
 import wattsync.core.spi.Backend
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.ContentWitness
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.ProviderDigest
 import wattsync.core.spi.ProviderDigestKind
+import wattsync.core.spi.Streaming
 import wattsync.core.state.DigestManifestStore
 import wattsync.core.state.DigestRecord
 import wattsync.core.state.InMemoryDigestManifestStore
@@ -299,6 +302,24 @@ private class RecordingBackend(private val inner: FakeBackend) : Backend by inne
     override suspend fun read(path: String): ByteArray {
         reads++
         return inner.read(path)
+    }
+
+    /**
+     * A streamed read counts as a read.
+     *
+     * The check no longer holds the file, so it reaches it through the stream; a counter that only saw `read` would
+     * report that a full pass looked at nothing, which is the opposite of what happened.
+     */
+    override val streaming: Streaming = object : Streaming {
+        override suspend fun openSource(path: String): ByteSource {
+            reads++
+            return inner.streaming!!.openSource(path)
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            writes++
+            return inner.streaming!!.openSink(path)
+        }
     }
 
     override suspend fun write(path: String, content: ByteArray) {

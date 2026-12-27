@@ -273,8 +273,10 @@ class BackupEngine(
     ): BackupRunSummary {
         val actionStart = clock.now()
         observer.onFileStarted(path, sourceSize)
-        val bytes = try {
-            source.read(path)
+        // First pass: the digest, without holding the file. It is what the skip decision is made of, and on an untouched
+        // tree it is the only read a run pays for a file — the same one a whole-file run paid, minus the buffer.
+        val incoming = try {
+            digestOf(source, path, hasher, target.contentWitness?.kind)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -282,14 +284,14 @@ class BackupEngine(
             log(pair, TransferDirection.UPLOAD, path, 0, null, TransferResult.FAILED, e.describe(), actionStart)
             return summary.copy(failedFiles = summary.failedFiles + 1)
         }
-        val hash = hasher.sha256Hex(bytes)
+        val hash = incoming.sha256
         if (lastUpload != null &&
             lastUpload.plaintextSha256 == hash &&
             targetEntry != null &&
-            targetEntry.sizeBytes == bytes.size.toLong()
+            targetEntry.sizeBytes == incoming.sizeBytes
         ) {
-            remember(pair, target, path, bytes, hash, targetEntry)
-            log(pair, TransferDirection.SKIP, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+            remember(pair, target, path, incoming, hash, targetEntry)
+            log(pair, TransferDirection.SKIP, path, incoming.sizeBytes, hash, TransferResult.SUCCESS, null, actionStart)
             return summary.copy(skippedFiles = summary.skippedFiles + 1)
         }
         val tempPath = SyncPaths.tempPath(path)
@@ -300,13 +302,14 @@ class BackupEngine(
                 target.write(Paths.join(VERSIONS_DIR, runId, path), existing)
                 next = next.copy(versionedFiles = next.versionedFiles + 1)
             }
-            target.write(tempPath, bytes)
+            // Second pass: the copy itself, streamed when both ends can carry it.
+            val copied = copyInto(source, target, path, tempPath, hasher, target.contentWitness?.kind)
             target.move(tempPath, path)
-            remember(pair, target, path, bytes, hash, targetEntry)
-            log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+            remember(pair, target, path, copied, copied.sha256, targetEntry)
+            log(pair, TransferDirection.UPLOAD, path, copied.sizeBytes, copied.sha256, TransferResult.SUCCESS, null, actionStart)
             next.copy(
                 uploadedFiles = next.uploadedFiles + 1,
-                uploadedBytes = next.uploadedBytes + bytes.size,
+                uploadedBytes = next.uploadedBytes + copied.sizeBytes,
             )
         } catch (e: CancellationException) {
             cleanupTemp(target, tempPath)
@@ -314,7 +317,7 @@ class BackupEngine(
         } catch (e: Exception) {
             cleanupTemp(target, tempPath)
             debugLog.warn(TAG, "could not write target file $path", e)
-            log(pair, TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.FAILED, e.describe(), actionStart)
+            log(pair, TransferDirection.UPLOAD, path, incoming.sizeBytes, hash, TransferResult.FAILED, e.describe(), actionStart)
             summary.copy(failedFiles = summary.failedFiles + 1)
         }
     }
@@ -374,7 +377,7 @@ class BackupEngine(
         pair: SyncPair,
         target: Backend,
         path: String,
-        bytes: ByteArray,
+        digest: FileDigest,
         hash: String,
         targetEntry: FileEntry?,
     ) {
@@ -383,11 +386,8 @@ class BackupEngine(
             PairSide.TARGET,
             path,
             DigestRecords.of(
-                hasher = hasher,
-                bytes = bytes,
-                sha256 = hash,
+                digest = digest,
                 modifiedAtEpochMillis = targetEntry?.modifiedAtEpochMillis,
-                witnessKind = target.contentWitness?.kind,
                 clock = clock,
             ),
         )

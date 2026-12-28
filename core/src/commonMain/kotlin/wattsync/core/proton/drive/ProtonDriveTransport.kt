@@ -251,6 +251,73 @@ class ProtonDriveTransport(
     }
 
     /**
+     * Create a draft file under the v2 generation, which addresses a volume rather than a share.
+     *
+     * The answer names the draft revision the block places and the commit are addressed with, exactly as the legacy call
+     * does: the two generations differ in the path and in the two optional fields, not in what a draft is.
+     */
+    suspend fun createFileDraft(volumeId: String, request: ProtonCreateFileDraftDto): ProtonCreatedFileDto {
+        val path = volumePath(volumeId, "/files")
+        val answer = write(path, HttpMethod.Post, request, ProtonCreateFileDraftDto.serializer())
+        return decode(answer, CreatedFileEnvelope.serializer(), path).file
+    }
+
+    /** Open a draft revision on an existing file under the v2 generation. */
+    suspend fun createRevisionDraft(
+        volumeId: String,
+        fileId: String,
+        request: ProtonCreateRevisionDraftDto,
+    ): String {
+        val path = volumeFilePath(volumeId, fileId, "/revisions")
+        val answer = write(path, HttpMethod.Post, request, ProtonCreateRevisionDraftDto.serializer())
+        return decode(answer, RevisionEnvelope.serializer(), path).revision.revisionId
+    }
+
+    /**
+     * Ask a draft revision how its blocks are verified.
+     *
+     * The answer is the draft's own content key packet and the code that packet decides: an upload that verified its
+     * blocks against a packet it remembered from the listing would be checking itself rather than the service.
+     */
+    suspend fun verificationData(
+        volumeId: String,
+        fileId: String,
+        revisionId: String,
+    ): ProtonVerificationDto {
+        val path = "/drive/v2/volumes/${Paths.percentEncodeSegment(volumeId)}" +
+            "/links/${Paths.percentEncodeSegment(fileId)}" +
+            "/revisions/${Paths.percentEncodeSegment(revisionId)}/verification"
+        return get(path, ProtonVerificationDto.serializer())
+    }
+
+    /** Commit a draft revision under the v2 generation, which makes it the file's active one. */
+    suspend fun commitDraftRevision(
+        volumeId: String,
+        fileId: String,
+        revisionId: String,
+        request: ProtonCommitDraftDto,
+    ) {
+        val path = volumeFilePath(volumeId, fileId, "/revisions/${Paths.percentEncodeSegment(revisionId)}")
+        write(path, HttpMethod.Put, request, ProtonCommitDraftDto.serializer())
+    }
+
+    /**
+     * Ask for block places with the v2 body.
+     *
+     * One link per block as before; the difference is that a block may now carry the armored signature and the
+     * verification token beside its index, which is what lets a draft's blocks be verified without the whole file being
+     * present when the places are asked for.
+     */
+    suspend fun requestBlockPlaces(request: ProtonBlockPlaceRequestDto): List<ProtonBlockUploadLinkDto> {
+        val path = BLOCK_UPLOAD_REQUEST_PATH
+        return decode(
+            write(path, HttpMethod.Post, request, ProtonBlockPlaceRequestDto.serializer()),
+            BlockUploadEnvelope.serializer(),
+            path,
+        ).links
+    }
+
+    /**
      * Ask the service where a draft revision's blocks may be put.
      *
      * One link per block, each with its own token and its own index: the storage host is not the API host, and the token
@@ -358,6 +425,12 @@ class ProtonDriveTransport(
     }
 
     /** A share-scoped path, which is the root every read and write below hangs from. */
+    private fun volumePath(volumeId: String, suffix: String): String =
+        "/drive/v2/volumes/${Paths.percentEncodeSegment(volumeId)}$suffix"
+
+    private fun volumeFilePath(volumeId: String, fileId: String, suffix: String): String =
+        volumePath(volumeId, "/files/${Paths.percentEncodeSegment(fileId)}$suffix")
+
     private fun sharePath(shareId: String, suffix: String): String =
         "/drive/shares/${Paths.percentEncodeSegment(shareId)}$suffix"
 

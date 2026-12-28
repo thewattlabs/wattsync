@@ -7,6 +7,7 @@ import wattsync.core.proton.ProtonContentKey
 import wattsync.core.proton.ProtonExtendedAttributes
 import wattsync.core.proton.ProtonKeyHandle
 import wattsync.core.proton.ProtonKeyring
+import kotlin.io.encoding.Base64
 
 /**
  * A revision's blocks, encrypted, uploaded and committed.
@@ -74,8 +75,15 @@ class ProtonDriveUpload(
                     linkId = revision.linkId,
                     revisionId = revision.revisionId,
                     addressId = revision.addressId,
-                    blocks = digests.mapIndexed { position, _ ->
-                        ProtonBlockPlaceDto(index = position + FIRST_BLOCK_NUMBER)
+                    blocks = blocks.mapIndexed { position, block ->
+                        placeOf(
+                            keyring = keyring,
+                            revision = revision,
+                            signer = signer,
+                            number = position + FIRST_BLOCK_NUMBER,
+                            plaintext = block,
+                            encrypted = encrypted[position],
+                        )
                     },
                 ),
             ).associateBy { it.index }
@@ -180,6 +188,10 @@ class ProtonUploadRevision(
     val revisionId: String,
     val contentKey: ProtonContentKey,
     val nodeKey: ProtonKeyHandle,
+    /** The revision's content key packet, base64 as the link carries it, which is what a verifier token is derived from. */
+    val contentKeyPacket: String,
+    /** Whether the draft created the node as well, so an abandoned write deletes the name it made and not just the draft. */
+    val isNew: Boolean,
 )
 
 /**
@@ -200,9 +212,9 @@ class ProtonUploadedRevision(
  * 4 MiB of plaintext, its digest is the base64 SHA-256 of its ciphertext, blocks are numbered from 1, and an empty file is
  * no blocks at all — so an empty stream commits a revision with no block list and a size of 0.
  *
- * What it does not do yet, and #253 asks for, is delete the draft revision when a write is abandoned: `abort` drops the
- * blocks and commits nothing, which leaves the revision a draft the service still holds. The reference client deletes it,
- * and this will too once the transport can answer a delete.
+ * An abandoned write deletes what it opened: the draft revision, and for a create the node it made. Nothing is
+ * committed either way, so the file reads as it did, but a draft the service still holds is a name a later upload has to
+ * take over and blocks nothing refers to.
  */
 class ProtonUploadSink internal constructor(
     private val transport: ProtonDriveTransport,
@@ -257,11 +269,19 @@ class ProtonUploadSink internal constructor(
      * Abandon the write.
      *
      * Nothing is committed, so the file still reads as it did: on a create there is no active revision to read, and on a
-     * revise the previous revision is still the active one.
+     * revise the previous revision is still the active one. What this adds is the deletion the reference clients make —
+     * the draft revision goes, and for a create the node with it — so the service holds neither a draft a later upload
+     * would have to take over nor blocks nothing refers to. [finish] runs either way, because the node key is the
+     * caller's to release whether or not the service took the delete.
      */
     override suspend fun abort() {
         if (finished) return
-        finish()
+        try {
+            transport.deleteDraftRevision(revision.volumeId, revision.linkId, revision.revisionId)
+            if (revision.isNew) transport.deleteDraftNode(revision.volumeId, revision.linkId)
+        } finally {
+            finish()
+        }
     }
 
     private suspend fun sendBlock() {
@@ -280,7 +300,16 @@ class ProtonUploadSink internal constructor(
                 linkId = revision.linkId,
                 revisionId = revision.revisionId,
                 addressId = revision.addressId,
-                blocks = listOf(ProtonBlockPlaceDto(index = number)),
+                blocks = listOf(
+                    placeOf(
+                        keyring = keyring,
+                        revision = revision,
+                        signer = signer,
+                        number = number,
+                        plaintext = plaintext,
+                        encrypted = encrypted,
+                    ),
+                ),
             ),
         )
         val place = places.firstOrNull { it.index == number }
@@ -319,3 +348,26 @@ class ProtonUploadSink internal constructor(
         onFinished()
     }
 }
+
+/**
+ * The place one block of [revision] asks for, with the two fields a v2 place request carries beside its index.
+ *
+ * `EncSignature` is a detached signature over the block's *plaintext*, sealed to the file key and armored, and
+ * `Verifier.Token` is the content key's own code XORed with the head of that block's ciphertext — the pair the reference
+ * clients send for every block they encrypt. Proton marks both deprecated and still accepts neither or both, so a
+ * service that checks them sees the values this client's keys produced, and a service that ignores them keeps working.
+ */
+private fun placeOf(
+    keyring: ProtonKeyring,
+    revision: ProtonUploadRevision,
+    signer: ProtonKeyHandle,
+    number: Int,
+    plaintext: ByteArray,
+    encrypted: ByteArray,
+): ProtonBlockPlaceDto = ProtonBlockPlaceDto(
+    index = number,
+    armoredSignature = keyring.blockSignature(signer, revision.nodeKey, plaintext).decodeToString(),
+    verifier = ProtonBlockVerifierDto(
+        token = Base64.Default.encode(keyring.verificationToken(revision.contentKeyPacket, encrypted)),
+    ),
+)

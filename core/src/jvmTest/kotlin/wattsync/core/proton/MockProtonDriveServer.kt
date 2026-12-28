@@ -335,6 +335,9 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
             committed(path, request)
         method == "PUT" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
             committed(path, request)
+        method == "DELETE" && Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
+            deletedDraftRevision(path)
+        method == "DELETE" && Regex("/drive/v2/volumes/[^/]+/files/[^/]+\$").matches(path) -> deletedDraftNode(path)
         method == "POST" && path == "/drive/blocks" -> uploadLinks(request)
         method == "POST" && Regex("/drive/v2/volumes/[^/]+/trash_multiple").matches(path) ->
             trashed(request)
@@ -349,6 +352,24 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * The envelope's own code is `1001`, as Proton's `MultiResponsesPerLinkFactory` declares: the request went through,
      * and each link has an answer of its own.
      */
+    /** A draft revision deleted before it committed, which leaves the file reading as it did and frees its blocks. */
+    private fun deletedDraftRevision(path: String): JsonObject {
+        if (remembersWrites) {
+            val revisionId = path.substringAfterLast('/')
+            declaredBlocks.remove(revisionId)
+            storedBlocks.keys.removeAll { key -> key.startsWith("$revisionId/") }
+        }
+        return buildJsonObject { put("Code", 1000) }
+    }
+
+    /** The node a draft made, deleted with it so a create that never committed leaves no name in the tree. */
+    private fun deletedDraftNode(path: String): JsonObject {
+        if (remembersWrites) {
+            storedLinks.remove(path.substringAfterLast('/'))
+        }
+        return buildJsonObject { put("Code", 1000) }
+    }
+
     private fun trashed(request: Request): JsonObject {
         val linkIds = request.jsonBody()["LinkIDs"]?.jsonArray ?: JsonArray(emptyList())
         if (remembersWrites) {
@@ -402,18 +423,23 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * One place to put each block the request named, indexed as it asked.
      *
      * The index is echoed rather than counted here, because what a client sends is what Proton answers for and a mock
-     * that renumbered would hide a client that got the order wrong.
+     * that renumbered would hide a client that got the order wrong. What a request adds to the revision it names is
+     * added rather than replaces: a whole-file upload asks for every block at once, and a streamed one asks as each
+     * block fills, so a server that kept only the last answer would lose the blocks the commit has to declare.
      */
     private fun uploadLinks(request: Request): JsonObject {
         val body = request.jsonBody()
         val blocks = body["BlockList"]?.jsonArray ?: JsonArray(emptyList())
         val revisionId = body["RevisionID"]?.jsonPrimitive?.content.orEmpty()
         if (remembersWrites && revisionId.isNotEmpty()) {
-            declaredBlocks[revisionId] = blocks.map { element ->
+            val asked = blocks.associate { element ->
                 val block = element.jsonObject
                 (block["Index"]?.jsonPrimitive?.int ?: 0) to
                     (block["Hash"]?.jsonPrimitive?.content.orEmpty())
             }
+            declaredBlocks[revisionId] = (declaredBlocks[revisionId].orEmpty().toMap() + asked)
+                .toList()
+                .sortedBy { entry -> entry.first }
         }
         return buildJsonObject {
             put(

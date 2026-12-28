@@ -424,6 +424,30 @@ class ProtonDriveTransport(
         return answered
     }
 
+    /**
+     * Delete a draft revision this client opened and did not commit.
+     *
+     * Proton's removal of an unfinished upload is this rather than a rollback: the revision was never the file's active
+     * one, so deleting it leaves the file reading as it did and frees the blocks it held. The reference clients do the
+     * same when an upload fails, which is why an abandoned stream leaves nothing behind for a later repair path.
+     */
+    suspend fun deleteDraftRevision(volumeId: String, fileId: String, revisionId: String) {
+        send(
+            volumeFilePath(volumeId, fileId, "/revisions/${Paths.percentEncodeSegment(revisionId)}"),
+            HttpMethod.Delete,
+        )
+    }
+
+    /**
+     * Delete the node a draft created.
+     *
+     * A create has a link from its first request, so a write abandoned before it committed would otherwise leave a name
+     * the tree never lists and no client can remove. The reference client deletes the draft node for the same reason.
+     */
+    suspend fun deleteDraftNode(volumeId: String, fileId: String) {
+        send(volumeFilePath(volumeId, fileId, ""), HttpMethod.Delete)
+    }
+
     /** A share-scoped path, which is the root every read and write below hangs from. */
     private fun volumePath(volumeId: String, suffix: String): String =
         "/drive/v2/volumes/${Paths.percentEncodeSegment(volumeId)}$suffix"
@@ -464,6 +488,18 @@ class ProtonDriveTransport(
             sessionHeaders(session)
             contentType(ContentType.Application.Json)
             setBody(outgoing.encodeToString(bodySerializer, body))
+        }
+    }
+
+    /** A bodyless request, answered as the text the service sent: a delete carries nothing and is never replayed. */
+    private suspend fun send(path: String, method: HttpMethod): String = call(
+        path = path,
+        replayable = false,
+        read = { response -> response.bodyAsText() },
+    ) { session ->
+        http.request("$origin$path") {
+            this.method = method
+            sessionHeaders(session)
         }
     }
 

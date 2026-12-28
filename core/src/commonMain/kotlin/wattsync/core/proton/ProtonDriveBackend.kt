@@ -13,6 +13,7 @@ import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.ByteSink
 import wattsync.core.spi.ByteSource
 import wattsync.core.spi.Streaming
+import wattsync.core.proton.drive.ProtonDriveError
 
 /**
  * The Proton Drive side of a pair, over [`ProtonDriveGateway`].
@@ -51,9 +52,21 @@ class ProtonDriveBackend(
      */
     override val streaming: Streaming = object : Streaming {
 
-        override suspend fun openSource(path: String): ByteSource = gateway.openSource(path)
+        override suspend fun openSource(path: String): ByteSource = absentAsSpoken(path) { gateway.openSource(path) }
 
-        override suspend fun openSink(path: String): ByteSink = gateway.openSink(path)
+        override suspend fun openSink(path: String): ByteSink = absentAsSpoken(path) { gateway.openSink(path) }
+    }
+
+    /**
+     * The gateway names an absent path its own way.
+     *
+     * The SPI has one name for it and the rest of this backend already answers with that one, so the two stream calls
+     * translate rather than hand a caller an error no other method here raises.
+     */
+    private suspend fun <T> absentAsSpoken(path: String, block: suspend () -> T): T = try {
+        block()
+    } catch (absent: ProtonDriveError.NotFound) {
+        throw NotFoundException("not found: $path", absent)
     }
 
     /**

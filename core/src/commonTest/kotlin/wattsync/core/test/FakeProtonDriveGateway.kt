@@ -133,7 +133,7 @@ class FakeProtonDriveGateway : ProtonDriveGateway {
 
     override suspend fun openSource(path: String): ByteSource {
         val normalized = Paths.normalize(path)
-        val bytes = files[normalized] ?: throw BackendException("no file at $normalized")
+        val bytes = files[normalized] ?: throw NotFoundException("not found: $normalized")
         return object : ByteSource {
             private var position = 0
 

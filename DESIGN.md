@@ -319,6 +319,7 @@ What the code does, as of this document:
 | A scheduled check (§5, Editor) | Adopted: `Check integrity: Never / Weekly / Monthly` in `Advanced`, shown only where a schedule can carry it, with the same option grid as the other choices |
 | A check's own progress (§5, Pair detail and Activity) | Adopted: `RunProgress.mode` carries the run's kind, `CountText.kt` chooses the line for both the live counters and the finished run, the pill says `Checking` and the button `Stop check` |
 | A run's live state, whoever started it (§5, Pair detail and Activity) | Adopted: `RunActivity` holds the active runs, their counters and the file in flight, keyed by pair; the log grows entry by entry; a scheduled run shows itself, and its button carries the status word instead of `Cancel` |
+| Streamed transfers (§5, the band while a file is in flight) | Adopted: `Transfer.digestOf` and `copyInto` move a file through 64 KiB buffers, `RunProgress.fileFraction` makes the band determinate for the file in flight, and `:core:heapCeilingTest` copies and fully checks 512 MiB in a 256 MiB heap |
 | Motion (§3.5) | Adopted: `Motion` holds the duration and the two curves, and the platform's reduced-motion setting collapses them |
 
 The table is the contract: a slice is done when its row says so, and the row is updated by the pull request that lands

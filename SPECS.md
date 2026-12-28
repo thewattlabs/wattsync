@@ -121,6 +121,15 @@ and `BackendCoverageRegistry` records every backend's witness or the reason it h
 follows the pair's policy: `PROPAGATE` deletes on the target, `KEEP_ON_TARGET` never deletes, `VERSIONED` copies the
 previous target into `.wattsync-versions/` before replacing it.
 
+What every engine transfers through is `Transfer.kt`: `digestOf` hashes a file into an incremental sink and keeps the
+head and tail slices in a ring, and `copyInto` pipes the source into the staged target through `STREAM_BUFFER_BYTES`
+(64 KiB) buffers while feeding the same digest. A backend that declines `Backend.streaming` is read and written whole
+through the fallback, so correctness never depends on the transport — only the ceiling does. A backup is two passes over
+that path: the digest pass decides, and only a file whose digest or size differs from the last successful upload is
+copied, which costs one extra read of the files that changed (the modification-time pre-filter that removes even that is
+#245). Nothing stages through a scratch file the size of the file: the target's staging path *is* the scratch. The
+ceiling is a test rather than a sentence — `:core:heapCeilingTest` copies and fully checks 512 MiB in a 256 MiB heap.
+
 **`TwoWaySyncEngine`** (state-based). Keeps a per-path baseline of size, modification time and hash
 (`SyncStateStore`), computes each side's change set (created / modified / deleted / unchanged), and applies the pair's
 conflict and deletion policies. Delete propagation only happens against a baseline, never on a first run. A move within
@@ -258,7 +267,10 @@ leaves no file in the tree and the chunks already accepted unreferenced on the s
 again from its first chunk, and nothing is parked or repaired.
 
 **MEGA.** The official BSD-2-Clause C++ SDK, pinned and built by `scripts/build-mega-sdk.sh` into
-`androidApp/build/mega`, driven through `MegaApiJava`. `MegaBackend` is written against the small `MegaGateway` node
+`androidApp/build/mega`, driven through `MegaApiJava`. Its download and upload both go through a temporary file rather
+than a socket, which is why it is the one backend `BackendCoverageRegistry` still calls whole-file: the bytes are staged
+on disk, but this app's gateway still hands a download back as one array and takes an upload as one (#242 is the
+passthrough that removes that copy and leaves the disk staging in place). `MegaBackend` is written against the small `MegaGateway` node
 interface, so path rules are measured in conformance without the SDK. Login uses the account password once and then the
 session key the SDK dumps, which is stored in Keystore. Folders other accounts share in are reachable read-only through
 `in-shares/<owner>/<folder>` and are never written. The change feed compares the account sequence number `sc`, which the
@@ -388,7 +400,9 @@ These are documented behaviours, not unknown defects.
   SAF, WebDAV, SFTP, SMB, filen and Proton Drive stream in both directions; SFTP's sink stages into a local scratch file
   because JSch's `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an
   offset under the share's mutex, filen's unit is the 1 MiB chunk it already transfers, and Proton Drive's is the 4 MiB
-  block it already encrypts and fetches. MEGA counts as streaming once its SDK passthrough lands (#242).
+  block it already encrypts and fetches. MEGA is the one that does not yet: its SDK stages through a temporary file, but
+  the gateway still holds the array, so #242 is what moves it. Until it lands, a streamed copy never needs the file in
+  memory and one that touches MEGA as the target needs it once, on the write side — and the vault needs it until #240.
 - A backup skips a file whose size and modification time still match the ones recorded beside its last successful
   upload, without reading it. That is the incremental trade `rsync` makes by default, and it is the one this app states
   rather than hides: a file rewritten in place to the same size with its modification time restored is not noticed by
@@ -460,8 +474,8 @@ These are documented behaviours, not unknown defects.
   corrupted file keeps; `SAMPLE` reads the ends, so damage in the middle passes; `WITNESS` compares a digest the provider
   itself reports, so a provider that alters the stored bytes *and* its own declared digest consistently cannot be caught
   by a client with no agent on it, and the record says whether the comparison was ever cross-checked against a digest
-  this app computed. Only `FULL` proves the bytes on the target hash to what was sent, and it inherits the whole-file
-  memory limit above.
+  this app computed. Only `FULL` proves the bytes on the target hash to what was sent; it hashes a file as it goes past,
+  so what it costs is one 64 KiB buffer on a streamed side and the file itself on the two backends named above.
 - A first `FULL` pass over paths the manifest has never seen *adopts* what it finds: the record says what the target holds
   now and `crossChecked = false`, because adopting is not the same as verifying.
 - SFTP, SMB and local storage declare no witness, and filen, MEGA and Proton cannot read a partial file, so a pair on
@@ -522,7 +536,9 @@ files that differ, and the run's kind travels with the counters (`RunProgress.mo
 count it did not make and its band advances as files are settled. The counts, the run and the file in flight live in
 `RunActivity`, keyed by pair, which is what makes them say the same thing whether a screen or `WorkManager` started the
 run; the path line names the file being read or written *before* it is read, with the size the listing already knew, so
-a long copy on one large file does not look like a stall on the previous one. The `Files` segment of `Activity` grows as
+a long copy on one large file does not look like a stall on the previous one. While that file is in flight and the run
+knows how far it has read, the band shows that fraction rather than its sweep (`RunProgress.fileFraction`), so a single
+large transfer is a determinate bar; the moment the file settles, the band goes back to the run's own progress. The `Files` segment of `Activity` grows as
 the run writes: each appended entry is handed to the screens as it is persisted, so the list is not a timer's guess at
 the log. Only one run is in progress at a time; the other pairs say so
 rather than going quietly dead. A scheduled run's outcomes are reported by `SyncWorker`: a missing credential, a

@@ -731,15 +731,15 @@ class TwoWaySyncEngine(
             }
             observer.onFileStarted(path, tNow.sizeBytes)
             try {
-                val targetBytes = target.read(path)
                 val conflictPath = Paths.conflictPath(path, runId)
-                target.write(conflictPath, targetBytes)
-                val conflictHash = hasher.sha256Hex(targetBytes)
+                val saved = copyInto(target, target, path, conflictPath, hasher, target.contentWitness?.kind) { read ->
+                    observer.onBytes(path, read, tNow.sizeBytes)
+                }
                 stateStore.put(
                     pair.id,
                     conflictPath,
                     FileState.Absent,
-                    FileState(true, conflictHash, targetBytes.size.toLong(), tNow.modifiedAtEpochMillis),
+                    FileState(true, saved.sha256, saved.sizeBytes, tNow.modifiedAtEpochMillis),
                 )
                 logConflict(path, "resolved: kept both, target version saved as $conflictPath")
                 applySourceSide(path, sNow, tNow)
@@ -787,25 +787,20 @@ class TwoWaySyncEngine(
          * Records the bytes this run just wrote, on both sides, with the digests the target's own provider will be
          * compared against.
          */
-        private suspend fun rememberBytes(
+        /**
+         * Record what a copy hashed as it moved, on both sides.
+         *
+         * The digest is the one the copy computed from the bytes that went past, so neither side is read again to
+         * describe them; the two sides differ only in what each can prove, which is why they take their own witness kind.
+         */
+        private suspend fun rememberDigest(
             path: String,
-            bytes: ByteArray,
-            hash: String,
+            digest: FileDigest,
             sourceModifiedAt: Long?,
             targetModifiedAt: Long?,
         ) {
-            manifests.record(
-                pair.id,
-                PairSide.SOURCE,
-                path,
-                DigestRecords.of(hasher, bytes, hash, sourceModifiedAt, source.contentWitness?.kind, clock),
-            )
-            manifests.record(
-                pair.id,
-                PairSide.TARGET,
-                path,
-                DigestRecords.of(hasher, bytes, hash, targetModifiedAt, target.contentWitness?.kind, clock),
-            )
+            manifests.record(pair.id, PairSide.SOURCE, path, DigestRecords.of(digest, sourceModifiedAt, clock))
+            manifests.record(pair.id, PairSide.TARGET, path, DigestRecords.of(digest, targetModifiedAt, clock))
         }
 
         suspend fun applySourceSide(path: String, sNow: FileState?, tNow: FileState?): Boolean {
@@ -815,18 +810,18 @@ class TwoWaySyncEngine(
             }
             val actionStart = clock.now()
             observer.onFileStarted(path, sNow.sizeBytes)
+            val tempPath = SyncPaths.tempPath(path)
             try {
-                val bytes = source.read(path)
-                val hash = hasher.sha256Hex(bytes)
-                val tempPath = SyncPaths.tempPath(path)
-                target.write(tempPath, bytes)
+                val copied = copyInto(source, target, path, tempPath, hasher, target.contentWitness?.kind) { read ->
+                    observer.onBytes(path, read, sNow.sizeBytes)
+                }
                 if (movedSince(target, path, tNow)) {
                     cleanupTemp(path, target)
                     log(
                         TransferDirection.CONFLICT,
                         path,
-                        bytes.size.toLong(),
-                        hash,
+                        copied.sizeBytes,
+                        copied.sha256,
                         TransferResult.FAILED,
                         "the target changed after this run read it; wrote nothing so neither version is lost",
                         actionStart,
@@ -837,14 +832,14 @@ class TwoWaySyncEngine(
                 stateStore.put(
                     pair.id,
                     path,
-                    FileState(true, hash, bytes.size.toLong(), sNow.modifiedAtEpochMillis),
-                    FileState(true, hash, bytes.size.toLong(), null),
+                    FileState(true, copied.sha256, copied.sizeBytes, sNow.modifiedAtEpochMillis),
+                    FileState(true, copied.sha256, copied.sizeBytes, null),
                 )
-                rememberBytes(path, bytes, hash, sNow.modifiedAtEpochMillis, null)
-                log(TransferDirection.UPLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+                rememberDigest(path, copied, sNow.modifiedAtEpochMillis, null)
+                log(TransferDirection.UPLOAD, path, copied.sizeBytes, copied.sha256, TransferResult.SUCCESS, null, actionStart)
                 summary = summary.copy(
                     uploadedFiles = summary.uploadedFiles + 1,
-                    uploadedBytes = summary.uploadedBytes + bytes.size,
+                    uploadedBytes = summary.uploadedBytes + copied.sizeBytes,
                 )
                 return true
             } catch (e: CancellationException) {
@@ -873,18 +868,18 @@ class TwoWaySyncEngine(
             }
             val actionStart = clock.now()
             observer.onFileStarted(path, tNow.sizeBytes)
+            val tempPath = SyncPaths.tempPath(path)
             try {
-                val bytes = target.read(path)
-                val hash = hasher.sha256Hex(bytes)
-                val tempPath = SyncPaths.tempPath(path)
-                source.write(tempPath, bytes)
+                val copied = copyInto(target, source, path, tempPath, hasher, source.contentWitness?.kind) { read ->
+                    observer.onBytes(path, read, tNow.sizeBytes)
+                }
                 if (movedSince(source, path, sNow)) {
                     cleanupTemp(path, source)
                     log(
                         TransferDirection.CONFLICT,
                         path,
-                        bytes.size.toLong(),
-                        hash,
+                        copied.sizeBytes,
+                        copied.sha256,
                         TransferResult.FAILED,
                         "the source changed after this run read it; wrote nothing so neither version is lost",
                         actionStart,
@@ -895,13 +890,13 @@ class TwoWaySyncEngine(
                 stateStore.put(
                     pair.id,
                     path,
-                    FileState(true, hash, bytes.size.toLong(), null),
-                    FileState(true, hash, bytes.size.toLong(), tNow.modifiedAtEpochMillis),
+                    FileState(true, copied.sha256, copied.sizeBytes, null),
+                    FileState(true, copied.sha256, copied.sizeBytes, tNow.modifiedAtEpochMillis),
                 )
-                log(TransferDirection.DOWNLOAD, path, bytes.size.toLong(), hash, TransferResult.SUCCESS, null, actionStart)
+                log(TransferDirection.DOWNLOAD, path, copied.sizeBytes, copied.sha256, TransferResult.SUCCESS, null, actionStart)
                 summary = summary.copy(
                     downloadedFiles = summary.downloadedFiles + 1,
-                    downloadedBytes = summary.downloadedBytes + bytes.size,
+                    downloadedBytes = summary.downloadedBytes + copied.sizeBytes,
                 )
                 return true
             } catch (e: CancellationException) {

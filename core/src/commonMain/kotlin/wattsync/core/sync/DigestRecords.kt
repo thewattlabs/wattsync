@@ -38,6 +38,21 @@ internal object DigestRecords {
     )
 
     /**
+     * The digest a record already stands for, for a path this run never read.
+     *
+     * A record whose size and modification time still match the source's is the digest a read would produce, so the
+     * pre-filter that skips the read still has a value to write back and to log.
+     */
+    fun digestOf(record: DigestRecord): FileDigest = FileDigest(
+        sha256 = record.sha256,
+        sizeBytes = record.sizeBytes,
+        headSha256 = record.headSha256.orEmpty(),
+        tailSha256 = record.tailSha256.orEmpty(),
+        blake3Hex = record.blake3Hex,
+        sha512Hex = record.sha512Hex,
+    )
+
+    /**
      * The record for bytes that were hashed as they moved, which is the streamed copy's shape.
      *
      * Nothing here needs the content: the digest and the two slices were collected on the way past, and the provider's

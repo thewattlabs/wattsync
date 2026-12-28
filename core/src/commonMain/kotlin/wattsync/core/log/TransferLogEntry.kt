@@ -48,6 +48,14 @@ data class TransferLogEntry(
      * lines decode with `null`, which is also the value every transfer writes.
      */
     val expectedSha256: String? = null,
+    /**
+     * Why the run decided what this row says, when the decision is not visible in the rest of it.
+     *
+     * A skip states the answer it was given — `unchanged since the last upload` — so a skip nobody expected can be
+     * explained from the log rather than guessed at. Lines written before this column decode with `null`, and a `null`
+     * is left out of what is written, so a row this version writes still reads on one that predates it.
+     */
+    val reason: String? = null,
 )
 
 interface TransferLogStore {

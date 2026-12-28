@@ -389,6 +389,12 @@ These are documented behaviours, not unknown defects.
   because JSch's `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an
   offset under the share's mutex, filen's unit is the 1 MiB chunk it already transfers, and Proton Drive's is the 4 MiB
   block it already encrypts and fetches. MEGA counts as streaming once its SDK passthrough lands (#242).
+- A backup skips a file whose size and modification time still match the ones recorded beside its last successful
+  upload, without reading it. That is the incremental trade `rsync` makes by default, and it is the one this app states
+  rather than hides: a file rewritten in place to the same size with its modification time restored is not noticed by
+  the pre-filter. Everything the pre-filter cannot answer falls back to the digest, and a check at `STRUCTURE` or deeper
+  is the answer for anyone who needs the bytes compared. The skip says which of the two it was
+  (`unchanged since the last upload`, or `the digest matched the last upload`) in the log's own row.
 - A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
   than the content.
 - Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its

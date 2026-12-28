@@ -21,6 +21,7 @@ import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.metadataOrNull
 import wattsync.core.state.ChangeCursorStore
 import wattsync.core.state.DigestManifestStore
+import wattsync.core.state.DigestRecord
 import wattsync.core.state.InMemoryDigestManifestStore
 import wattsync.core.state.InMemoryChangeCursorStore
 import wattsync.core.state.PairSide
@@ -78,16 +79,18 @@ class BackupEngine(
             .groupBy { it.relativePath }
             .mapValues { (_, entries) -> entries.sortedByDescending { it.timestamp }.first() }
 
+        val sourceRecords = manifests.allForPair(pair.id)[PairSide.SOURCE].orEmpty()
+
         val page = changesSinceLastRun(pair, source)
         if (page != null) {
             debugLog.info(
                 TAG,
                 "pair ${pair.id}: applying ${page.changes.size} changes instead of scanning the source",
             )
-            return runFromChanges(pair, source, target, page, lastUploads, baselineExists, runId, startedAt)
+            return runFromChanges(pair, source, target, page, lastUploads, sourceRecords, baselineExists, runId, startedAt)
         }
 
-        return runFromScan(pair, source, target, lastUploads, baselineExists, runId, startedAt)
+        return runFromScan(pair, source, target, lastUploads, sourceRecords, baselineExists, runId, startedAt)
     }
 
     private suspend fun runFromScan(
@@ -95,6 +98,7 @@ class BackupEngine(
         source: Backend,
         target: Backend,
         lastUploads: Map<String, TransferLogEntry>,
+        sourceRecords: Map<String, DigestRecord>,
         baselineExists: Boolean,
         runId: String,
         startedAt: Instant,
@@ -128,7 +132,9 @@ class BackupEngine(
                 target = target,
                 path = file.path,
                 sourceSize = file.sizeBytes,
+                sourceModifiedAt = file.modifiedAtEpochMillis,
                 lastUpload = lastUploads[file.path],
+                sourceRecord = sourceRecords[file.path],
                 targetEntry = targetFiles[file.path],
                 runId = runId,
                 summary = summary,
@@ -182,6 +188,7 @@ class BackupEngine(
         target: Backend,
         page: ChangePage,
         lastUploads: Map<String, TransferLogEntry>,
+        sourceRecords: Map<String, DigestRecord>,
         baselineExists: Boolean,
         runId: String,
         startedAt: Instant,
@@ -226,7 +233,9 @@ class BackupEngine(
                 target = target,
                 path = path,
                 sourceSize = metadata.sizeBytes,
+                sourceModifiedAt = metadata.modifiedAtEpochMillis,
                 lastUpload = lastUploads[path],
+                sourceRecord = sourceRecords[path],
                 targetEntry = targetEntry,
                 runId = runId,
                 summary = summary,
@@ -266,13 +275,46 @@ class BackupEngine(
         target: Backend,
         path: String,
         sourceSize: Long?,
+        sourceModifiedAt: Long?,
         lastUpload: TransferLogEntry?,
+        sourceRecord: DigestRecord?,
         targetEntry: FileEntry?,
         runId: String,
         summary: BackupRunSummary,
     ): BackupRunSummary {
         val actionStart = clock.now()
         observer.onFileStarted(path, sourceSize)
+        // The cheap answer, before anything is read: a source whose own size and modification time still match what the
+        // last successful upload recorded has not been written since, so the digest on record is the one a read would
+        // produce. It is the incremental trade `rsync` makes by default — a rewrite that preserves both numbers is not
+        // noticed — and an integrity check at any depth is the answer for whoever needs the bytes compared (#245).
+        val untouched = sourceRecord != null &&
+            sourceModifiedAt != null &&
+            sourceRecord.modifiedAtEpochMillis == sourceModifiedAt &&
+            sourceRecord.sizeBytes == sourceSize &&
+            lastUpload?.plaintextSha256 == sourceRecord.sha256 &&
+            targetEntry?.sizeBytes == sourceRecord.sizeBytes
+        if (untouched) {
+            remember(
+                pair = pair,
+                path = path,
+                digest = DigestRecords.digestOf(sourceRecord),
+                sourceModifiedAtEpochMillis = sourceModifiedAt,
+                targetModifiedAtEpochMillis = targetEntry?.modifiedAtEpochMillis,
+            )
+            log(
+                pair,
+                TransferDirection.SKIP,
+                path,
+                sourceRecord.sizeBytes,
+                sourceRecord.sha256,
+                TransferResult.SUCCESS,
+                null,
+                actionStart,
+                reason = "unchanged since the last upload",
+            )
+            return summary.copy(skippedFiles = summary.skippedFiles + 1)
+        }
         // First pass: the digest, without holding the file. It is what the skip decision is made of, and on an untouched
         // tree it is the only read a run pays for a file — the same one a whole-file run paid, minus the buffer.
         val incoming = try {
@@ -292,8 +334,24 @@ class BackupEngine(
             targetEntry != null &&
             targetEntry.sizeBytes == incoming.sizeBytes
         ) {
-            remember(pair, target, path, incoming, hash, targetEntry)
-            log(pair, TransferDirection.SKIP, path, incoming.sizeBytes, hash, TransferResult.SUCCESS, null, actionStart)
+            remember(
+                pair = pair,
+                path = path,
+                digest = incoming,
+                sourceModifiedAtEpochMillis = sourceModifiedAt,
+                targetModifiedAtEpochMillis = targetEntry?.modifiedAtEpochMillis,
+            )
+            log(
+                pair,
+                TransferDirection.SKIP,
+                path,
+                incoming.sizeBytes,
+                hash,
+                TransferResult.SUCCESS,
+                null,
+                actionStart,
+                reason = "the digest matched the last upload",
+            )
             return summary.copy(skippedFiles = summary.skippedFiles + 1)
         }
         val tempPath = SyncPaths.tempPath(path)
@@ -309,7 +367,13 @@ class BackupEngine(
                 observer.onBytes(path, read, sourceSize)
             }
             target.move(tempPath, path)
-            remember(pair, target, path, copied, copied.sha256, targetEntry)
+            remember(
+                pair = pair,
+                path = path,
+                digest = copied,
+                sourceModifiedAtEpochMillis = sourceModifiedAt,
+                targetModifiedAtEpochMillis = targetEntry?.modifiedAtEpochMillis,
+            )
             log(pair, TransferDirection.UPLOAD, path, copied.sizeBytes, copied.sha256, TransferResult.SUCCESS, null, actionStart)
             next.copy(
                 uploadedFiles = next.uploadedFiles + 1,
@@ -338,6 +402,7 @@ class BackupEngine(
         return try {
             var next = summary
             manifests.forget(pair.id, PairSide.TARGET, path)
+            manifests.forget(pair.id, PairSide.SOURCE, path)
             if (pair.deletionPolicy == DeletionPolicy.VERSIONED) {
                 target.move(path, Paths.join(VERSIONS_DIR, runId, path))
                 next = next.copy(versionedFiles = next.versionedFiles + 1)
@@ -372,28 +437,31 @@ class BackupEngine(
     }
 
     /**
-     * Records what the target now holds, from bytes this run already has.
+     * Records what both sides hold, from bytes this run already has.
      *
-     * Both the upload and the skip record: a skip is the run that has the digest in hand and nothing to write, and
-     * it is what heals a manifest that a log compaction or a *Clear history* emptied.
+     * Both the upload and the skip record: a skip is the run that has the digest in hand and nothing to write, and it is
+     * what heals a manifest that a log compaction or a *Clear history* emptied. The source's own record is what makes
+     * the next run cheap — its size and modification time are the two numbers the pre-filter compares before reading
+     * anything — so it is written with the source's time and the target's with the target's.
      */
     private suspend fun remember(
         pair: SyncPair,
-        target: Backend,
         path: String,
         digest: FileDigest,
-        hash: String,
-        targetEntry: FileEntry?,
+        sourceModifiedAtEpochMillis: Long?,
+        targetModifiedAtEpochMillis: Long?,
     ) {
+        manifests.record(
+            pair.id,
+            PairSide.SOURCE,
+            path,
+            DigestRecords.of(digest = digest, modifiedAtEpochMillis = sourceModifiedAtEpochMillis, clock = clock),
+        )
         manifests.record(
             pair.id,
             PairSide.TARGET,
             path,
-            DigestRecords.of(
-                digest = digest,
-                modifiedAtEpochMillis = targetEntry?.modifiedAtEpochMillis,
-                clock = clock,
-            ),
+            DigestRecords.of(digest = digest, modifiedAtEpochMillis = targetModifiedAtEpochMillis, clock = clock),
         )
     }
 
@@ -439,6 +507,7 @@ class BackupEngine(
         result: TransferResult,
         errorMessage: String?,
         since: Instant,
+        reason: String? = null,
     ) {
         val now = clock.now()
         logStore.append(
@@ -453,6 +522,7 @@ class BackupEngine(
                 result = result,
                 errorMessage = errorMessage,
                 durationMillis = (now - since).inWholeMilliseconds,
+                reason = reason,
             ),
         )
     }

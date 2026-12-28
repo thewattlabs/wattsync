@@ -6,6 +6,8 @@ import wattsync.core.mega.MegaNode
 import wattsync.core.paths.Paths
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 
 /**
  * An in-memory MEGA account.
@@ -173,6 +175,58 @@ class FakeMegaGateway : MegaGateway {
             files[target] = files.remove(source) ?: throw NotFoundException("not found: $sourcePath")
         }
         changed()
+    }
+
+    /**
+     * A file here is already in memory, so all this fake has to do is hand it over a buffer at a time.
+     *
+     * The real gateway stages to disk because the SDK writes there; the engine above it cannot tell the difference, which
+     * is the point of the interface being these two calls rather than a temporary file.
+     */
+    override suspend fun openSource(path: String): ByteSource {
+        val normalized = Paths.normalize(path)
+        val bytes = files[normalized] ?: throw NotFoundException("not found: $path")
+        return object : ByteSource {
+            private var position = 0
+
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (position >= bytes.size) return 0
+                val count = minOf(length, bytes.size - position)
+                bytes.copyInto(buffer, offset, position, position + count)
+                position += count
+                return count
+            }
+
+            override suspend fun close() {
+                position = bytes.size
+            }
+        }
+    }
+
+    override suspend fun openSink(path: String): ByteSink {
+        val normalized = Paths.normalize(path)
+        val parent = Paths.parent(normalized)
+        if (parent.isNotEmpty() && parent !in directories && files.keys.none { it.startsWith("$parent/") }) {
+            throw BackendException("missing MEGA folder: $parent")
+        }
+        val chunks = mutableListOf<ByteArray>()
+        return object : ByteSink {
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                chunks += buffer.copyOfRange(offset, offset + length)
+            }
+
+            override suspend fun flush() = Unit
+
+            override suspend fun close() {
+                files[normalized] = chunks.fold(ByteArray(0)) { whole, chunk -> whole + chunk }
+                chunks.clear()
+                changed()
+            }
+
+            override suspend fun abort() {
+                chunks.clear()
+            }
+        }
     }
 
     override suspend fun close() {

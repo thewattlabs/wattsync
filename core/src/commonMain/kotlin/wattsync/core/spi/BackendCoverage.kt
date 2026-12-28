@@ -190,7 +190,9 @@ object BackendCoverageRegistry {
         BackendCoverage(
             backend = "wattsync.core.mega.MegaBackend",
             contentWitness = ContentWitnessCoverage.Has(ProviderDigestKind.CRC64, contentDerived = true),
-            streaming = StreamingCoverage.None("whole-file today: the SDK stages to a temp file and the RAM copy is removed in #242"),
+            streaming = StreamingCoverage.Has(
+                "a disk passthrough: the SDK's transfer fills or reads a temporary file, and a stream moves it a buffer at a time",
+            ),
             measuredBy = "wattsync.core.mega.MegaBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.mega.MegaChangeFeed"),

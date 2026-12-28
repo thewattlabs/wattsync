@@ -1,5 +1,8 @@
 package wattsync.core.mega
 
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
+
 /**
  * One node in a MEGA account, addressed by its full path from the account root.
  *
@@ -64,7 +67,28 @@ interface MegaGateway {
 
     suspend fun download(path: String): ByteArray
 
+    /**
+     * The file at [path], a buffer at a time, or `null` when this gateway cannot stage one.
+     *
+     * MEGA's SDK writes a download into a file rather than into a socket, so a stream here is a *disk* passthrough: the
+     * transfer still fills a temporary file and the bytes are handed over from it, one buffer at a time. The heap holds
+     * one buffer rather than the file, which is what the registry entry claims; what it costs is free temporary space
+     * the size of the file, and `SPECS` §7 says so where a pair is described.
+     *
+     * Declining is the honest answer for a gateway that has nowhere to stage, and the engines fall back to [download].
+     */
+    suspend fun openSource(path: String): ByteSource? = null
+
     suspend fun upload(path: String, content: ByteArray)
+
+    /**
+     * The file at [path] as something the caller writes a buffer at a time, or `null` when this gateway cannot stage one.
+     *
+     * The mirror of [openSource]: the caller's bytes go into a temporary file as they arrive, and closing the sink is
+     * what uploads it — so a write holds a buffer, and a write that fails or is abandoned deletes the staged file and
+     * puts nothing in the account. `SPECS` §7's note about the temporary space applies here too.
+     */
+    suspend fun openSink(path: String): ByteSink? = null
 
     suspend fun createFolder(path: String)
 

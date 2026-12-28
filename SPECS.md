@@ -399,7 +399,7 @@ These are documented behaviours, not unknown defects.
   streams only when *both* ends can — so a local-to-local copy never buffers, and a copy whose target declines streaming
   (the vault, until #240 lands) still holds the file once, on the write side.
   `BackendCoverageRegistry` names which backend streams and which does not, and what it streams over. Local storage,
-  SAF, WebDAV, SFTP, SMB, filen and Proton Drive stream in both directions; SFTP's sink stages into a local scratch file
+  SAF, WebDAV, SFTP, SMB, filen, Proton Drive and MEGA stream in both directions; SFTP's sink stages into a local scratch file
   because JSch's `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an
   offset under the share's mutex, filen's unit is the 1 MiB chunk it already transfers, and Proton Drive's is the 4 MiB
   block it already encrypts and fetches, and MEGA's is a disk passthrough — the SDK stages through a temporary file, so

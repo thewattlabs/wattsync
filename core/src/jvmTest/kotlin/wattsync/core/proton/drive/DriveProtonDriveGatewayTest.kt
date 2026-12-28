@@ -758,6 +758,88 @@ class DriveProtonDriveGatewayTest {
         )
     }
 
+    /**
+     * The two fields a v2 place request carries beside a block's index.
+     *
+     * Proton marks them both deprecated and still answers a request that has neither, so the assertion is about what
+     * this client sends rather than what the server needs: the signature is over that block's plaintext and the token is
+     * derived from the revision's own content key, which is why a service that checks them would accept these.
+     */
+    @Test
+    fun aStreamedWriteSignsEveryBlockItAsksAPlaceFor() = runTest {
+        server.remembersWrites = true
+        val (gateway, backend) = connectedBackend()
+        val content = ByteArray(ProtonDriveUpload.BLOCK_SIZE + 5) { (it % 251).toByte() }
+
+        val sink = gateway.openSink("photos/signed.bin")
+        try {
+            sink.write(content, 0, content.size)
+        } finally {
+            sink.close()
+        }
+
+        val asked = server.requestsTo("/drive/blocks")
+            .map { Json.parseToJsonElement(it.body).jsonObject.getValue("BlockList").jsonArray }
+        assertEquals(2, asked.size, "a block is asked for when it fills, so a 4 MiB-and-a-bit file asks twice")
+        val blocks = asked.flatten().map { it.jsonObject }
+        assertEquals(
+            listOf(1, 2),
+            blocks.map { it.getValue("Index").jsonPrimitive.int },
+            "blocks are numbered from 1 as both reference clients number them",
+        )
+        for (block in blocks) {
+            assertTrue(
+                block.getValue("EncSignature").jsonPrimitive.content.isNotEmpty(),
+                "a place request carries the armored signature of the block it names",
+            )
+            assertTrue(
+                block.getValue("Verifier").jsonObject.getValue("Token").jsonPrimitive.content.isNotEmpty(),
+                "a place request carries the verifier token of the block it names",
+            )
+        }
+        assertContentEquals(content, backend.read("photos/signed.bin"))
+    }
+
+    @Test
+    fun anAbandonedCreateDeletesItsDraftAndTheNodeItMade() = runTest {
+        val (gateway, _) = connectedBackend()
+
+        val sink = gateway.openSink("photos/abandoned-node.txt")
+        sink.write("half a file".encodeToByteArray(), 0, 6)
+        sink.abort()
+
+        val deletes = server.requests.filter { it.method == "DELETE" }.map { it.path }
+        assertTrue(
+            deletes.any { Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions/[^/]+").matches(it) },
+            "an abandoned create deletes the draft revision it opened, not only its bytes: $deletes",
+        )
+        assertTrue(
+            deletes.any { Regex("/drive/v2/volumes/[^/]+/files/[^/]+$").matches(it) },
+            "and the node whose name no committed revision ever listed: $deletes",
+        )
+    }
+
+    @Test
+    fun anAbandonedReviseKeepsTheRevisionThatWasThere() = runTest {
+        val (gateway, backend) = connectedBackend()
+        val before = backend.read("photos/wattsync-report.txt")
+
+        val sink = gateway.openSink("photos/wattsync-report.txt")
+        sink.write("half a file".encodeToByteArray(), 0, 6)
+        sink.abort()
+
+        assertContentEquals(
+            before,
+            backend.read("photos/wattsync-report.txt"),
+            "an abandoned revise deletes its own draft, so the file still reads as the version it had",
+        )
+        assertEquals(
+            1,
+            server.requests.count { it.method == "DELETE" },
+            "a revise deletes the draft revision alone: the node was there before this write and stays",
+        )
+    }
+
     @Test
     fun aStreamedReadAgreesWithTheWholeFileRead() = runTest {
         val (gateway, backend) = connectedBackend()

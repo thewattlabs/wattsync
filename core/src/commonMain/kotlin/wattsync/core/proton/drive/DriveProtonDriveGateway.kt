@@ -583,6 +583,8 @@ class DriveProtonDriveGateway(
                     revisionId = answer.revisionId,
                     contentKey = created.contentKey,
                     nodeKey = nodeKey,
+                    contentKeyPacket = created.contentKeyPacket,
+                    isNew = true,
                 )
             } else {
                 val link = transport.link(shareId, existing.uid)
@@ -614,6 +616,8 @@ class DriveProtonDriveGateway(
                     revisionId = revisionId,
                     contentKey = contentKey,
                     nodeKey = nodeKey,
+                    contentKeyPacket = properties.contentKeyPacket,
+                    isNew = false,
                 )
             }
         } catch (e: Throwable) {
@@ -689,6 +693,8 @@ class DriveProtonDriveGateway(
                     revisionId = answer.revisionId,
                     contentKey = created.contentKey,
                     nodeKey = nodeKey,
+                    contentKeyPacket = created.contentKeyPacket,
+                    isNew = true,
                 ),
                 signer = signer,
                 signatureAddress = signatureAddress,
@@ -744,6 +750,8 @@ class DriveProtonDriveGateway(
                     revisionId = revisionId,
                     contentKey = contentKey,
                     nodeKey = nodeKey,
+                    contentKeyPacket = properties.contentKeyPacket,
+                    isNew = false,
                 ),
                 signer = signer,
                 signatureAddress = signatureAddress,

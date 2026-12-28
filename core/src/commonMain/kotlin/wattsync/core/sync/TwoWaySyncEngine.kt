@@ -595,7 +595,7 @@ class TwoWaySyncEngine(
                     base!!.sha256!!
                 } else {
                     try {
-                        hasher.sha256Hex(backend.read(entry.path))
+                        digestOf(backend, entry.path, hasher).sha256
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -631,7 +631,7 @@ class TwoWaySyncEngine(
             val hash = if (reusableHash(metadata.sizeBytes, metadata.modifiedAtEpochMillis, baseline)) {
                 baseline!!.sha256!!
             } else {
-                hasher.sha256Hex(backend.read(path))
+                digestOf(backend, path, hasher).sha256
             }
             return FileState(true, hash, metadata.sizeBytes, metadata.modifiedAtEpochMillis)
         }

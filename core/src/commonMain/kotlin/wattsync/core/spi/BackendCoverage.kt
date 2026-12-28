@@ -201,7 +201,9 @@ object BackendCoverageRegistry {
                 ProviderDigestKind.PROVIDER_MANIFEST,
                 contentDerived = true,
             ),
-            streaming = StreamingCoverage.None("whole-file today: per-block streaming lands in #241"),
+            streaming = StreamingCoverage.Has(
+                "4 MiB blocks one at a time: ProtonDriveContent.openStream reads, ProtonUploadSink writes",
+            ),
             measuredBy = "wattsync.core.proton.ProtonDriveBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.Has("wattsync.core.proton.drive.ProtonDriveFeed"),

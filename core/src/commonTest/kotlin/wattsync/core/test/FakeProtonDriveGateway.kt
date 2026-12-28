@@ -5,6 +5,8 @@ import wattsync.core.proton.ProtonDriveNode
 import wattsync.core.paths.Paths
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 
 /**
  * An in-memory Proton Drive account.
@@ -127,5 +129,46 @@ class FakeProtonDriveGateway : ProtonDriveGateway {
     private companion object {
         const val MODIFIED_AT = 1_700_000_000_000L
         const val UID_ROOT = "uid:root"
+    }
+
+    override suspend fun openSource(path: String): ByteSource {
+        val normalized = Paths.normalize(path)
+        val bytes = files[normalized] ?: throw BackendException("no file at $normalized")
+        return object : ByteSource {
+            private var position = 0
+
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (position >= bytes.size) return 0
+                val count = minOf(length, bytes.size - position)
+                bytes.copyInto(buffer, offset, position, position + count)
+                position += count
+                return count
+            }
+
+            override suspend fun close() {
+                position = bytes.size
+            }
+        }
+    }
+
+    override suspend fun openSink(path: String): ByteSink {
+        val normalized = Paths.normalize(path)
+        val chunks = mutableListOf<ByteArray>()
+        return object : ByteSink {
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                chunks += buffer.copyOfRange(offset, offset + length)
+            }
+
+            override suspend fun flush() = Unit
+
+            override suspend fun close() {
+                files[normalized] = chunks.fold(ByteArray(0)) { whole, chunk -> whole + chunk }
+                chunks.clear()
+            }
+
+            override suspend fun abort() {
+                chunks.clear()
+            }
+        }
     }
 }

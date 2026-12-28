@@ -10,6 +10,9 @@ import wattsync.core.spi.ProviderDigestKind
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
+import wattsync.core.spi.Streaming
 
 /**
  * The Proton Drive side of a pair, over [`ProtonDriveGateway`].
@@ -38,6 +41,20 @@ class ProtonDriveBackend(
      * has been read once would have no way to place an event in a path.
      */
     override val changeFeed: ChangeFeed? get() = gateway.changeFeed
+
+    /**
+     * Proton's blocks, moved a buffer at a time in both directions.
+     *
+     * A block is at most 4 MiB of plaintext, and a streamed copy touches one at a time: a read decrypts a block when its
+     * bytes are asked for and drops it afterwards, a write encrypts and sends one as it fills. What a caller keeps is
+     * one buffer, not the file.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource = gateway.openSource(path)
+
+        override suspend fun openSink(path: String): ByteSink = gateway.openSink(path)
+    }
 
     /**
      * The revision manifest as a witness: one metadata read per file, and no block transferred.

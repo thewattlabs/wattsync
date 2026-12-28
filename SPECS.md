@@ -397,7 +397,7 @@ These are documented behaviours, not unknown defects.
 - A file is streamed where the transport allows it, and held whole where it does not. The two passes a backup makes are
   separate decisions: the digest pass always streams when the side it reads can (`Backend.streaming`), and the copy
   streams only when *both* ends can — so a local-to-local copy never buffers, and a copy whose target declines streaming
-  (MEGA and the vault until #240 and #242 land) still holds the file once, on the write side.
+  (the vault, until #240 lands) still holds the file once, on the write side.
   `BackendCoverageRegistry` names which backend streams and which does not, and what it streams over. Local storage,
   SAF, WebDAV, SFTP, SMB, filen and Proton Drive stream in both directions; SFTP's sink stages into a local scratch file
   because JSch's `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an
@@ -405,6 +405,12 @@ These are documented behaviours, not unknown defects.
   block it already encrypts and fetches, and MEGA's is a disk passthrough — the SDK stages through a temporary file, so
   the bytes are on disk rather than on the heap, and what a MEGA transfer needs is free temporary space the size of the
   file. The vault is the one backend left that still holds a file, until #240 gives it chunks.
+- A backup skips a file whose size and modification time still match the ones recorded beside its last successful
+  upload, without reading it. That is the incremental trade `rsync` makes by default, and it is the one this app states
+  rather than hides: a file rewritten in place to the same size with its modification time restored is not noticed by
+  the pre-filter. Everything the pre-filter cannot answer falls back to the digest, and a check at `STRUCTURE` or deeper
+  is the answer for anyone who needs the bytes compared. The skip says which of the two it was
+  (`unchanged since the last upload`, or `the digest matched the last upload`) in the log's own row.
 - A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
   than the content.
 - Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its

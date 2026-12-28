@@ -403,6 +403,12 @@ These are documented behaviours, not unknown defects.
   block it already encrypts and fetches. MEGA is the one that does not yet: its SDK stages through a temporary file, but
   the gateway still holds the array, so #242 is what moves it. Until it lands, a streamed copy never needs the file in
   memory and one that touches MEGA as the target needs it once, on the write side — and the vault needs it until #240.
+- A backup skips a file whose size and modification time still match the ones recorded beside its last successful
+  upload, without reading it. That is the incremental trade `rsync` makes by default, and it is the one this app states
+  rather than hides: a file rewritten in place to the same size with its modification time restored is not noticed by
+  the pre-filter. Everything the pre-filter cannot answer falls back to the digest, and a check at `STRUCTURE` or deeper
+  is the answer for anyone who needs the bytes compared. The skip says which of the two it was
+  (`unchanged since the last upload`, or `the digest matched the last upload`) in the log's own row.
 - A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
   than the content.
 - Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its

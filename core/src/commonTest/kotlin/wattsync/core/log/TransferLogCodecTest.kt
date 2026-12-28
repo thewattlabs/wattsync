@@ -3,6 +3,8 @@ package wattsync.core.log
 import kotlin.time.Clock
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 class TransferLogCodecTest {
 
@@ -53,5 +55,61 @@ class TransferLogCodecTest {
             durationMillis = 5,
         )
         assertEquals(entry, TransferLogCodec.decode(TransferLogCodec.encode(entry)))
+    }
+
+    @Test
+    fun aLineWrittenBeforeTheReasonColumnStillDecodes() {
+        val line = """{"id":9,"syncPairId":"pair-4","timestamp":"2025-01-02T03:04:05Z",""" +
+            """"direction":"SKIP","relativePath":"a.txt","sizeBytes":3,"plaintextSha256":"aa",""" +
+            """"ciphertextSha256":null,"result":"SUCCESS","errorMessage":null,"durationMillis":1}"""
+
+        val decoded = TransferLogCodec.decode(line)
+
+        assertNull(decoded.reason, "a row that predates the column reads as one with no reason given")
+    }
+
+    @Test
+    fun aSkipStatesItsReasonAndKeepsIt() {
+        val entry = TransferLogEntry(
+            syncPairId = "pair-5",
+            timestamp = Clock.System.now(),
+            direction = TransferDirection.SKIP,
+            relativePath = "kept.bin",
+            sizeBytes = 10,
+            plaintextSha256 = "aa",
+            ciphertextSha256 = null,
+            result = TransferResult.SUCCESS,
+            errorMessage = null,
+            durationMillis = 2,
+            reason = "unchanged since the last upload",
+        )
+
+        val decoded = TransferLogCodec.decode(TransferLogCodec.encode(entry))
+
+        assertEquals("unchanged since the last upload", decoded.reason)
+        assertEquals(entry, decoded)
+    }
+
+    @Test
+    fun aRowWithNoReasonWritesNoReasonColumn() {
+        val entry = TransferLogEntry(
+            syncPairId = "pair-6",
+            timestamp = Clock.System.now(),
+            direction = TransferDirection.UPLOAD,
+            relativePath = "a.txt",
+            sizeBytes = 3,
+            plaintextSha256 = "aa",
+            ciphertextSha256 = null,
+            result = TransferResult.SUCCESS,
+            errorMessage = null,
+            durationMillis = 1,
+        )
+
+        val line = TransferLogCodec.encode(entry)
+
+        assertFalse(
+            line.contains("\"reason\""),
+            "a null reason is left out, so a row this version writes keeps the shape an older one wrote: $line",
+        )
     }
 }

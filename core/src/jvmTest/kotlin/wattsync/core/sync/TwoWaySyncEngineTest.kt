@@ -23,6 +23,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
+import wattsync.core.spi.Streaming
 
 class TwoWaySyncEngineTest {
 
@@ -371,7 +374,12 @@ class TwoWaySyncEngineTest {
         assertEquals(0, summary.conflictFiles)
     }
 
-    /** Lets another client act while this run is staging its write. */
+    /**
+     * Lets another client act while this run is staging its write.
+     *
+     * The moment a write is staged is the sink opening, or the whole-file `write` where a backend declines streaming, so
+     * both are hooked: an engine that streamed would otherwise stage past the race and never be measured against it.
+     */
     private class RacingTarget(
         private val inner: FakeBackend,
         private val race: suspend () -> Unit,
@@ -381,12 +389,29 @@ class TwoWaySyncEngineTest {
 
         override val changeFeed: ChangeFeed? get() = null
 
-        override suspend fun write(path: String, content: ByteArray) {
-            if (!raced) {
-                raced = true
-                race()
+        override val streaming: Streaming = object : Streaming {
+
+            override suspend fun openSource(path: String): ByteSource {
+                val streamed = inner.streaming ?: throw IllegalStateException("the fake backend streams")
+                return streamed.openSource(path)
             }
+
+            override suspend fun openSink(path: String): ByteSink {
+                raceOnce()
+                val streamed = inner.streaming ?: throw IllegalStateException("the fake backend streams")
+                return streamed.openSink(path)
+            }
+        }
+
+        override suspend fun write(path: String, content: ByteArray) {
+            raceOnce()
             inner.write(path, content)
+        }
+
+        private suspend fun raceOnce() {
+            if (raced) return
+            raced = true
+            race()
         }
     }
 }

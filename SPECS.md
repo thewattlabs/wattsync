@@ -272,7 +272,16 @@ they cannot reach a log line. The build presents an honest identity
 (`x-pm-appversion` from `versionName` and the commit), because Proton requires it. A check asks for the active
 revision's block hashes through `ProtonDriveGateway.contentDigest`, which resolves the link and its revision and reads
 the manifest the download path already verifies — so the witness is the same value a restore would check, and no block
-is fetched to produce it.
+is fetched to produce it. Streams are Proton's own 4 MiB blocks: a read verifies the manifest at open and then fetches,
+checks against the declared digest and decrypts one block at a time, and a write encrypts and uploads each block as it
+fills, asking for that block's place when it has one to send — so a whole-file write asks once for every block and a
+streamed one asks per block, which is the difference the conformance suite measures. The manifest digests, the plaintext
+SHA-1 and the size the attributes seal are computed from the bytes as they pass, and the node key a draft opens is
+released when it commits or is abandoned. Every place request carries the block's armored signature and its verifier
+token: the API marks both deprecated, and sending them costs nothing here because both keys are already open, so a
+service that checks them and one that ignores them see the same write. A write that fails or is abandoned deletes its
+draft revision — and for a file it created, the node with it — so nothing is listed and the blocks it had already
+uploaded are ones the next run simply uploads again.
 
 ## 8. Secrets
 
@@ -374,12 +383,12 @@ These are documented behaviours, not unknown defects.
 - A file is streamed where the transport allows it, and held whole where it does not. The two passes a backup makes are
   separate decisions: the digest pass always streams when the side it reads can (`Backend.streaming`), and the copy
   streams only when *both* ends can — so a local-to-local copy never buffers, and a copy whose target declines streaming
-  (filen, MEGA, Proton Drive and the vault until #240–#242 land) still holds the file once, on the write side.
+  (MEGA and the vault until #240 and #242 land) still holds the file once, on the write side.
   `BackendCoverageRegistry` names which backend streams and which does not, and what it streams over. Local storage,
-  SAF, WebDAV, SFTP, SMB and filen stream in both directions; SFTP's sink stages into a local scratch file because JSch's
-  `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an offset under the
-  share's mutex, and filen's unit is the 1 MiB chunk it already transfers. MEGA and Proton Drive count as streaming only
-  when their SDK and block passthrough land (#242, #241).
+  SAF, WebDAV, SFTP, SMB, filen and Proton Drive stream in both directions; SFTP's sink stages into a local scratch file
+  because JSch's `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an
+  offset under the share's mutex, filen's unit is the 1 MiB chunk it already transfers, and Proton Drive's is the 4 MiB
+  block it already encrypts and fetches. MEGA counts as streaming once its SDK passthrough lands (#242).
 - A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
   than the content.
 - Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its

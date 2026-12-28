@@ -231,7 +231,7 @@ class ProtonUploadSink internal constructor(
             filled += take
             from += take
             remaining -= take
-            if (filled == block.size) flush()
+            if (filled == block.size) sendBlock()
         }
     }
 
@@ -241,7 +241,7 @@ class ProtonUploadSink internal constructor(
     override suspend fun close() {
         if (finished) return
         try {
-            if (filled > 0) flush()
+            if (filled > 0) sendBlock()
             commit()
         } finally {
             finish()
@@ -259,7 +259,7 @@ class ProtonUploadSink internal constructor(
         finish()
     }
 
-    private suspend fun flush() {
+    private suspend fun sendBlock() {
         val plaintext = block.copyOf(filled)
         filled = 0
         val number = digests.size + ProtonDriveUpload.FIRST_BLOCK_NUMBER

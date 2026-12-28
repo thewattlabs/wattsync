@@ -502,9 +502,9 @@ class DriveProtonDriveGateway(
         val created = source.newFile(parent.uid, name)
         val nodeKey = source.newNodeKey(parent.uid, created.identity)
         try {
-            val answer = transport.createFile(
-                shareId,
-                ProtonCreateFileDto(
+            val answer = transport.createFileDraft(
+                source.volumeId,
+                ProtonCreateFileDraftDto(
                     parentLinkId = parent.uid,
                     encryptedName = created.identity.encryptedName,
                     nameHash = source.nameHash(parent.uid, name),
@@ -568,10 +568,10 @@ class DriveProtonDriveGateway(
         val nodeKey = source.fileKey(parent.uid, link)
         try {
             val contentKey = keyring.unwrapContentKey(nodeKey, properties.contentKeyPacket)
-            val revisionId = transport.createRevision(
-                shareId,
+            val revisionId = transport.createRevisionDraft(
+                source.volumeId,
                 link.linkId,
-                ProtonCreateRevisionDto(currentRevisionId = current),
+                ProtonCreateRevisionDraftDto(currentRevisionId = current),
             )
             if (revisionId.isEmpty()) {
                 throw ProtonDriveError.Malformed(

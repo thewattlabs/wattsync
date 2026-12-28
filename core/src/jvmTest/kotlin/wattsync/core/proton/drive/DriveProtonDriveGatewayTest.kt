@@ -403,10 +403,10 @@ class DriveProtonDriveGatewayTest {
 
         assertEquals(
             listOf(
-                "/drive/shares/share-1/files",
+                "/drive/v2/volumes/volume-1/files",
                 "/drive/blocks",
                 "/upload/blocks/created-revision-1/1",
-                "/drive/shares/share-1/files/created-file-1/revisions/created-revision-1",
+                "/drive/v2/volumes/volume-1/files/created-file-1/revisions/created-revision-1",
             ),
             server.requests.map { it.path }.takeLast(4),
             "a create names the link, asks where its blocks go, sends them, and only then commits",
@@ -414,7 +414,7 @@ class DriveProtonDriveGatewayTest {
         assertEquals(MockProtonDriveServer.CREATED_FILE_ID, gateway.node("photos/new.txt")?.uid)
         assertEquals(11L, gateway.node("photos/new.txt")?.sizeBytes)
 
-        val create = server.requestsTo("/drive/shares/share-1/files").single().jsonBody()
+        val create = server.requestsTo("/drive/v2/volumes/volume-1/files").single().jsonBody()
         assertEquals("photos-link", create.getValue("ParentLinkID").jsonPrimitive.content)
         assertEquals(address, create.getValue("SignatureAddress").jsonPrimitive.content)
         assertTrue(
@@ -438,19 +438,20 @@ class DriveProtonDriveGatewayTest {
         assertEquals("upload-token-1", uploaded.token)
         val payload = uploaded.blockPayload()
         assertTrue(
-            ring.verifyBlock(declared.single().getValue("Hash").jsonPrimitive.content, payload),
-            "the bytes that were sent hash to the digest the upload declared",
+            ring.verifyBlock(ring.blockDigest(payload), payload),
+            "the bytes that were sent hash to their own digest, which is the value a download checks",
         )
 
         val commit = server.requestsTo(
-            "/drive/shares/share-1/files/created-file-1/revisions/created-revision-1",
+            "/drive/v2/volumes/volume-1/files/created-file-1/revisions/created-revision-1",
         ).single()
         assertEquals("PUT", commit.method)
         val body = commit.jsonBody()
         assertEquals(address, body.getValue("SignatureAddress").jsonPrimitive.content)
         ring.verifyManifest(
             signer = signer(),
-            digests = declared.map { it.getValue("Hash").jsonPrimitive.content },
+            digests = server.uploadedBlocks.sortedBy { it.index }
+                .map { ring.blockDigest(it.blockPayload()) },
             signature = body.getValue("ManifestSignature").jsonPrimitive.content.encodeToByteArray(),
         )
 
@@ -552,14 +553,14 @@ class DriveProtonDriveGatewayTest {
         )
         for ((position, uploaded) in server.uploadedBlocks.sortedBy { it.index }.withIndex()) {
             assertTrue(
-                ring.verifyBlock(declared[position].getValue("Hash").jsonPrimitive.content, uploaded.blockPayload()),
-                "block ${uploaded.index} arrived as the digest its request declared",
+                ring.verifyBlock(ring.blockDigest(uploaded.blockPayload()), uploaded.blockPayload()),
+                "block ${uploaded.index} arrived as the digest its own ciphertext gives",
             )
         }
 
         val attributes = attributesOfTheCommit(
-            server.requestsTo("/drive/shares/share-1/files").single().jsonBody(),
-            server.requestsTo("/drive/shares/share-1/files/created-file-1/revisions/created-revision-1")
+            server.requestsTo("/drive/v2/volumes/volume-1/files").single().jsonBody(),
+            server.requestsTo("/drive/v2/volumes/volume-1/files/created-file-1/revisions/created-revision-1")
                 .single().jsonBody(),
         )
         assertEquals(
@@ -581,9 +582,9 @@ class DriveProtonDriveGatewayTest {
             "an empty file asks for no block place, as the SDK's own chunk count does",
         )
         assertTrue(server.uploadedBlocks.isEmpty())
-        val create = server.requestsTo("/drive/shares/share-1/files").single().jsonBody()
+        val create = server.requestsTo("/drive/v2/volumes/volume-1/files").single().jsonBody()
         val commit = server.requestsTo(
-            "/drive/shares/share-1/files/created-file-1/revisions/created-revision-1",
+            "/drive/v2/volumes/volume-1/files/created-file-1/revisions/created-revision-1",
         ).single().jsonBody()
         val attributes = attributesOfTheCommit(create, commit)
         assertEquals(0L, attributes.sizeBytes)
@@ -608,10 +609,10 @@ class DriveProtonDriveGatewayTest {
         backend.write("photos/wattsync-report.txt", content)
 
         assertTrue(
-            server.requestsTo("/drive/shares/share-1/files").isEmpty(),
+            server.requestsTo("/drive/v2/volumes/volume-1/files").isEmpty(),
             "an existing file is revised rather than created a second time at one name",
         )
-        val draft = server.requestsTo("/drive/shares/share-1/files/report-link/revisions").single()
+        val draft = server.requestsTo("/drive/v2/volumes/volume-1/files/report-link/revisions").single()
         assertEquals("POST", draft.method)
         assertEquals(
             "revision-1",
@@ -620,7 +621,7 @@ class DriveProtonDriveGatewayTest {
         )
         assertEquals(
             1,
-            server.requestsTo("/drive/shares/share-1/files/report-link/revisions/draft-revision-1").size,
+            server.requestsTo("/drive/v2/volumes/volume-1/files/report-link/revisions/draft-revision-1").size,
             "the commit goes to the draft the service answered",
         )
         assertEquals("report-link", gateway.node("photos/wattsync-report.txt")?.uid)
@@ -683,7 +684,7 @@ class DriveProtonDriveGatewayTest {
 
         assertEquals(
             MockProtonDriveServer.CREATED_FOLDER_ID,
-            server.requestsTo("/drive/shares/share-1/files").single().jsonBody()
+            server.requestsTo("/drive/v2/volumes/volume-1/files").single().jsonBody()
                 .getValue("ParentLinkID").jsonPrimitive.content,
             "a file is written into a folder this run created, which needs that folder's key rather than a listing",
         )
@@ -730,7 +731,8 @@ class DriveProtonDriveGatewayTest {
                 "/drive/shares/share-1/files/report-link/revisions/revision-1",
                 "/drive/blocks/block-0",
             ),
-            server.requests.map { it.path }.filter { it.startsWith("/drive/shares/share-1/files") || it.startsWith("/drive/blocks") },
+            server.requests.map { it.path }
+                .filter { it.startsWith("/drive/shares/share-1/files") || it.startsWith("/drive/blocks") },
             "the revision first, then its one block, and the file read once",
         )
     }

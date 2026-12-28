@@ -311,6 +311,28 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         method == "POST" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions").matches(path) -> buildJsonObject {
             put("Revision", buildJsonObject { put("ID", "$DRAFT_REVISION-${++draftRevisions}") })
         }
+        method == "POST" && Regex("/drive/v2/volumes/[^/]+/files").matches(path) -> {
+            val n = ++createdFiles
+            val linkId = "$CREATED_FILE-$n"
+            val revisionId = "$CREATED_REVISION-$n"
+            if (remembersWrites) {
+                storedLinks[linkId] = createdLink(linkId, FILE_TYPE, request).also { recordEvent(CREATED, it) }
+            }
+            buildJsonObject {
+                put(
+                    "File",
+                    buildJsonObject {
+                        put("ID", linkId)
+                        put("RevisionID", revisionId)
+                    },
+                )
+            }
+        }
+        method == "POST" && Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions").matches(path) -> buildJsonObject {
+            put("Revision", buildJsonObject { put("ID", "$DRAFT_REVISION-${++draftRevisions}") })
+        }
+        method == "PUT" && Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
+            committed(path, request)
         method == "PUT" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
             committed(path, request)
         method == "POST" && path == "/drive/blocks" -> uploadLinks(request)
@@ -463,8 +485,8 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     private fun committed(path: String, request: Request): JsonObject {
         if (!remembersWrites) return buildJsonObject { put("Code", 1000) }
         val segments = path.split('/')
-        val fileId = segments[5]
-        val revisionId = segments[7]
+        val fileId = segments[segments.size - 3]
+        val revisionId = segments.last()
         val body = request.jsonBody()
         val declared = declaredBlocks[revisionId].orEmpty()
         val blocks = declared.mapIndexed { position, entry ->
@@ -472,7 +494,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
                 put("Index", position)
                 put("BareURL", "$baseUrl/committed/$revisionId/${entry.first}")
                 put("Token", "committed-token-$position")
-                put("Hash", entry.second)
+                put("Hash", digestOfStoredBlock(revisionId, entry.first) ?: entry.second)
             }
         }
         val revision = buildJsonObject {
@@ -542,6 +564,20 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
     }
 
     /** A committed block's ciphertext, or `null` when this path is not one. */
+    /**
+     * The digest of a block this server stored, which is what a committed revision declares.
+     *
+     * A legacy place request says the digest beside the block; a v2 one does not, and the digest a download checks has to
+     * be the ciphertext's own either way. Reading it back from what was uploaded makes the answer the same for both
+     * generations instead of trusting whichever body arrived.
+     */
+    private fun digestOfStoredBlock(revisionId: String, index: Int): String? =
+        storedBlocks["$revisionId/$index"]?.let { bytes ->
+            java.util.Base64.getEncoder().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(bytes),
+            )
+        }
+
     private fun committedBlockFor(path: String): ByteArray? {
         if (!path.startsWith("/committed/")) return null
         val rest = path.removePrefix("/committed/")
@@ -554,6 +590,11 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         ?.index
 
     private fun route(path: String, query: Map<String, String>): JsonObject? = when {
+        Regex("/drive/v2/volumes/[^/]+/links/[^/]+/revisions/[^/]+/verification").matches(path) ->
+            buildJsonObject {
+                put("VerificationCode", "dmVyaWZpY2F0aW9uLWNvZGU=")
+                put("ContentKeyPacket", "Y29udGVudC1rZXktcGFja2V0")
+            }
         path == "/drive/shares" -> buildJsonObject { put("Shares", shares()) }
         Regex("/drive/shares/[^/]+").matches(path) ->
             buildJsonObject { put("Share", fixtures.shares["Share"]!!) }

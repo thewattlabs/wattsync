@@ -79,4 +79,30 @@ tasks.named<Test>("jvmTest") {
         rootDir.toPath().resolve("crypto-core/target/debug").toString(),
     )
     systemProperty("wattsync.projectRoot", rootDir.absolutePath)
+    // The heap-ceiling test needs a JVM of its own: it proves a file larger than the heap moves through the engines, and
+    // a run that shared this task's heap would prove nothing. `heapCeilingTest` below is where it runs.
+    filter {
+        excludeTestsMatching("wattsync.core.sync.HeapCeilingTest")
+    }
+}
+
+/**
+ * The memory ceiling, as a test rather than a sentence.
+ *
+ * Capped at 256 MiB and given a 512 MiB file, every stage that held a file would run out of memory before finishing, so
+ * a green run is the epic's claim. It is a separate task because the cap is the point: sharing `jvmTest`'s heap would
+ * let a buffered stage pass on a machine with room for it.
+ */
+val heapCeilingTest = tasks.register<Test>("heapCeilingTest") {
+    group = "verification"
+    description = "Copies and fully checks a 512 MiB file in a 256 MiB heap, through the engines' streams"
+    val jvmTestCompilation = kotlin.targets.getByName("jvm").compilations.getByName("test")
+    testClassesDirs = jvmTestCompilation.output.classesDirs
+    classpath = files(jvmTestCompilation.output.allOutputs, jvmTestCompilation.runtimeDependencyFiles)
+    maxHeapSize = "256m"
+    filter {
+        includeTestsMatching("wattsync.core.sync.HeapCeilingTest")
+    }
+    systemProperty("wattsync.projectRoot", rootDir.absolutePath)
+    outputs.upToDateWhen { false }
 }

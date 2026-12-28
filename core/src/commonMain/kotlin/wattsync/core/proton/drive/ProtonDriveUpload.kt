@@ -66,14 +66,14 @@ class ProtonDriveUpload(
         val manifest = keyring.signManifest(signer, digests).decodeToString()
 
         if (digests.isNotEmpty()) {
-            val links = transport.requestBlockUpload(
-                ProtonRequestUploadDto(
+            val links = transport.requestBlockPlaces(
+                ProtonBlockPlaceRequestDto(
                     volumeId = revision.volumeId,
                     linkId = revision.linkId,
                     revisionId = revision.revisionId,
                     addressId = revision.addressId,
-                    blocks = digests.mapIndexed { position, digest ->
-                        ProtonBlockInputDto(index = position + FIRST_BLOCK_NUMBER, digest = digest)
+                    blocks = digests.mapIndexed { position, _ ->
+                        ProtonBlockPlaceDto(index = position + FIRST_BLOCK_NUMBER)
                     },
                 ),
             ).associateBy { it.index }
@@ -88,14 +88,14 @@ class ProtonDriveUpload(
             }
         }
 
-        transport.commitRevision(
-            shareId = revision.shareId,
+        transport.commitDraftRevision(
+            volumeId = revision.volumeId,
             fileId = revision.linkId,
             revisionId = revision.revisionId,
-            request = ProtonCommitRevisionDto(
+            request = ProtonCommitDraftDto(
                 manifestSignature = manifest,
-                signatureAddress = signatureAddress,
                 encryptedXattr = xattr,
+                signatureAddress = signatureAddress,
             ),
         )
         return ProtonUploadedRevision(digests, plaintext.size.toLong())

@@ -1,6 +1,7 @@
 package wattsync.core.proton
 
 import wattsync.crypto.ProtonKeyringNative
+import wattsync.crypto.Sha1Native
 
 /** [ProtonKeyring] on the Rust core, through `ProtonKeyringNative`. */
 class JniProtonKeyring : ProtonKeyring {
@@ -202,6 +203,8 @@ class JniProtonKeyring : ProtonKeyring {
         ProtonKeyringNative.fingerprint(id, handle.value)
     }
 
+    override fun contentDigestStream(): ProtonContentDigest = JniContentDigest(Sha1Native.sha1New())
+
     override fun close(handle: ProtonKeyHandle): Boolean = try {
         ProtonKeyringNative.closeHandle(id, handle.value)
     } catch (e: IllegalStateException) {
@@ -251,5 +254,17 @@ class JniProtonKeyring : ProtonKeyring {
         call()?.decodeToString() ?: throw ProtonKeyException("$what returned nothing")
     } catch (e: IllegalStateException) {
         throw ProtonKeyException(e.message ?: "$what could not be read", e)
+    }
+
+    private class JniContentDigest(private val handle: Long) : ProtonContentDigest {
+        override fun update(buffer: ByteArray, offset: Int, length: Int) {
+            Sha1Native.sha1Update(handle, buffer, offset, length)
+        }
+
+        override fun finishHex(): String = Sha1Native.sha1FinishHex(handle).decodeToString()
+
+        override fun close() {
+            Sha1Native.sha1Close(handle)
+        }
     }
 }

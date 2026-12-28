@@ -225,9 +225,32 @@ interface ProtonKeyring : AutoCloseable {
 
     fun fingerprint(handle: ProtonKeyHandle): String
 
+    /**
+     * The XAttr's plaintext SHA-1, fed a block at a time.
+     *
+     * An upload that streams its blocks never holds the file [contentDigest] wants, and the digest is only known once the
+     * last block has gone past, so the hasher is named by a handle and finished at commit.
+     */
+    fun contentDigestStream(): ProtonContentDigest
+
     fun close(handle: ProtonKeyHandle): Boolean
 
     val handleCount: Int
+
+    override fun close()
+}
+
+/**
+ * A plaintext SHA-1 that is fed as the file arrives rather than all at once.
+ *
+ * The same value [ProtonKeyring.contentDigest] answers, computed while an upload streams its blocks; [finishHex] does not
+ * consume the handle, so a failed write can still close it.
+ */
+interface ProtonContentDigest : AutoCloseable {
+    fun update(buffer: ByteArray, offset: Int, length: Int)
+
+    /** The digest so far, as the lower-case hex the XAttr declares. */
+    fun finishHex(): String
 
     override fun close()
 }

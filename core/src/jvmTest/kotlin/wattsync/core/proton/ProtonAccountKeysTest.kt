@@ -124,6 +124,9 @@ private class FakeProtonKeyring(
         plaintext: ByteArray,
     ): ByteArray = throw AssertionError("the joining never signs a block")
 
+    override fun contentDigestStream(): ProtonContentDigest =
+        throw AssertionError("the joining never digests a file")
+
     override fun verificationToken(contentKeyPacket: String, encrypted: ByteArray): ByteArray =
         throw AssertionError("the joining never makes a verification token")
 

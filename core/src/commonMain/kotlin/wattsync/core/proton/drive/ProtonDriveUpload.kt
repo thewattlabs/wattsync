@@ -1,6 +1,8 @@
 package wattsync.core.proton.drive
 
+import wattsync.core.spi.ByteSink
 import wattsync.core.proton.ProtonContentCipher
+import wattsync.core.proton.ProtonContentDigest
 import wattsync.core.proton.ProtonContentKey
 import wattsync.core.proton.ProtonExtendedAttributes
 import wattsync.core.proton.ProtonKeyHandle
@@ -102,6 +104,31 @@ class ProtonDriveUpload(
     }
 
     /**
+     * The same commit as [write], for a file that arrives a buffer at a time.
+     *
+     * The sink encrypts and uploads each 4 MiB block as it fills, so nothing holds the file: what it does hold is the
+     * digests the manifest will cover, the plaintext sizes the XAttr declares, and one running SHA-1 of the plaintext.
+     * [onFinished] is called once, whether the write committed or was abandoned — it is where the caller releases the
+     * node key it opened for this file.
+     */
+    fun openSink(
+        revision: ProtonUploadRevision,
+        signer: ProtonKeyHandle,
+        signatureAddress: String,
+        modificationTime: String,
+        onFinished: () -> Unit = {},
+    ): ByteSink = ProtonUploadSink(
+        transport = transport,
+        keyring = keyring,
+        cipher = cipher,
+        revision = revision,
+        signer = signer,
+        signatureAddress = signatureAddress,
+        modificationTime = modificationTime,
+        onFinished = onFinished,
+    )
+
+    /**
      * The plaintext, cut the way Proton cuts it.
      *
      * A copy per block rather than a slice of the caller's array, because a block is encrypted, digested and sent on its
@@ -161,3 +188,128 @@ class ProtonUploadedRevision(
     val blockDigests: List<String>,
     val sizeBytes: Long,
 )
+
+/**
+ * A file being written into a draft revision, one block at a time.
+ *
+ * The rules are [ProtonDriveUpload.write]'s, applied per block instead of to a copy of the whole file: a block is at most
+ * 4 MiB of plaintext, its digest is the base64 SHA-256 of its ciphertext, blocks are numbered from 1, and an empty file is
+ * no blocks at all — so an empty stream commits a revision with no block list and a size of 0.
+ *
+ * What it does not do yet, and #253 asks for, is delete the draft revision when a write is abandoned: `abort` drops the
+ * blocks and commits nothing, which leaves the revision a draft the service still holds. The reference client deletes it,
+ * and this will too once the transport can answer a delete.
+ */
+class ProtonUploadSink internal constructor(
+    private val transport: ProtonDriveTransport,
+    private val keyring: ProtonKeyring,
+    private val cipher: ProtonContentCipher,
+    private val revision: ProtonUploadRevision,
+    private val signer: ProtonKeyHandle,
+    private val signatureAddress: String,
+    private val modificationTime: String,
+    private val onFinished: () -> Unit,
+) : ByteSink {
+    private val block = ByteArray(ProtonDriveUpload.BLOCK_SIZE)
+    private var filled = 0
+    private val digest: ProtonContentDigest = keyring.contentDigestStream()
+    private val digests = mutableListOf<String>()
+    private val sizes = mutableListOf<Long>()
+    private var total = 0L
+    private var finished = false
+
+    override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+        require(!finished) { "the sink for revision ${revision.revisionId} is closed" }
+        require(offset >= 0 && length >= 0 && offset + length <= buffer.size) {
+            "a write of $length bytes at $offset does not fit a buffer of ${buffer.size}"
+        }
+        var from = offset
+        var remaining = length
+        while (remaining > 0) {
+            val take = minOf(remaining, block.size - filled)
+            buffer.copyInto(block, filled, from, from + take)
+            filled += take
+            from += take
+            remaining -= take
+            if (filled == block.size) flush()
+        }
+    }
+
+    /** A block is sent the moment it is full, so there is nothing to flush but the partial one [close] sends. */
+    override suspend fun flush() = Unit
+
+    override suspend fun close() {
+        if (finished) return
+        try {
+            if (filled > 0) flush()
+            commit()
+        } finally {
+            finish()
+        }
+    }
+
+    /**
+     * Abandon the write.
+     *
+     * Nothing is committed, so the file still reads as it did: on a create there is no active revision to read, and on a
+     * revise the previous revision is still the active one.
+     */
+    override suspend fun abort() {
+        if (finished) return
+        finish()
+    }
+
+    private suspend fun flush() {
+        val plaintext = block.copyOf(filled)
+        filled = 0
+        val number = digests.size + ProtonDriveUpload.FIRST_BLOCK_NUMBER
+        val encrypted = cipher.encryptBlock(revision.contentKey, plaintext)
+        digests += keyring.blockDigest(encrypted)
+        sizes += plaintext.size.toLong()
+        total += plaintext.size.toLong()
+        digest.update(plaintext, 0, plaintext.size)
+
+        val places = transport.requestBlockPlaces(
+            ProtonBlockPlaceRequestDto(
+                volumeId = revision.volumeId,
+                linkId = revision.linkId,
+                revisionId = revision.revisionId,
+                addressId = revision.addressId,
+                blocks = listOf(ProtonBlockPlaceDto(index = number)),
+            ),
+        )
+        val place = places.firstOrNull { it.index == number }
+            ?: throw ProtonDriveError.Malformed(
+                "the service answered ${places.size} places for the ${number}th block of revision " +
+                    "${revision.revisionId} and none of them is block $number",
+            )
+        transport.uploadBlock(place, encrypted)
+    }
+
+    private suspend fun commit() {
+        val attributes = ProtonExtendedAttributes(
+            modificationTime = modificationTime,
+            sizeBytes = total,
+            blockSizes = sizes,
+            digests = mapOf(ProtonDriveUpload.SHA1 to digest.finishHex()),
+        )
+        val xattr = keyring.encryptXattr(revision.nodeKey, signer, attributes).decodeToString()
+        val manifest = keyring.signManifest(signer, digests).decodeToString()
+        transport.commitDraftRevision(
+            volumeId = revision.volumeId,
+            fileId = revision.linkId,
+            revisionId = revision.revisionId,
+            request = ProtonCommitDraftDto(
+                manifestSignature = manifest,
+                encryptedXattr = xattr,
+                signatureAddress = signatureAddress,
+            ),
+        )
+    }
+
+    private fun finish() {
+        finished = true
+        runCatching { digest.close() }
+        onFinished()
+    }
+}

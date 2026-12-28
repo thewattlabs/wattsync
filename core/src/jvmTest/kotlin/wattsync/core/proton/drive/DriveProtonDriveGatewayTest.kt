@@ -720,6 +720,44 @@ class DriveProtonDriveGatewayTest {
     }
 
     @Test
+    fun aStreamedWriteIsReadableBack() = runTest {
+        val (gateway, backend) = connectedBackend()
+        val content = "a streamed write, in three-byte pieces".encodeToByteArray()
+
+        val sink = gateway.openSink("photos/streamed.txt")
+        try {
+            var offset = 0
+            while (offset < content.size) {
+                val length = minOf(3, content.size - offset)
+                sink.write(content, offset, length)
+                offset += length
+            }
+        } finally {
+            sink.close()
+        }
+
+        assertContentEquals(
+            content,
+            backend.read("photos/streamed.txt"),
+            "a sink that fills a block from three-byte writes commits the same file the whole-file write would",
+        )
+    }
+
+    @Test
+    fun anAbandonedStreamLeavesNoFileBehind() = runTest {
+        val (gateway, _) = connectedBackend()
+
+        val sink = gateway.openSink("photos/abandoned.txt")
+        sink.write("half a file".encodeToByteArray(), 0, 6)
+        sink.abort()
+
+        assertNull(
+            gateway.node("photos/abandoned.txt"),
+            "an abandoned create commits nothing, so the tree never learns the name",
+        )
+    }
+
+    @Test
     fun aStreamedReadAgreesWithTheWholeFileRead() = runTest {
         val (gateway, backend) = connectedBackend()
 

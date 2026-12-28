@@ -13,6 +13,7 @@ import wattsync.core.proton.ProtonKeyring
 import wattsync.core.proton.ProtonNodeIndex
 import wattsync.core.proton.ProtonPathResolver
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
 import wattsync.core.spi.ByteSource
 import wattsync.core.spi.ChangeFeed
 
@@ -522,6 +523,112 @@ class DriveProtonDriveGateway(
                     "layout are unknown",
             )
         return keyring.decryptXattr(nodeKey, encrypted.encodeToByteArray(), signer)
+    }
+
+    /**
+     * The file at [path], written a buffer at a time.
+     *
+     * A file that is there gets a new revision and a file that is not gets a link, which is the same rule the whole-file
+     * write follows; the difference is that the draft is handed back as a sink, so the caller's bytes go straight into
+     * blocks instead of into an array that holds the file. The node key opened for the draft is released by the sink when
+     * it commits or is abandoned, so it is not held beyond the write.
+     */
+    suspend fun openSink(path: String): ByteSink {
+        val resolver = resolver()
+        val source = source ?: throw BackendException("the Proton Drive gateway is not connected")
+        val normalized = Paths.normalize(path)
+        val parentPath = Paths.parent(normalized)
+        val parent = resolver.resolve(parentPath)
+            ?: throw ProtonDriveError.NotFound(
+                normalized,
+                "the folder $parentPath that holds $normalized is not in this tree",
+            )
+        val existing = resolver.resolve(normalized)
+        if (existing != null && existing.isDirectory) {
+            throw ProtonDriveError.Malformed("$normalized is a folder, so it has no content to write")
+        }
+        val name = normalized.substringAfterLast('/')
+
+        var opened: ProtonKeyHandle? = null
+        val revision = try {
+            if (existing == null) {
+                val created = source.newFile(parent.uid, name)
+                val nodeKey = source.newNodeKey(parent.uid, created.identity)
+                opened = nodeKey
+                val answer = transport.createFileDraft(
+                    source.volumeId,
+                    ProtonCreateFileDraftDto(
+                        parentLinkId = parent.uid,
+                        encryptedName = created.identity.encryptedName,
+                        nameHash = source.nameHash(parent.uid, name),
+                        mimeType = DEFAULT_MIME_TYPE,
+                        contentKeyPacket = created.contentKeyPacket,
+                        contentKeyPacketSignature = created.contentKeyPacketSignature,
+                        nodeKey = created.identity.nodeKey,
+                        nodePassphrase = created.identity.nodePassphrase,
+                        nodePassphraseSignature = created.identity.nodePassphraseSignature,
+                        signatureAddress = signatureAddress,
+                    ),
+                )
+                if (answer.linkId.isEmpty() || answer.revisionId.isEmpty()) {
+                    throw ProtonDriveError.Malformed(
+                        "the service answered no link and revision for the new file $name under ${parent.uid}",
+                    )
+                }
+                ProtonUploadRevision(
+                    shareId = shareId,
+                    volumeId = source.volumeId,
+                    addressId = source.addressId,
+                    linkId = answer.linkId,
+                    revisionId = answer.revisionId,
+                    contentKey = created.contentKey,
+                    nodeKey = nodeKey,
+                )
+            } else {
+                val link = transport.link(shareId, existing.uid)
+                val properties = link.fileProperties
+                    ?: throw ProtonDriveError.Malformed("the link ${link.linkId} carries no file properties")
+                val current = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() }
+                    ?: throw ProtonDriveError.Malformed(
+                        "the file ${link.linkId} has no active revision, so there is no version for a new one to " +
+                            "supersede",
+                    )
+                val nodeKey = source.fileKey(parent.uid, link)
+                opened = nodeKey
+                val contentKey = keyring.unwrapContentKey(nodeKey, properties.contentKeyPacket)
+                val revisionId = transport.createRevisionDraft(
+                    source.volumeId,
+                    link.linkId,
+                    ProtonCreateRevisionDraftDto(currentRevisionId = current),
+                )
+                if (revisionId.isEmpty()) {
+                    throw ProtonDriveError.Malformed(
+                        "the service answered no revision id for the new version of ${link.linkId}",
+                    )
+                }
+                ProtonUploadRevision(
+                    shareId = shareId,
+                    volumeId = source.volumeId,
+                    addressId = source.addressId,
+                    linkId = link.linkId,
+                    revisionId = revisionId,
+                    contentKey = contentKey,
+                    nodeKey = nodeKey,
+                )
+            }
+        } catch (e: Throwable) {
+            opened?.let { keyring.close(it) }
+            throw e
+        }
+
+        val held = opened
+            ?: throw ProtonDriveError.Malformed("the draft for $normalized opened no node key to seal its attributes")
+        return upload.openSink(
+            revision = revision,
+            signer = signer,
+            signatureAddress = signatureAddress,
+            modificationTime = modificationTime(),
+        ) { keyring.close(held) }
     }
 
     /**

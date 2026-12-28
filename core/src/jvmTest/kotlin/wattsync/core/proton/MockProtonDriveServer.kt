@@ -353,6 +353,16 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * and each link has an answer of its own.
      */
     /** A draft revision deleted before it committed, which leaves the file reading as it did and frees its blocks. */
+    /**
+     * The active revision body a remembered link carries.
+     *
+     * What a commit left is the only place the two ways of writing one file can be compared: the block digests it declares
+     * are the value the manifest signature covers, and the attributes are sealed per file, so a test that compares what
+     * went on the wire reads this rather than an attribute ciphertext.
+     */
+    fun activeRevisionOf(linkId: String): JsonObject? =
+        storedLinks[linkId]?.get("FileProperties")?.jsonObject?.get("ActiveRevision")?.jsonObject
+
     private fun deletedDraftRevision(path: String): JsonObject {
         if (remembersWrites) {
             val revisionId = path.substringAfterLast('/')

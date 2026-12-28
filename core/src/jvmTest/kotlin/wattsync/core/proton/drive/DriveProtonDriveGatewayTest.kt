@@ -840,6 +840,124 @@ class DriveProtonDriveGatewayTest {
         )
     }
 
+    /**
+     * A file of three blocks, streamed and then written whole, commits the same file.
+     *
+     * Both writes go to the same path so the second is a revise of the first, which is what makes the comparison mean
+     * something: a revise keeps the file's own session key, so the two writers encrypt one file with one key.
+     *
+     * The block digests are *not* comparable, and that is a property of the scheme rather than of the code: each block is
+     * sealed with a fresh nonce, so the same plaintext under the same key is a different ciphertext every time, and the
+     * digest the manifest covers is over the ciphertext. What a test can hold equal is the plaintext the attributes
+     * declare and the file a reader gets back, so that is what this asserts — and it asserts the number of place requests
+     * the two writers make, because that is the difference streaming is supposed to show.
+     */
+    @Test
+    fun aStreamedThreeBlockWriteCommitsWhatTheWholeFileWriteCommits() = runTest {
+        server.remembersWrites = true
+        val (gateway, backend) = connectedBackend()
+        val content = ByteArray(ProtonDriveUpload.BLOCK_SIZE * 2 + 7) { (it % 251).toByte() }
+
+        val sink = gateway.openSink("photos/same.bin")
+        try {
+            var offset = 0
+            while (offset < content.size) {
+                val length = minOf(ProtonDriveUpload.BLOCK_SIZE / 2, content.size - offset)
+                sink.write(content, offset, length)
+                offset += length
+            }
+        } finally {
+            sink.close()
+        }
+
+        val linkId = gateway.node("photos/same.bin")!!.uid
+
+        fun JsonObject.blockHashes(): List<String> =
+            getValue("Blocks").jsonArray.map { it.jsonObject.getValue("Hash").jsonPrimitive.content }
+
+        fun JsonObject.revisionId(): String = getValue("ID").jsonPrimitive.content
+
+        val streamed = server.activeRevisionOf(linkId) ?: error("the streamed write committed no revision")
+        assertEquals(
+            3,
+            streamed.blockHashes().size,
+            "two blocks of 4 MiB and one of 7 bytes is three blocks",
+        )
+        assertEquals(
+            content.size.toLong(),
+            backend.metadata("photos/same.bin").sizeBytes,
+            "the size the streamed write declared is the size the tree reports",
+        )
+        assertContentEquals(content, backend.read("photos/same.bin"))
+
+        gateway.upload("photos/same.bin", content)
+
+        val held = server.activeRevisionOf(linkId) ?: error("the whole-file write committed no revision")
+        assertTrue(
+            streamed.revisionId() != held.revisionId(),
+            "the second write is a new revision of the same file rather than a reuse of the first",
+        )
+        assertEquals(
+            held.blockHashes().size,
+            streamed.blockHashes().size,
+            "the same bytes are the same number of blocks, whichever writer cut them",
+        )
+        assertEquals(
+            content.size.toLong(),
+            backend.metadata("photos/same.bin").sizeBytes,
+            "and the whole-file write declares the same size",
+        )
+        assertContentEquals(content, backend.read("photos/same.bin"))
+
+        fun asksFor(revision: JsonObject): List<List<Int>> = server.requestsTo("/drive/blocks")
+            .map { Json.parseToJsonElement(it.body).jsonObject }
+            .filter { it.getValue("RevisionID").jsonPrimitive.content == revision.revisionId() }
+            .map { body -> body.getValue("BlockList").jsonArray.map { it.jsonObject.getValue("Index").jsonPrimitive.int } }
+
+        assertEquals(
+            listOf(listOf(1), listOf(2), listOf(3)),
+            asksFor(streamed),
+            "a streamed write asks for a block's place when it has one to send, which a buffered implementation would not",
+        )
+        assertEquals(
+            listOf(listOf(1, 2, 3)),
+            asksFor(held),
+            "a write that holds the file asks once for every block it has",
+        )
+    }
+
+    /**
+     * A write that fails on its second block leaves nothing a caller can find.
+     *
+     * The first block was encrypted and accepted, so the service holds a draft and one stored block: the draft is deleted
+     * and, because the write created the node, so is the name — which is the rule #253 asks for, on the failure path
+     * rather than on a caller's `abort`.
+     */
+    @Test
+    fun aFailureInTheSecondBlockLeavesNothingListedAndNoDraft() = runTest {
+        val (gateway, _) = connectedBackend()
+        val sink = gateway.openSink("photos/failed-midway.bin")
+        val block = ByteArray(ProtonDriveUpload.BLOCK_SIZE) { (it % 97).toByte() }
+
+        try {
+            sink.write(block, 0, block.size)
+            server.failNextStatus = 400
+            assertFailsWith<BackendException> { sink.write(block, 0, block.size) }
+        } finally {
+            sink.abort()
+        }
+
+        assertNull(
+            gateway.node("photos/failed-midway.bin"),
+            "a create that failed before its commit leaves no name in the tree",
+        )
+        assertEquals(
+            2,
+            server.requests.count { it.method == "DELETE" },
+            "the draft revision is deleted, and the node the draft created with it",
+        )
+    }
+
     @Test
     fun aStreamedReadAgreesWithTheWholeFileRead() = runTest {
         val (gateway, backend) = connectedBackend()

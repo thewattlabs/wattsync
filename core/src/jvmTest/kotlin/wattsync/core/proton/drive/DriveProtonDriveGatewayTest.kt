@@ -720,6 +720,31 @@ class DriveProtonDriveGatewayTest {
     }
 
     @Test
+    fun aStreamedReadAgreesWithTheWholeFileRead() = runTest {
+        val (gateway, backend) = connectedBackend()
+
+        val whole = backend.read("photos/wattsync-report.txt")
+        val stream = gateway.openSource("photos/wattsync-report.txt")
+        val collected = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(3)
+        try {
+            while (true) {
+                val read = stream.read(buffer, 0, buffer.size)
+                if (read <= 0) break
+                collected.write(buffer, 0, read)
+            }
+        } finally {
+            stream.close()
+        }
+
+        assertContentEquals(
+            whole,
+            collected.toByteArray(),
+            "a three-byte buffer asks the stream for the file the same way a copy would, and it answers the same bytes",
+        )
+    }
+
+    @Test
     fun aDownloadDecryptsTheFileTheRevisionDescribes() = runTest {
         val (_, backend) = connectedBackend()
 

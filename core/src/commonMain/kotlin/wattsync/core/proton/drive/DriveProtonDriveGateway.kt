@@ -13,6 +13,7 @@ import wattsync.core.proton.ProtonKeyring
 import wattsync.core.proton.ProtonNodeIndex
 import wattsync.core.proton.ProtonPathResolver
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.ChangeFeed
 
 /**
@@ -102,6 +103,43 @@ class DriveProtonDriveGateway(
      * key, and (inside [ProtonDriveContent]) a block that does not hash to its digest or does not decrypt under the
      * revision's content key. A file is never handed on with a guess in place of any of them.
      */
+    /**
+     * The same file as [download], handed over a block at a time.
+     *
+     * Everything a download decides before it fetches a block is decided here in the same order — the node, the active
+     * revision, the manifest signature, the attributes — and then the blocks are fetched, checked and decrypted as the
+     * caller reads them, so nothing holds the file.
+     */
+    suspend fun openSource(path: String): ByteSource {
+        val resolver = resolver()
+        val source = source ?: throw BackendException("the Proton Drive gateway is not connected")
+        val normalized = Paths.normalize(path)
+        val node = resolver.resolve(normalized)
+            ?: throw ProtonDriveError.NotFound(normalized, "no file at $normalized")
+        if (node.isDirectory) {
+            throw ProtonDriveError.Malformed("$normalized is a folder, so it has no content to stream")
+        }
+        val parentPath = Paths.parent(normalized)
+        val parent = resolver.resolve(parentPath)
+            ?: throw ProtonDriveError.NotFound(
+                normalized,
+                "the folder $parentPath that holds $normalized is not in this tree",
+            )
+
+        val link = transport.link(shareId, node.uid)
+        val properties = link.fileProperties
+            ?: throw ProtonDriveError.Malformed("the link ${link.linkId} carries no file properties")
+        val revisionId = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() }
+            ?: throw ProtonDriveError.Malformed("the file ${link.linkId} has no active revision")
+
+        val nodeKey = source.fileKey(parent.uid, link)
+        val contentKey = keyring.unwrapContentKey(nodeKey, properties.contentKeyPacket)
+        val revision = transport.revision(shareId, link.linkId, revisionId)
+        requireManifest(revision, link.linkId)
+        val expected = attributesOf(revision, nodeKey, link.linkId)
+        return content.openStream(revision, contentKey, expected)
+    }
+
     override suspend fun download(path: String): ByteArray {
         val resolver = resolver()
         val source = source ?: throw BackendException("the Proton Drive gateway is not connected")

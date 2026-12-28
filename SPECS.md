@@ -268,9 +268,11 @@ again from its first chunk, and nothing is parked or repaired.
 
 **MEGA.** The official BSD-2-Clause C++ SDK, pinned and built by `scripts/build-mega-sdk.sh` into
 `androidApp/build/mega`, driven through `MegaApiJava`. Its download and upload both go through a temporary file rather
-than a socket, which is why it is the one backend `BackendCoverageRegistry` still calls whole-file: the bytes are staged
-on disk, but this app's gateway still hands a download back as one array and takes an upload as one (#242 is the
-passthrough that removes that copy and leaves the disk staging in place). `MegaBackend` is written against the small `MegaGateway` node
+than a socket, and that is what its streaming is: a disk passthrough. A read runs the transfer into a staged file and
+serves the bytes from it a buffer at a time; a write fills a staged file as the caller's buffers arrive and closing it is
+what uploads, so an abandoned write deletes the staging and puts nothing in the account. The heap holds one buffer
+instead of the file; what a streamed MEGA transfer needs is free temporary space the size of the file, which is the
+trade `BackendCoverageRegistry` names. `MegaBackend` is written against the small `MegaGateway` node
 interface, so path rules are measured in conformance without the SDK. Login uses the account password once and then the
 session key the SDK dumps, which is stored in Keystore. Folders other accounts share in are reachable read-only through
 `in-shares/<owner>/<folder>` and are never written. The change feed compares the account sequence number `sc`, which the
@@ -400,9 +402,9 @@ These are documented behaviours, not unknown defects.
   SAF, WebDAV, SFTP, SMB, filen and Proton Drive stream in both directions; SFTP's sink stages into a local scratch file
   because JSch's `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an
   offset under the share's mutex, filen's unit is the 1 MiB chunk it already transfers, and Proton Drive's is the 4 MiB
-  block it already encrypts and fetches. MEGA is the one that does not yet: its SDK stages through a temporary file, but
-  the gateway still holds the array, so #242 is what moves it. Until it lands, a streamed copy never needs the file in
-  memory and one that touches MEGA as the target needs it once, on the write side — and the vault needs it until #240.
+  block it already encrypts and fetches, and MEGA's is a disk passthrough — the SDK stages through a temporary file, so
+  the bytes are on disk rather than on the heap, and what a MEGA transfer needs is free temporary space the size of the
+  file. The vault is the one backend left that still holds a file, until #240 gives it chunks.
 - A check never holds the file: `FULL` hashes it as it goes past, and keeps the head and tail slices in a ring rather
   than the content.
 - Progress inside one file is reported only where the file is streamed: the pair detail names the file in flight with its
@@ -469,7 +471,7 @@ These are documented behaviours, not unknown defects.
   itself reports, so a provider that alters the stored bytes *and* its own declared digest consistently cannot be caught
   by a client with no agent on it, and the record says whether the comparison was ever cross-checked against a digest
   this app computed. Only `FULL` proves the bytes on the target hash to what was sent; it hashes a file as it goes past,
-  so what it costs is one 64 KiB buffer on a streamed side and the file itself on the two backends named above.
+  so what it costs is one 64 KiB buffer on a streamed side and the file itself only on the vault, until #240.
 - A first `FULL` pass over paths the manifest has never seen *adopts* what it finds: the record says what the target holds
   now and `crossChecked = false`, because adopting is not the same as verifying.
 - SFTP, SMB and local storage declare no witness, and filen, MEGA and Proton cannot read a partial file, so a pair on

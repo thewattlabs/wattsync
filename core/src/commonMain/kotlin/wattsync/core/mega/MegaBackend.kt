@@ -10,6 +10,9 @@ import wattsync.core.spi.ProviderDigestKind
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
+import wattsync.core.spi.Streaming
 
 /**
  * The MEGA side of a pair, over [`MegaGateway`].
@@ -128,6 +131,36 @@ class MegaBackend(
             etag = null,
             isDirectory = node.isDirectory,
         )
+    }
+
+    /**
+     * MEGA's transfers, moved a buffer at a time.
+     *
+     * The SDK downloads into a file and uploads from one, so this is a disk passthrough rather than a socket stream: the
+     * transfer itself is unchanged and what changes is who holds the bytes. A read serves them from the staged file as
+     * they are asked for, and a sink fills one, so the heap holds a buffer instead of the file and the temporary
+     * directory holds the file instead of the account's copy of it.
+     */
+    override val streaming: Streaming = object : Streaming {
+
+        override suspend fun openSource(path: String): ByteSource {
+            val normalized = Paths.normalize(path)
+            val node = requireNode(normalized)
+            if (node.isDirectory) throw BackendException("not a file: $path")
+            return session().openSource(gatewayPath(normalized))
+                ?: throw BackendException("the MEGA gateway cannot stream $path")
+        }
+
+        override suspend fun openSink(path: String): ByteSink {
+            refuseSharedWrite(path, "a write")
+            val normalized = Paths.normalize(path)
+            val parent = Paths.parent(normalized)
+            if (parent.isNotEmpty()) {
+                createDirectory(parent)
+            }
+            return session().openSink(gatewayPath(normalized))
+                ?: throw BackendException("the MEGA gateway cannot stream a write to $path")
+        }
     }
 
     override suspend fun read(path: String): ByteArray {

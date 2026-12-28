@@ -24,6 +24,10 @@ import wattsync.core.mega.megaNode
 import wattsync.core.paths.Paths
 import wattsync.core.spi.BackendException
 import wattsync.core.spi.NotFoundException
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 
 /**
  * The one piece of MEGA support that cannot be unit tested here: the translation between the
@@ -204,6 +208,121 @@ class SwigMegaGateway(
     }
 
     override suspend fun upload(path: String, content: ByteArray): Unit = withContext(Dispatchers.IO) {
+        val staged = File.createTempFile("mega-upload-", ".part", cacheDirectory)
+        try {
+            staged.writeBytes(content)
+            uploadStaged(path, staged)
+        } finally {
+            staged.delete()
+        }
+    }
+
+    /**
+     * The file at [path] as a sink the caller fills, over a temporary file on disk.
+     *
+     * MEGA's SDK uploads a file, not a stream, so the bytes have to land somewhere before the transfer starts. This is
+     * that somewhere: the caller's buffers are appended to a temporary file as they arrive, and closing the sink uploads
+     * it through the same path [upload] takes. The heap holds one buffer, and what the file costs is temporary space
+     * rather than memory — `SPECS` §7 states the trade where a pair on MEGA is described.
+     *
+     * Abandoning the sink deletes the staged file and touches nothing in the account, which is the same promise every
+     * other backend's `abort` makes.
+     */
+    override suspend fun openSink(path: String): ByteSink = withContext(Dispatchers.IO) {
+        ensureConnected()
+        val staged = File.createTempFile("mega-sink-", ".part", cacheDirectory)
+        object : ByteSink {
+            private val output = FileOutputStream(staged)
+            private var finished = false
+
+            override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+                require(!finished) { "the sink for $path is closed" }
+                withContext(Dispatchers.IO) { output.write(buffer, offset, length) }
+            }
+
+            override suspend fun flush() {
+                if (!finished) withContext(Dispatchers.IO) { output.flush() }
+            }
+
+            override suspend fun close() {
+                if (finished) return
+                finished = true
+                try {
+                    withContext(Dispatchers.IO) { output.close() }
+                    uploadStaged(path, staged)
+                } finally {
+                    staged.delete()
+                }
+            }
+
+            override suspend fun abort() {
+                if (finished) return
+                finished = true
+                runCatching { output.close() }
+                staged.delete()
+            }
+        }
+    }
+
+    /**
+     * The file at [path] as a source the caller reads, backed by a download that has already happened.
+     *
+     * The mirror of [openSink] and for the same reason: the SDK writes a download into a file, so the transfer runs
+     * here and the bytes are then served from disk a buffer at a time. A source that opens is a file that exists —
+     * an absent path and a folder are refused at open, as `Streaming` promises — and closing it removes the staged copy.
+     */
+    override suspend fun openSource(path: String): ByteSource = withContext(Dispatchers.IO) {
+        ensureConnected()
+        val normalized = Paths.normalize(path)
+        val sdk = resolve(normalized) ?: throw NotFoundException("not found: $path")
+        if (sdk.isFolder) throw BackendException("not a file: $path")
+        val staged = File.createTempFile("mega-stream-", ".part", cacheDirectory)
+        try {
+            awaitTransfer { listener ->
+                api.startDownload(
+                    sdk,
+                    staged.absolutePath,
+                    null,
+                    null,
+                    false,
+                    null,
+                    MegaTransfer.COLLISION_CHECK_ASSUMEDIFFERENT,
+                    MegaTransfer.COLLISION_RESOLUTION_OVERWRITE,
+                    listener,
+                )
+            }
+        } catch (e: Throwable) {
+            staged.delete()
+            throw e
+        }
+        object : ByteSource {
+            private val input = FileInputStream(staged)
+            private var finished = false
+
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (finished) return 0
+                return withContext(Dispatchers.IO) {
+                    val read = input.read(buffer, offset, length)
+                    if (read < 0) 0 else read
+                }
+            }
+
+            override suspend fun close() {
+                if (finished) return
+                finished = true
+                runCatching { input.close() }
+                staged.delete()
+            }
+        }
+    }
+
+    /**
+     * Uploads an already-staged file to [path].
+     *
+     * The one place an upload is started, so the whole-file write and the streamed one cannot disagree about the
+     * replacement rule, the name or the modification time.
+     */
+    private suspend fun uploadStaged(path: String, staged: File): Unit = withContext(Dispatchers.IO) {
         ensureConnected()
         val normalized = Paths.normalize(path)
         val parentPath = Paths.parent(normalized)
@@ -212,19 +331,13 @@ class SwigMegaGateway(
         resolve(normalized)?.let { existing ->
             awaitRequest(setOf(MegaError.API_ENOENT)) { listener -> api.remove(existing, listener) }
         }
-        val staged = File.createTempFile("mega-upload-", ".part", cacheDirectory)
-        try {
-            staged.writeBytes(content)
-            val options = MegaUploadOptions()
-            options.setFileName(name)
-            // The staged file is what MEGA sees, so its own mtime is the honest one; inventing a
-            // timestamp here is what the previous version got wrong by passing milliseconds.
-            options.setMtime(INVALID_CUSTOM_MOD_TIME)
-            awaitTransfer { listener ->
-                api.startUpload(staged.absolutePath, parent, null, options, listener)
-            }
-        } finally {
-            staged.delete()
+        val options = MegaUploadOptions()
+        options.setFileName(name)
+        // The staged file is what MEGA sees, so its own mtime is the honest one; inventing a
+        // timestamp here is what the previous version got wrong by passing milliseconds.
+        options.setMtime(INVALID_CUSTOM_MOD_TIME)
+        awaitTransfer { listener ->
+            api.startUpload(staged.absolutePath, parent, null, options, listener)
         }
     }
 

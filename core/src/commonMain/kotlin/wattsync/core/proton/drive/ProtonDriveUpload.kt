@@ -109,7 +109,9 @@ class ProtonDriveUpload(
      * The sink encrypts and uploads each 4 MiB block as it fills, so nothing holds the file: what it does hold is the
      * digests the manifest will cover, the plaintext sizes the XAttr declares, and one running SHA-1 of the plaintext.
      * [onFinished] is called once, whether the write committed or was abandoned — it is where the caller releases the
-     * node key it opened for this file.
+     * node key it opened for this file. [onCommitted] is called only when the service has accepted the commit, with the
+     * link and the size, which is where a caller records the file in its own tree: a commit that never happened must not
+     * leave a name behind.
      */
     fun openSink(
         revision: ProtonUploadRevision,
@@ -117,6 +119,7 @@ class ProtonDriveUpload(
         signatureAddress: String,
         modificationTime: String,
         onFinished: () -> Unit = {},
+        onCommitted: suspend (String, Long) -> Unit = { _, _ -> },
     ): ByteSink = ProtonUploadSink(
         transport = transport,
         keyring = keyring,
@@ -126,6 +129,7 @@ class ProtonDriveUpload(
         signatureAddress = signatureAddress,
         modificationTime = modificationTime,
         onFinished = onFinished,
+        onCommitted = onCommitted,
     )
 
     /**
@@ -209,6 +213,7 @@ class ProtonUploadSink internal constructor(
     private val signatureAddress: String,
     private val modificationTime: String,
     private val onFinished: () -> Unit,
+    private val onCommitted: suspend (String, Long) -> Unit,
 ) : ByteSink {
     private val block = ByteArray(ProtonDriveUpload.BLOCK_SIZE)
     private var filled = 0
@@ -305,6 +310,7 @@ class ProtonUploadSink internal constructor(
                 signatureAddress = signatureAddress,
             ),
         )
+        onCommitted(revision.linkId, total)
     }
 
     private fun finish() {

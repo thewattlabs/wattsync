@@ -628,7 +628,19 @@ class DriveProtonDriveGateway(
             signer = signer,
             signatureAddress = signatureAddress,
             modificationTime = modificationTime(),
-        ) { keyring.close(held) }
+            onFinished = { keyring.close(held) },
+            onCommitted = { linkId, size ->
+                resolver.recordCreated(
+                    ProtonDriveNode(
+                        path = normalized,
+                        isDirectory = false,
+                        sizeBytes = size,
+                        modifiedAtEpochMillis = null,
+                        uid = linkId,
+                    ),
+                )
+            },
+        )
     }
 
     /**

@@ -721,6 +721,7 @@ class DriveProtonDriveGatewayTest {
 
     @Test
     fun aStreamedWriteIsReadableBack() = runTest {
+        server.remembersWrites = true
         val (gateway, backend) = connectedBackend()
         val content = "a streamed write, in three-byte pieces".encodeToByteArray()
 

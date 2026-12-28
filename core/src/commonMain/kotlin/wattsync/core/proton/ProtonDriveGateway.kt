@@ -1,6 +1,8 @@
 package wattsync.core.proton
 
 import wattsync.core.spi.ChangeFeed
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 
 /**
  * One node in a Proton Drive account.
@@ -79,4 +81,19 @@ interface ProtonDriveGateway {
     val changeFeed: ChangeFeed? get() = null
 
     suspend fun close()
+
+    /**
+     * The file at [path], a block at a time.
+     *
+     * A gateway that answers this keeps a copy off this process's heap: every check a whole-file read makes is still
+     * made, in the same order relative to each block, but only one block is held at a time.
+     */
+    suspend fun openSource(path: String): ByteSource
+
+    /**
+     * The file at [path] as [write] would leave it, for a caller whose bytes arrive a buffer at a time.
+     *
+     * The same commit [write] makes, reached a block at a time; abandoning the sink commits nothing.
+     */
+    suspend fun openSink(path: String): ByteSink
 }

@@ -111,7 +111,7 @@ class DriveProtonDriveGateway(
      * revision, the manifest signature, the attributes — and then the blocks are fetched, checked and decrypted as the
      * caller reads them, so nothing holds the file.
      */
-    suspend fun openSource(path: String): ByteSource {
+    override suspend fun openSource(path: String): ByteSource {
         val resolver = resolver()
         val source = source ?: throw BackendException("the Proton Drive gateway is not connected")
         val normalized = Paths.normalize(path)
@@ -533,7 +533,7 @@ class DriveProtonDriveGateway(
      * blocks instead of into an array that holds the file. The node key opened for the draft is released by the sink when
      * it commits or is abandoned, so it is not held beyond the write.
      */
-    suspend fun openSink(path: String): ByteSink {
+    override suspend fun openSink(path: String): ByteSink {
         val resolver = resolver()
         val source = source ?: throw BackendException("the Proton Drive gateway is not connected")
         val normalized = Paths.normalize(path)

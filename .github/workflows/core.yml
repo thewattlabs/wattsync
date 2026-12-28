@@ -194,7 +194,18 @@ jobs:
         run: >
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g
           -Pkotlin.compiler.execution.strategy=in-process --console=plain
-          :core:jvmTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
+          :core:jvmTest :core:heapCeilingTest :androidApp:testDebugUnitTest :androidApp:lintDebug
+          :androidApp:assembleDebug
+      - name: Confirm the heap ceiling was measured under 256 MiB
+        run: |
+          set -euo pipefail
+          report=core/build/test-results/heapCeilingTest/TEST-wattsync.core.sync.HeapCeilingTest.xml
+          test -f "$report"
+          if grep -q '<skipped' "$report"; then
+            echo "the heap-ceiling test skipped itself; it is the epic's claim and cannot be optional" >&2
+            exit 1
+          fi
+          grep -o '<testcase name="[^"]*" classname="[^"]*" time="[^"]*"' "$report"
       - name: Confirm the SMB transport ran against the loopback share
         run: |
           set -euo pipefail

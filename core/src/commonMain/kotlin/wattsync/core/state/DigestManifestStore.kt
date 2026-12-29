@@ -50,6 +50,17 @@ data class VerifyCursor(
     val coveredBytes: Long,
     val totalBytes: Long,
     val startedAtEpochMillis: Long,
+    /**
+     * How far into [lastPath] the pass that wrote this cursor had read when the budget stopped it.
+     *
+     * `0` is either "stopped between files" or "was reading this file from its start"; anything else says the pass
+     * stopped inside the file. The next pass cannot carry on from here — a whole-file digest is a running hash and no
+     * digest state is kept — so it reads that file again from byte 0, finishes it whatever the budget says, and says so
+     * in the log. What the offset buys is the opposite of quiet: it is the difference between "the run covered this much
+     * of one large file" and "the run read the same bytes twice", stated where a reader can see it. Cursors written
+     * before this column decode as `0`.
+     */
+    val byteOffset: Long = 0L,
 )
 
 /**

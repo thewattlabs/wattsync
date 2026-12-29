@@ -2,6 +2,7 @@ package wattsync.core.sync
 
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import wattsync.core.hash.Hasher
 import wattsync.core.log.DebugLog
@@ -160,8 +161,10 @@ data class VerifyRunSummary(
 /**
  * How much a single pass may spend, so a deep check on a phone is something a person can run.
  *
- * Both limits are honoured between files, never inside one: a pass that stopped mid-file would have to decide
- * whether half a read counts, and the answer would be a report claiming less or more than it did.
+ * A limit is honoured between files and, on a `FULL` pass, inside one as well: a single file larger than the whole
+ * budget would otherwise make the pass unbounded, which is the case a budget exists for. Stopping inside a file does not
+ * save the bytes — the next pass has no hash to continue and reads that file from the beginning — so the pass that
+ * resumes a file finishes it whatever the budget says, and pays at most one extra read of it.
  */
 data class VerifyBudget(
     val maxBytes: Long? = null,
@@ -251,16 +254,57 @@ class VerifyEngine(
             coveredBytesTotal = totalBytes,
         )
         var lastExamined: String? = null
+        var stoppedIn: String? = null
+        var stoppedAt = 0L
         var stoppedEarly = false
 
         for (file in files) {
-            if (cursor != null && file.path <= cursor.lastPath) continue
+            // The file a stopped pass was inside is the one file this pass does not skip: it is read again from the
+            // beginning, and finished whatever the budget says, because a resumed digest has no half to continue from
+            // and abandoning it twice would read the same bytes for ever.
+            val resuming = cursor != null && file.path == cursor.lastPath && cursor.byteOffset > 0
+            if (cursor != null && file.path <= cursor.lastPath && !resuming) continue
             if (budget.exhausted(summary.bytesRead, mark.elapsedNow().inWholeMilliseconds)) {
                 stoppedEarly = true
                 break
             }
+            if (resuming) {
+                log(
+                    pair = pair,
+                    side = sideName,
+                    path = file.path,
+                    sizeBytes = cursor.byteOffset,
+                    plaintextSha256 = null,
+                    expectedSha256 = records[file.path]?.sha256,
+                    result = TransferResult.PARTIAL,
+                    error = "restarted from the beginning: a stopped check keeps no half-digest to continue, " +
+                        "so this pass reads the whole file",
+                    since = startedAt,
+                )
+            }
             val record = records[file.path]
-            val outcome = examine(pair, side, sideName, backend, depth, file, record, startedAt, summary)
+            val outcome = examine(
+                pair = pair,
+                side = side,
+                sideName = sideName,
+                backend = backend,
+                depth = depth,
+                file = file,
+                record = record,
+                startedAt = startedAt,
+                summary = summary,
+                budget = budget,
+                mark = mark,
+                finishWhateverItCosts = resuming,
+            )
+            if (outcome.outcome == null) {
+                // Stopped inside the file: no verdict, and the bytes read are not covered ones — the next pass reads
+                // them again, so counting them would make the report claim work it will repeat.
+                stoppedEarly = true
+                stoppedIn = file.path
+                stoppedAt = outcome.stoppedAtOffset
+                break
+            }
             summary = summary.withOutcome(outcome.outcome, outcome.bytesRead)
             lastExamined = file.path
         }
@@ -285,7 +329,7 @@ class VerifyEngine(
 
         if (depth == IntegrityDepth.FULL) {
             if (stoppedEarly) {
-                lastExamined?.let { path ->
+                (stoppedIn ?: lastExamined)?.let { path ->
                     manifests.putCursor(
                         pair.id,
                         side,
@@ -295,6 +339,7 @@ class VerifyEngine(
                             coveredBytes = summary.coveredBytesBefore + summary.bytesRead,
                             totalBytes = totalBytes,
                             startedAtEpochMillis = startedAt.toEpochMilliseconds(),
+                            byteOffset = stoppedAt,
                         ),
                     )
                 }
@@ -306,7 +351,26 @@ class VerifyEngine(
         return if (stoppedEarly) summary.copy(finishedFully = false) else summary
     }
 
-    private data class Examined(val outcome: VerifyOutcome, val bytesRead: Long = 0)
+    /**
+     * What examining one file produced.
+     *
+     * A null [outcome] is the file the budget stopped inside: it has no verdict, because half a file is not evidence
+     * either way, and the bytes it did read are not counted as covered — the next pass reads them again.
+     */
+    /**
+     * The budget ending a pass inside one file, raised from the byte counter and caught where the file is examined.
+     *
+     * An exception rather than a return value because the counter runs inside `digestOf`, several frames below the
+     * decision, and half a file has to stop the read rather than be noticed afterwards. It carries no stack trace
+     * because it is control flow, not a fault.
+     */
+    private class CheckStopped(val covered: Long) : RuntimeException(null, null, false, false)
+
+    private data class Examined(
+        val outcome: VerifyOutcome?,
+        val bytesRead: Long = 0,
+        val stoppedAtOffset: Long = 0,
+    )
 
     private suspend fun examine(
         pair: SyncPair,
@@ -318,13 +382,26 @@ class VerifyEngine(
         record: DigestRecord?,
         startedAt: Instant,
         summary: VerifyRunSummary,
+        budget: VerifyBudget,
+        mark: TimeMark,
+        finishWhateverItCosts: Boolean,
     ): Examined {
         observer.onFileStarted(file.path, file.sizeBytes)
         return when (depth) {
             IntegrityDepth.STRUCTURE -> Examined(structure(pair, sideName, file, record, startedAt))
             IntegrityDepth.WITNESS -> Examined(witness(pair, side, sideName, backend, file, record, startedAt))
             IntegrityDepth.SAMPLE -> sample(pair, sideName, backend, file, record, startedAt)
-            IntegrityDepth.FULL -> full(pair, sideName, backend, file, record, startedAt)
+            IntegrityDepth.FULL -> full(
+                pair = pair,
+                sideName = sideName,
+                backend = backend,
+                file = file,
+                record = record,
+                startedAt = startedAt,
+                budget = budget,
+                mark = mark,
+                finishWhateverItCosts = finishWhateverItCosts,
+            )
         }
     }
 
@@ -524,13 +601,39 @@ class VerifyEngine(
         file: FileEntry,
         record: DigestRecord?,
         startedAt: Instant,
+        budget: VerifyBudget,
+        mark: TimeMark,
+        finishWhateverItCosts: Boolean,
     ): Examined {
         // The digest is collected as the file goes past: a full check never needs the file, only its hash, and the
         // head and tail slices the record keeps are two small pieces of a buffer it is already reading.
         val checked = try {
             digestOf(backend, file.path, hasher, record?.providerDigestKind) { read ->
                 observer.onBytes(file.path, read, file.sizeBytes)
+                // A file larger than the budget would make one pass unbounded, so it stops here — except on the pass
+                // that resumed it, which finishes what it started rather than reading the same bytes a third time. The
+                // listing's size is what says there is more of the file to read: stopping on a file's last byte would be
+                // a stop between files wearing an offset, and a listing that reports no size is finished in one pass
+                // because "is there more?" cannot be answered.
+                val moreToRead = file.sizeBytes == null || read < file.sizeBytes
+                if (!finishWhateverItCosts && moreToRead && budget.exhausted(read, mark.elapsedNow().inWholeMilliseconds)) {
+                    throw CheckStopped(read)
+                }
             }
+        } catch (e: CheckStopped) {
+            log(
+                pair = pair,
+                side = sideName,
+                path = file.path,
+                sizeBytes = e.covered,
+                plaintextSha256 = null,
+                expectedSha256 = record?.sha256,
+                result = TransferResult.PARTIAL,
+                error = "stopped after ${e.covered} bytes: the next pass reads this file from the beginning, " +
+                    "because a digest has no half to continue from",
+                since = startedAt,
+            )
+            return Examined(outcome = null, stoppedAtOffset = e.covered)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NotFoundException) {

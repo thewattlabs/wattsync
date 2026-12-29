@@ -140,7 +140,12 @@ moves or deletes at any of them (`AGENTS.md` §2.7). `STRUCTURE` compares the li
 `WITNESS` compares the digest the provider itself declares with the one recorded, which costs no content bytes; `SAMPLE`
 reads the first and last 4 KiB and compares them with the head and tail digests recorded from the bytes a run wrote;
 `FULL` reads every byte and hashes it, which is the only depth that proves a target can be restored. A budget stops a
-`FULL` pass between files and a cursor resumes it on the next run. Every outcome is reported separately — matched,
+`FULL` pass, between files and — when one file is larger than the whole budget — inside one, and a cursor carries where
+it stopped: the path, and the offset reached when it was a file's middle. That offset is not a place a hash can be
+picked up from, because no digest state is kept, so the next pass reads that file again from byte 0, finishes it
+regardless of the budget, and says in the log that it restarted; the bytes of a file that was not finished are never
+counted as covered. The cost is at most one extra read of the one file that was interrupted, which is why the budget
+still bounds a pass rather than a file. Every outcome is reported separately — matched,
 size-changed, time-changed, missing, unrecorded, mismatched, unknown — because a file that could not be read is not a
 file that is absent, and a file the manifest never saw is not a file that matched.
 
@@ -368,7 +373,7 @@ that accepts Kotlin 2.5.
 | --- | --- |
 | `crypto-core` unit tests + `tests/primitives.rs` | Every primitive against published vectors: RFC 5297 SIV, vault format 8, filen v3, Proton keys/SRP/blocks/manifests |
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
-| `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops and a cursor resumes; that a witness answers with no content read |
+| `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops between files and inside one, and a cursor resumes by restarting that file and saying so; that a witness answers with no content read |
 | `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, the SMB adapter against an in-memory share, and the smbj transport itself against a loopback Samba share the job starts on an unprivileged port — `WATTSYNC_SMB_TEST_REQUIRED` makes a missing server a failure there, so the transport cannot pass by skipping |
 | `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, the counts a transfer and a check each report, the status phrase a check gets, editor round-tripping, stored-pair serialization, Android backend coverage, the scheduled check's plan and its four outcomes |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |

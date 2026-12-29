@@ -189,6 +189,13 @@ Implemented in `crypto-core`, following the published Cryptomator vault format 8
 - **Names**: RFC 5297 AES-SIV, deterministic, with the directory id as associated data; directory ids are
   `base32(sha1(siv))`; `dir.c9r`, `name.c9s`, `contents.c9r` node types; long names shortened per the format.
 - **Content**: 68-byte header plus chunked AES-256-GCM, 32 KiB chunks, AAD binding the chunk number and header nonce.
+  `crypto-core` exposes the format at that granularity — a header, then a chunk at a time — so `VaultBackend` streams a
+  pair over a vault without holding a file: a read opens the decryptor from the header and serves one decrypted chunk at
+  a time, and a write seals each chunk as its buffer fills and emits the header first, so a file the streamed path wrote
+  is one `cryptofs` reads and a `cryptofs` file is one the streamed path reads. The one-shot functions remain and are the
+  oracle: `crypto-core`'s tests assert a streamed write equals them byte for byte under the same nonces, at an empty
+  file, exactly one chunk, and three chunks plus seventeen bytes. A chunk that is out of order or lost bytes fails its
+  tag rather than reassembling into a shorter file, which is the format's own property and now the stream's.
   Content keys are random per file, so incremental logic compares plaintext hashes: the transfer log records the
   plaintext digest only, and every engine leaves the ciphertext-digest column `null`. A ciphertext digest would change
   on every re-upload of identical content and would say nothing about what a restore reads back, and comparing it
@@ -401,15 +408,14 @@ These are documented behaviours, not unknown defects.
   for a moment while another client is still writing it.
 - A file is streamed where the transport allows it, and held whole where it does not. The two passes a backup makes are
   separate decisions: the digest pass always streams when the side it reads can (`Backend.streaming`), and the copy
-  streams only when *both* ends can — so a local-to-local copy never buffers, and a copy whose target declines streaming
-  (the vault, until #240 lands) still holds the file once, on the write side.
+  streams only when *both* ends can — so a local-to-local copy never buffers.
   `BackendCoverageRegistry` names which backend streams and which does not, and what it streams over. Local storage,
-  SAF, WebDAV, SFTP, SMB, filen, Proton Drive and MEGA stream in both directions; SFTP's sink stages into a local scratch file
+  SAF, WebDAV, SFTP, SMB, filen, Proton Drive, MEGA and the vault stream in both directions; SFTP's sink stages into a local scratch file
   because JSch's `put` pulls from a stream rather than accepting a pushed one, SMB reads and writes one handle at an
   offset under the share's mutex, filen's unit is the 1 MiB chunk it already transfers, and Proton Drive's is the 4 MiB
-  block it already encrypts and fetches, and MEGA's is a disk passthrough — the SDK stages through a temporary file, so
-  the bytes are on disk rather than on the heap, and what a MEGA transfer needs is free temporary space the size of the
-  file. The vault is the one backend left that still holds a file, until #240 gives it chunks.
+  block it already encrypts and fetches, MEGA's is a disk passthrough — the SDK stages through a temporary file, so the
+  bytes are on disk rather than on the heap, and what a MEGA transfer needs is free temporary space the size of the file
+  — and the vault's is its own 32 KiB chunk.
 - A backup skips a file whose size and modification time still match the ones recorded beside its last successful
   upload, without reading it. That is the incremental trade `rsync` makes by default, and it is the one this app states
   rather than hides: a file rewritten in place to the same size with its modification time restored is not noticed by
@@ -482,7 +488,7 @@ These are documented behaviours, not unknown defects.
   itself reports, so a provider that alters the stored bytes *and* its own declared digest consistently cannot be caught
   by a client with no agent on it, and the record says whether the comparison was ever cross-checked against a digest
   this app computed. Only `FULL` proves the bytes on the target hash to what was sent; it hashes a file as it goes past,
-  so what it costs is one 64 KiB buffer on a streamed side and the file itself only on the vault, until #240.
+  so what it costs is one 64 KiB buffer plus whatever the transport stages, which `§7` names per provider.
 - A first `FULL` pass over paths the manifest has never seen *adopts* what it finds: the record says what the target holds
   now and `crossChecked = false`, because adopting is not the same as verifying.
 - SFTP, SMB and local storage declare no witness, and filen, MEGA and Proton cannot read a partial file, so a pair on

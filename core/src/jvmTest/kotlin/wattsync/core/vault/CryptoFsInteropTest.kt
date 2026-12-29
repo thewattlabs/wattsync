@@ -119,6 +119,84 @@ class CryptoFsInteropTest {
         }
     }
 
+    /**
+     * A file written through the streamed path, in several chunks, is a file `cryptofs` reads.
+     *
+     * The chunk boundary is the format's own 32 KiB, so 200 000 bytes is six chunks and 8 192 left over: a streamed write
+     * that got the header, the chunk indices or the trailing partial chunk wrong would be visible here rather than only
+     * in a round trip through our own decryptor.
+     */
+    @Test
+    fun aStreamedMultiChunkFileIsReadableByCryptoFs() = runTest {
+        val vaultDir = newVaultDir()
+        try {
+            val backend = NioLocalBackend(vaultDir)
+            val vault = VaultManager.create(backend, crypto, passphrase)
+            val vaultBackend = VaultBackend(backend, vault)
+            val content = ByteArray(200_000) { (it % 251).toByte() }
+
+            val sink = vaultBackend.streaming!!.openSink("docs/streamed.bin")
+            try {
+                var offset = 0
+                while (offset < content.size) {
+                    val length = minOf(40_960, content.size - offset)
+                    sink.write(content, offset, length)
+                    offset += length
+                }
+            } finally {
+                sink.close()
+            }
+
+            val fs = CryptoFileSystemProvider.newFileSystem(vaultDir.toPath(), cryptoFsProperties(vaultDir))
+            try {
+                val read = Files.readAllBytes(fs.getPath("/docs/streamed.bin"))
+                assertEquals(content.size, read.size)
+                assertTrue(read.contentEquals(content), "cryptofs reads what the streamed write sealed")
+            } finally {
+                fs.close()
+            }
+        } finally {
+            vaultDir.deleteRecursively()
+        }
+    }
+
+    /** And the other direction: a multi-chunk file `cryptofs` wrote, read a chunk at a time. */
+    @Test
+    fun aCryptoFsMultiChunkFileIsReadableThroughTheStreamedPath() = runTest {
+        val vaultDir = newVaultDir()
+        try {
+            createCryptoFsVault(vaultDir)
+            val content = ByteArray(150_003) { (it % 241).toByte() }
+            val fs = CryptoFileSystemProvider.newFileSystem(vaultDir.toPath(), cryptoFsProperties(vaultDir))
+            try {
+                Files.write(fs.getPath("/report.bin"), content)
+            } finally {
+                fs.close()
+            }
+
+            val backend = NioLocalBackend(vaultDir)
+            val vault = VaultManager.unlock(backend, crypto, passphrase)
+            val vaultBackend = VaultBackend(backend, vault)
+
+            val source = vaultBackend.streaming!!.openSource("report.bin")
+            val out = java.io.ByteArrayOutputStream()
+            try {
+                val buffer = ByteArray(7_919)
+                while (true) {
+                    val read = source.read(buffer, 0, buffer.size)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                }
+            } finally {
+                source.close()
+            }
+
+            assertTrue(out.toByteArray().contentEquals(content), "the streamed read is byte for byte what cryptofs wrote")
+        } finally {
+            vaultDir.deleteRecursively()
+        }
+    }
+
     @Test
     fun wrongPassphraseIsRejectedByBoth() = runTest {
         val vaultDir = newVaultDir()

@@ -1,9 +1,14 @@
 package wattsync.core.vault
 
 import kotlinx.coroutines.CancellationException
+import wattsync.core.log.DebugLog
+import wattsync.core.log.NoOpDebugLog
 import wattsync.core.paths.Paths
 import wattsync.core.spi.Backend
 import wattsync.core.spi.BackendException
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
+import wattsync.core.spi.Streaming
 import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
@@ -23,7 +28,10 @@ class VaultBackend(
     private val inner: Backend,
     private val vault: Vault,
     private val allowRepair: Boolean = false,
+    private val debugLog: DebugLog = NoOpDebugLog,
 ) : Backend {
+
+    private var notedWholeFileFallback: Boolean = false
 
     private data class ResolvedDir(val cipherPath: String, val dirId: String)
 
@@ -124,7 +132,51 @@ class VaultBackend(
         return FileMetadata(vault.plaintextSize(meta.sizeBytes), meta.modifiedAtEpochMillis, null, isDirectory = false)
     }
 
+    /**
+     * The vault's own format, a chunk at a time, over the inner backend's streams.
+     *
+     * This is the streaming the epic could not stop at the transport: a pair on a vault is only as streamed as the
+     * format is, and Cryptomator's is a 68-byte header, a content key sealed inside it, and 32 KiB chunks each bound to
+     * its index and to that header. A read decrypts one chunk at a time and never holds the file; a write seals each
+     * chunk as its buffer fills and emits the header first, so what lands on the inner backend is a file `cryptofs`
+     * reads. Nothing about the format is re-derived here — [Vault.openFileEncryptor] is the same state machine the
+     * one-shot path uses, which `crypto-core`'s tests hold byte for byte against it.
+     *
+     * `null` when the inner backend cannot stream: the whole-file path below is unchanged and correct, and a vault over
+     * a transport without streams pays the ceiling and nothing else.
+     */
+    override val streaming: Streaming? = inner.streaming?.let { innerStreaming: Streaming ->
+        object : Streaming {
+
+            override suspend fun openSource(path: String): ByteSource {
+                val normalized = Paths.normalize(path)
+                val resolved = resolveDir(Paths.parent(normalized), create = false)
+                    ?: throw NotFoundException("not found: $path")
+                val cipher = fileContentPath(resolved, Paths.name(normalized))
+                return VaultSource(vault, innerStreaming.openSource(cipher))
+            }
+
+            override suspend fun openSink(path: String): ByteSink {
+                val normalized = Paths.normalize(path)
+                val resolved = resolveDir(Paths.parent(normalized), create = true)
+                    ?: throw BackendException("cannot resolve parent of $path")
+                val name = Paths.name(normalized)
+                val encryptedName = vault.encryptName(resolved.dirId, name) + Vault.FILE_SUFFIX
+                val cipher = if (encryptedName.length > vault.shorteningThreshold) {
+                    val nodePath = Paths.join(resolved.cipherPath, vault.shortenName(encryptedName))
+                    inner.createDirectory(nodePath)
+                    inner.write(Paths.join(nodePath, Vault.INFLATED_FILE_NAME), encryptedName.encodeToByteArray())
+                    Paths.join(nodePath, Vault.CONTENTS_FILE_NAME)
+                } else {
+                    Paths.join(resolved.cipherPath, encryptedName)
+                }
+                return VaultSink(vault, innerStreaming.openSink(cipher))
+            }
+        }
+    }
+
     override suspend fun read(path: String): ByteArray {
+        noteWholeFileFallback()
         val normalized = Paths.normalize(path)
         val resolved = resolveDir(Paths.parent(normalized), create = false)
             ?: throw NotFoundException("not found: $path")
@@ -133,6 +185,7 @@ class VaultBackend(
     }
 
     override suspend fun write(path: String, content: ByteArray) {
+        noteWholeFileFallback()
         val normalized = Paths.normalize(path)
         val resolved = resolveDir(Paths.parent(normalized), create = true)
             ?: throw BackendException("cannot resolve parent of $path")
@@ -338,6 +391,22 @@ class VaultBackend(
         return Paths.join(resolved.cipherPath, nodeName)
     }
 
+    /**
+     * Says, once, that a file on this vault is being held whole — because the backend underneath cannot stream.
+     *
+     * A vault over a transport without streams is correct and slower, and the difference is worth a line in the debug log
+     * rather than a surprise in a memory profile. It is said on the first whole-file read or write rather than when the
+     * backend is built, because a backend nobody reads through owes nobody a note.
+     */
+    private suspend fun noteWholeFileFallback() {
+        if (streaming != null || notedWholeFileFallback) return
+        notedWholeFileFallback = true
+        debugLog.info(
+            TAG,
+            "the backend under this vault does not stream, so vault files are read and written whole",
+        )
+    }
+
     private fun fileContentPath(resolved: ResolvedDir, cleartextName: String): String {
         val node = nodePath(resolved, cleartextName)
         return if (Paths.name(node).endsWith(Vault.DEFLATED_SUFFIX)) {
@@ -345,5 +414,171 @@ class VaultBackend(
         } else {
             node
         }
+    }
+
+    private companion object {
+        const val TAG = "VaultBackend"
+    }
+}
+
+/**
+ * One vault file, decrypted as it is read.
+ *
+ * The header goes first and is opened into a decryptor before any ciphertext is touched, so a file shorter than a header
+ * fails at open rather than producing a plausible empty one. Chunks are then read at the format's own size and handed
+ * back a buffer at a time; the plaintext of the chunk just decrypted is what the next `read` serves, so a caller asking
+ * for 4 KiB at a time costs one decryption per chunk, not one per read.
+ */
+private class VaultSource(
+    private val vault: Vault,
+    private val inner: ByteSource,
+) : ByteSource {
+
+    private var decryptor: VaultFileDecryptor? = null
+    private var plaintext: ByteArray = ByteArray(0)
+    private var served: Int = 0
+    private var finished: Boolean = false
+    private val scratch = ByteArray(VaultCrypto.VAULT_FILE_CHUNK_CIPHERTEXT_BYTES)
+
+    override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (finished) return 0
+        if (served >= plaintext.size && !fillNextChunk()) {
+            finished = true
+            return 0
+        }
+        val count = minOf(length, plaintext.size - served)
+        plaintext.copyInto(buffer, offset, served, served + count)
+        served += count
+        return count
+    }
+
+    private suspend fun fillNextChunk(): Boolean {
+        val opened = decryptor ?: openDecryptor()
+        val read = readFully(scratch, 0, scratch.size)
+        if (read <= 0) return false
+        plaintext = opened.decryptChunk(if (read == scratch.size) scratch else scratch.copyOf(read))
+        served = 0
+        return true
+    }
+
+    private suspend fun openDecryptor(): VaultFileDecryptor {
+        val header = ByteArray(VaultCrypto.VAULT_FILE_HEADER_BYTES)
+        val read = readFully(header, 0, header.size)
+        if (read < header.size) {
+            throw BackendException("vault file shorter than its header: $read bytes")
+        }
+        val opened = vault.openFileDecryptor(header)
+        decryptor = opened
+        return opened
+    }
+
+    private suspend fun readFully(into: ByteArray, offset: Int, length: Int): Int {
+        var total = 0
+        while (total < length) {
+            val read = inner.read(into, offset + total, length - total)
+            if (read <= 0) break
+            total += read
+        }
+        return total
+    }
+
+    override suspend fun close() {
+        if (finished && decryptor == null) return
+        finished = true
+        try {
+            decryptor?.close()
+        } finally {
+            decryptor = null
+            plaintext = ByteArray(0)
+            served = 0
+            inner.close()
+        }
+    }
+}
+
+/**
+ * One vault file, encrypted as it is written.
+ *
+ * The first chunk emitted writes the header first, so an empty file still lands as a header and nothing else, which is
+ * what the one-shot path produces for an empty file. A failed or abandoned write closes the chunk state and aborts the
+ * inner sink, so a half-written ciphertext never becomes a vault file.
+ */
+private class VaultSink(
+    private val vault: Vault,
+    private val inner: ByteSink,
+) : ByteSink {
+
+    private var encryptor: VaultFileEncryptor? = null
+    private val pending = ByteArray(VaultCrypto.VAULT_FILE_CHUNK_BYTES)
+    private var filled: Int = 0
+    private var headerWritten: Boolean = false
+    private var finished: Boolean = false
+
+    override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
+        check(!finished) { "the vault sink is closed" }
+        var consumed = 0
+        while (consumed < length) {
+            val take = minOf(pending.size - filled, length - consumed)
+            buffer.copyInto(pending, filled, offset + consumed, offset + consumed + take)
+            filled += take
+            consumed += take
+            if (filled == pending.size) emitChunk()
+        }
+    }
+
+    private suspend fun emitChunk() {
+        if (filled == 0) return
+        val opened = openEncryptor()
+        val ciphertext = opened.encryptChunk(if (filled == pending.size) pending else pending.copyOf(filled))
+        inner.write(ciphertext, 0, ciphertext.size)
+        filled = 0
+    }
+
+    private suspend fun openEncryptor(): VaultFileEncryptor {
+        val opened = encryptor
+        if (opened != null) return opened
+        val fresh = vault.openFileEncryptor()
+        val header = fresh.header
+        inner.write(header, 0, header.size)
+        headerWritten = true
+        encryptor = fresh
+        return fresh
+    }
+
+    override suspend fun flush() {
+        inner.flush()
+    }
+
+    override suspend fun close() {
+        if (finished) return
+        finished = true
+        try {
+            emitChunk()
+            if (!headerWritten) openEncryptor()
+            encryptor?.close()
+            encryptor = null
+            inner.close()
+        } catch (e: Throwable) {
+            closeQuietly()
+            inner.abort()
+            throw e
+        }
+    }
+
+    override suspend fun abort() {
+        if (finished) return
+        finished = true
+        closeQuietly()
+        inner.abort()
+    }
+
+    private fun closeQuietly() {
+        try {
+            encryptor?.close()
+        } catch (e: Exception) {
+            // The sink is already being abandoned; the state is dropped either way.
+        }
+        encryptor = null
+        filled = 0
     }
 }

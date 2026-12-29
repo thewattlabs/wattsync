@@ -1174,9 +1174,10 @@ class DriveProtonDriveGatewayTest {
             "an event's path is the tree's own: relative to the pair root, no leading slash",
         )
         assertEquals(
-            "photos/wattsync-report.txt",
-            page.changes.filterIsInstance<Change.Moved>().single().from,
-            "a rename starts where the index remembers the link",
+            listOf("photos/wattsync-report.txt"),
+            page.changes.filterIsInstance<Change.Updated>().map { it.path },
+            "the metadata event names a path the index already holds, so the run reads it as a node whose metadata moved " +
+                "rather than as a node that arrived somewhere else",
         )
         assertEquals("3", feed.latestCursor(), "the newest cursor is where a first run starts")
     }

@@ -234,18 +234,18 @@ class MockProtonDriveServerTest {
     @Test
     fun aCursorTooOldToResumeAsksForAResyncInsteadOfRejecting() = runTest {
         val stale = Json.parseToJsonElement(
-            get("/drive/volumes/volume-1/events/0").bodyAsText(),
+            get("/drive/v2/volumes/volume-1/events/0").bodyAsText(),
         ).jsonObject
 
-        assertEquals(1, stale["Refresh"]!!.jsonPrimitive.int, "Refresh is how Proton says 'walk the tree again'")
+        assertEquals(true, stale["Refresh"]!!.jsonPrimitive.boolean, "Refresh is how Proton says 'walk the tree again'")
         assertEquals(0, stale["Events"]!!.jsonArray.size)
 
         val resumed = Json.parseToJsonElement(
-            get("/drive/volumes/volume-1/events/1").bodyAsText(),
+            get("/drive/v2/volumes/volume-1/events/1").bodyAsText(),
         ).jsonObject
-        assertEquals(0, resumed["Refresh"]!!.jsonPrimitive.int)
+        assertEquals(false, resumed["Refresh"]!!.jsonPrimitive.boolean)
         assertEquals(1, resumed["Events"]!!.jsonArray.size)
-        assertEquals(1, resumed["More"]!!.jsonPrimitive.int, "there is another page after this one")
+        assertEquals(true, resumed["More"]!!.jsonPrimitive.boolean, "there is another page after this one")
     }
 
     @Test
@@ -258,16 +258,20 @@ class MockProtonDriveServerTest {
     }
 
     @Test
-    fun anEventPageCarriesTheLinkItTouched() = runTest {
+    fun anEventNamesTheLinkItTouchedAndNothingAboutIt() = runTest {
         val page = Json.parseToJsonElement(
-            get("/drive/volumes/volume-1/events/1").bodyAsText(),
+            get("/drive/v2/volumes/volume-1/events/1").bodyAsText(),
         ).jsonObject
         val event = page["Events"]!!.jsonArray.single().jsonObject
+        val link = event["Link"]!!.jsonObject
 
         assertEquals(1, event["EventType"]!!.jsonPrimitive.int, "a create")
+        assertEquals("report-link", link["LinkID"]!!.jsonPrimitive.content)
+        assertEquals("photos-link", link["ParentLinkID"]!!.jsonPrimitive.content)
         assertEquals(
-            "report-link",
-            event["Link"]!!.jsonObject["LinkID"]!!.jsonPrimitive.content,
+            setOf("LinkID", "ParentLinkID", "IsShared", "IsTrashed"),
+            link.keys,
+            "a light event carries the node's ids and two flags, so the body is a request the client makes for itself",
         )
     }
 

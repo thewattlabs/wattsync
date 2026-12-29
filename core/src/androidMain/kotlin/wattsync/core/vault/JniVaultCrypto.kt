@@ -53,6 +53,55 @@ class JniVaultCrypto : VaultCrypto {
     override fun decryptFileContent(rawKey: ByteArray, ciphertext: ByteArray): ByteArray =
         call { VaultCryptoNative.decryptFileContent(rawKey, ciphertext) }
 
+    override fun openFileEncryptor(rawKey: ByteArray): VaultFileEncryptor {
+        val handle = openHandle(VaultCryptoNative.vaultEncryptorNew(rawKey))
+        return object : VaultFileEncryptor {
+            private var closed = false
+
+            override val header: ByteArray = call { VaultCryptoNative.vaultEncryptorHeader(handle) }
+
+            override fun encryptChunk(plaintext: ByteArray): ByteArray {
+                check(!closed) { "the encryptor is closed" }
+                require(plaintext.size <= VaultCrypto.VAULT_FILE_CHUNK_BYTES) {
+                    "a vault chunk carries at most ${VaultCrypto.VAULT_FILE_CHUNK_BYTES} bytes, got ${plaintext.size}"
+                }
+                return call { VaultCryptoNative.vaultEncryptorChunk(handle, plaintext) }
+            }
+
+            override fun close() {
+                if (closed) return
+                closed = true
+                VaultCryptoNative.vaultEncryptorClose(handle)
+            }
+        }
+    }
+
+    override fun openFileDecryptor(rawKey: ByteArray, header: ByteArray): VaultFileDecryptor {
+        val handle = openHandle(VaultCryptoNative.vaultDecryptorNew(rawKey, header))
+        return object : VaultFileDecryptor {
+            private var closed = false
+
+            override fun decryptChunk(chunk: ByteArray): ByteArray {
+                check(!closed) { "the decryptor is closed" }
+                return call { VaultCryptoNative.vaultDecryptorChunk(handle, chunk) }
+            }
+
+            override fun close() {
+                if (closed) return
+                closed = true
+                VaultCryptoNative.vaultDecryptorClose(handle)
+            }
+        }
+    }
+
+    /** A handle of `0` is the native side refusing the call, which for these two is a key or header it cannot use. */
+    private fun openHandle(handle: Long): Long {
+        if (handle == 0L) {
+            throw BackendException("native vault crypto refused the file's key or header")
+        }
+        return handle
+    }
+
     override fun randomBytes(length: Int): ByteArray =
         call { VaultCryptoNative.randomBytes(length) }
 }

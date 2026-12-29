@@ -217,7 +217,9 @@ object BackendCoverageRegistry {
                 "the only digest a vault side can offer covers ciphertext: the content key and header nonce are "
                     + "random per write, so its digest says nothing about the plaintext a record holds",
             ),
-            streaming = StreamingCoverage.None("whole-file today: chunk-wise encryption lands in #240"),
+            streaming = StreamingCoverage.Has(
+                "the vault format's own 32 KiB chunks: a read decrypts one at a time, a write seals each as it fills",
+            ),
             measuredBy = "wattsync.core.vault.VaultBackendConformanceTest",
             measurement = BackendMeasurement.CONFORMANCE,
             changeFeed = ChangeFeedCoverage.None(

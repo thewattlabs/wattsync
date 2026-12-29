@@ -15,7 +15,11 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import wattsync.core.log.DebugLevel
+import wattsync.core.log.InMemoryDebugLog
+import wattsync.core.spi.Streaming
 
 class VaultBackendTest {
 
@@ -35,6 +39,33 @@ class VaultBackendTest {
     @AfterTest
     fun tearDown() {
         root.deleteRecursively()
+    }
+
+    /**
+     * A vault whose transport cannot stream still works, and says so once.
+     *
+     * The streamed path is only as good as the backend underneath it: a vault over a whole-file transport holds the file,
+     * which is correct and slower, and the difference belongs in the debug log rather than in a memory profile. The note
+     * is said on the first whole-file read or write, not when the backend is built.
+     */
+    @Test
+    fun aVaultOverAWholeFileBackendSaysSoOnceAndStillWorks() = runTest {
+        val wholeFileOnly = object : Backend by inner {
+            override val streaming: Streaming? get() = null
+        }
+        val debugLog = InMemoryDebugLog()
+        val vault = VaultManager.unlock(wholeFileOnly, crypto, "test-passphrase")
+        val held = VaultBackend(wholeFileOnly, vault, debugLog = debugLog)
+
+        assertNull(held.streaming, "a vault cannot stream what its transport cannot")
+        held.write("a.txt", "first".encodeToByteArray())
+        held.read("a.txt")
+        held.write("b.txt", "second".encodeToByteArray())
+        held.read("b.txt")
+
+        assertContentEquals("second".encodeToByteArray(), held.read("b.txt"))
+        val notes = debugLog.entries(DebugLevel.DEBUG).filter { it.message.contains("does not stream") }
+        assertEquals(1, notes.size, "the note is said once, not once per file: ${notes.map { it.message }}")
     }
 
     @Test

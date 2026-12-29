@@ -46,6 +46,13 @@ class Vault(
 
     fun decryptContent(ciphertext: ByteArray): ByteArray = crypto.decryptFileContent(key(), ciphertext)
 
+    /**
+     * One file, a chunk at a time. The key is the vault's, so a chunk handle cannot outlive a closed vault.
+     */
+    fun openFileEncryptor(): VaultFileEncryptor = crypto.openFileEncryptor(key())
+
+    fun openFileDecryptor(header: ByteArray): VaultFileDecryptor = crypto.openFileDecryptor(key(), header)
+
     fun newDirId(): String {
         val bytes = crypto.randomBytes(16)
         bytes[6] = ((bytes[6].toInt() and 0x0f) or 0x40).toByte()

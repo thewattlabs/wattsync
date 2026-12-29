@@ -4,12 +4,18 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -59,6 +65,16 @@ class MockProtonDriveServerTest {
         header("Authorization", "Bearer access-token-1")
     }
 
+    private suspend fun post(
+        path: String,
+        body: String,
+    ): io.ktor.client.statement.HttpResponse = client.post("${server.baseUrl}$path") {
+        header("x-pm-appversion", appVersion)
+        header("Authorization", "Bearer access-token-1")
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
     @Test
     fun everyAnswerCarriesTheAppVersionTheClientSent() = runTest {
         get("/drive/shares")
@@ -78,31 +94,63 @@ class MockProtonDriveServerTest {
     }
 
     @Test
-    fun theTreeIsWalkedAPageAtATimeUntilAPageComesBackEmpty() = runTest {
-        val first = Json.parseToJsonElement(get("/drive/shares/share-1/folders/root-link/children?Page=0&PageSize=2&ShowAll=1").bodyAsText())
-            .jsonObject["Links"]!!.jsonArray
-        val second = Json.parseToJsonElement(get("/drive/shares/share-1/folders/root-link/children?Page=1&PageSize=2&ShowAll=1").bodyAsText())
-            .jsonObject["Links"]!!.jsonArray
-        val third = Json.parseToJsonElement(get("/drive/shares/share-1/folders/root-link/children?Page=2&PageSize=2&ShowAll=1").bodyAsText())
-            .jsonObject["Links"]!!.jsonArray
+    fun aFoldersChildrenAreAnsweredAsIdsAndTheWalkEndsWhereTheAnchorSays() = runTest {
+        val first = Json.parseToJsonElement(get("/drive/v2/volumes/volume-1/folders/root-link/children").bodyAsText())
+            .jsonObject
+        val ids = first["LinkIDs"]!!.jsonArray.map { it.jsonPrimitive.content }
 
-        assertEquals(1, first.size, "the root has one child in the fixture")
-        assertEquals("photos-link", first.single().jsonObject["LinkID"]!!.jsonPrimitive.content)
-        assertEquals(0, second.size, "the second page is what ends the walk")
-        assertEquals(0, third.size)
+        assertEquals(listOf("photos-link"), ids, "a listing names ids; the bodies come from the call below")
+        assertEquals(
+            false,
+            first["More"]!!.jsonPrimitive.boolean,
+            "the root has one child in the fixture, so that page is the last",
+        )
+        assertTrue(first["AnchorID"] is JsonNull, "no more pages means no anchor to ask from")
+    }
+
+    @Test
+    fun oneCallAnswersTheBodiesOfEveryLinkItIsAskedFor() = runTest {
+        val details = Json.parseToJsonElement(
+            post("/drive/v2/volumes/volume-1/links", """{"LinkIDs":["photos-link","report-link","gone-link"]}""")
+                .bodyAsText(),
+        ).jsonObject["Links"]!!.jsonArray.map { it.jsonObject }
+
+        assertEquals(
+            listOf("photos-link", "report-link"),
+            details.map { it["Link"]!!.jsonObject["LinkID"]!!.jsonPrimitive.content },
+            "a link the service cannot answer for is absent rather than invented",
+        )
+        val folder = details.first()
+        assertTrue(
+            folder["Folder"]!!.jsonObject["NodeHashKey"]!!.jsonPrimitive.content.startsWith("-----BEGIN PGP MESSAGE-----"),
+            "a folder's part carries the key its children's names hash under",
+        )
+        val file = details.last()
+        assertEquals(
+            "revision-1",
+            file["File"]!!.jsonObject["ActiveRevision"]!!.jsonObject["RevisionID"]!!.jsonPrimitive.content,
+            "a file's part names the revision it is current by, and no blocks with it",
+        )
+        assertTrue(
+            file["Link"]!!.jsonObject["NameHash"]!!.jsonPrimitive.content.isNotEmpty(),
+            "a name's hash travels with the link, which is what a listing is checked against",
+        )
     }
 
     @Test
     fun aLinksChildrenAreOnlyTheLinksWhoseParentItIs() = runTest {
         val photos = Json.parseToJsonElement(
-            get("/drive/shares/share-1/folders/photos-link/children?Page=0&PageSize=10").bodyAsText(),
-        ).jsonObject["Links"]!!.jsonArray
+            get("/drive/v2/volumes/volume-1/folders/photos-link/children").bodyAsText(),
+        ).jsonObject["LinkIDs"]!!.jsonArray
 
-        assertEquals(1, photos.size)
-        val child = photos.single().jsonObject
-        assertEquals("report-link", child["LinkID"]!!.jsonPrimitive.content)
-        assertEquals("photos-link", child["ParentLinkID"]!!.jsonPrimitive.content)
-        assertEquals(2, child["Type"]!!.jsonPrimitive.int, "a file, not a folder")
+        assertEquals(listOf("report-link"), photos.map { it.jsonPrimitive.content }, "the one file the folder holds")
+
+        val child = Json.parseToJsonElement(
+            post("/drive/v2/volumes/volume-1/links", """{"LinkIDs":["report-link"]}""").bodyAsText(),
+        ).jsonObject["Links"]!!.jsonArray.single().jsonObject
+
+        assertEquals("photos-link", child["Link"]!!.jsonObject["ParentLinkID"]!!.jsonPrimitive.content)
+        assertEquals(2, child["Link"]!!.jsonObject["Type"]!!.jsonPrimitive.int, "a file, not a folder")
     }
 
     @Test
@@ -225,12 +273,6 @@ class MockProtonDriveServerTest {
 
     @Test
     fun aPathNoFixtureAnswersSaysSoRatherThanAnsweringEmpty() = runTest {
-        val response = get("/drive/shares/share-1/links/does-not-exist")
-
-        assertEquals(HttpStatusCode.OK, response.status, "an unknown link is an empty Link, as the API answers")
-        val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-        assertEquals(0, body["Link"]!!.jsonObject.size)
-
         val missing = get("/drive/nowhere")
         assertEquals(HttpStatusCode.NotFound, missing.status)
         assertEquals(2001, Json.parseToJsonElement(missing.bodyAsText()).jsonObject["Code"]!!.jsonPrimitive.int)

@@ -108,49 +108,75 @@ class ProtonDriveTransport(
         get("/drive/shares/${Paths.percentEncodeSegment(shareId)}", ShareEnvelope.serializer()).share
 
     /**
-     * Every link in a folder, one page after another.
+     * The ids of a folder's children, one anchor after another.
      *
-     * Pages are requested in order and concatenated; a link that arrives twice (a folder that changed while it was being
-     * paged over can repeat one) is kept once, by `LinkID`, because the path language cannot express two nodes of the same
-     * name and a duplicate would read as one. Paging stops at the first page that is not full, and a page limit guards
-     * against a service that never ends.
+     * The newer generation lists a folder as ids and nothing else, which is why a walk is two calls here: this one, then
+     * [linkDetails] for the bodies of a page. The anchor is the last id of the page it came with, so a page is asked for
+     * from where the last one ended rather than by number — a folder that changes while it is being walked cannot make a
+     * node arrive twice or be skipped by a shift in the numbering. An id that arrives twice is kept once anyway, because
+     * the path language cannot express two nodes of the same name and a duplicate would read as one, and a page limit
+     * guards against a service that never ends.
      */
-    suspend fun links(
-        shareId: String,
-        folderId: String,
-        pageSize: Int = DEFAULT_PAGE_SIZE,
-    ): List<ProtonLinkDto> {
-        require(pageSize >= 1) { "a page holds at least one link" }
-        val links = mutableListOf<ProtonLinkDto>()
+    suspend fun children(volumeId: String, folderId: String): List<String> {
+        val ids = mutableListOf<String>()
         val seen = mutableSetOf<String>()
-        var page = 0
+        var anchor = ""
+        var pages = 0
         while (true) {
-            val body = get(
-                "/drive/shares/${Paths.percentEncodeSegment(shareId)}" +
-                    "/folders/${Paths.percentEncodeSegment(folderId)}/children" +
-                    "?Page=$page&PageSize=$pageSize&ShowAll=1",
-                LinksEnvelope.serializer(),
-            )
-            if (body.links.isEmpty()) return links
-            for (link in body.links) {
-                if (seen.add(link.linkId)) links += link
+            val suffix = "/folders/${Paths.percentEncodeSegment(folderId)}/children" +
+                if (anchor.isEmpty()) "" else "?AnchorID=${Paths.percentEncodeSegment(anchor)}"
+            val page = get(volumePath(volumeId, suffix), ProtonChildrenPageDto.serializer())
+            for (id in page.linkIds) {
+                if (seen.add(id)) ids += id
             }
-            if (body.links.size < pageSize) return links
-            page += 1
-            if (page >= MAX_PAGES) {
+            val next = page.anchorId
+            if (!page.more || next.isNullOrEmpty() || next == anchor) return ids
+            anchor = next
+            pages += 1
+            if (pages >= MAX_PAGES) {
                 throw ProtonDriveError.Malformed(
-                    "the folder $folderId answered $page full pages of links, which is not a tree that ends",
+                    "the folder $folderId answered $pages pages of child ids, which is not a tree that ends",
                 )
             }
         }
     }
 
-    /** One link. */
-    suspend fun link(shareId: String, linkId: String): ProtonLinkDto = get(
-        "/drive/shares/${Paths.percentEncodeSegment(shareId)}" +
-            "/links/${Paths.percentEncodeSegment(linkId)}",
-        LinkEnvelope.serializer(),
-    ).link
+    /**
+     * Every link in a folder, bodies and all.
+     *
+     * The two calls a walk is made of: the ids above, then this one in batches of [batchSize], because a folder of ten
+     * thousand children is one request for ten thousand bodies if the client asks that way. A body that the service does
+     * not answer for — a node deleted between the listing and the fetch — is absent from the result rather than invented,
+     * and the tree simply has one less node in it.
+     */
+    suspend fun links(
+        volumeId: String,
+        folderId: String,
+        batchSize: Int = DEFAULT_LINK_BATCH,
+    ): List<ProtonLinkDto> {
+        require(batchSize >= 1) { "a batch holds at least one link" }
+        return children(volumeId, folderId).chunked(batchSize).flatMap { batch -> linkDetails(volumeId, batch) }
+    }
+
+    /** The bodies of the links [linkIds] names, in the order the service answered them. */
+    suspend fun linkDetails(volumeId: String, linkIds: List<String>): List<ProtonLinkDto> {
+        if (linkIds.isEmpty()) return emptyList()
+        val path = volumePath(volumeId, "/links")
+        val answer = decode(
+            write(path, HttpMethod.Post, ProtonLinkIdsDto(linkIds), ProtonLinkIdsDto.serializer()),
+            LinkDetailsEnvelope.serializer(),
+            path,
+        )
+        return answer.links.map { details -> details.toLink() }
+    }
+
+    /** One link, through the same call a listing uses: one id asked for, one body back. */
+    suspend fun link(volumeId: String, linkId: String): ProtonLinkDto =
+        linkDetails(volumeId, listOf(linkId)).firstOrNull()
+            ?: throw ProtonDriveError.NotFound(
+                linkId,
+                "the link $linkId is not in volume $volumeId",
+            )
 
     /**
      * One revision, with the blocks that make it up.
@@ -550,8 +576,8 @@ class ProtonDriveTransport(
         /** How many requests one backend may have in flight, which is what Proton asks clients to cap. */
         const val DEFAULT_CONCURRENCY: Int = 4
 
-        /** The page size the service accepts; paging is measured with a smaller one. */
-        const val DEFAULT_PAGE_SIZE: Int = 100
+        /** How many link bodies one listing asks for at a time; a test measures the batching with a smaller one. */
+        const val DEFAULT_LINK_BATCH: Int = 100
 
         /** A folder that answers this many full pages is a service that never ends, not a tree. */
         const val MAX_PAGES: Int = 1000

@@ -193,7 +193,7 @@ class DriveProtonDriveGatewayTest {
         assertEquals(false, file?.isDirectory)
         assertEquals(
             1,
-            server.requests.count { it.path == "/drive/shares/share-1/folders/photos-link/children" },
+            server.requests.count { it.path == "/drive/v2/volumes/volume-1/folders/photos-link/children" },
             "a folder is read once per run, which is what the index is for",
         )
     }

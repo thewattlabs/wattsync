@@ -12,6 +12,14 @@ import kotlinx.serialization.Serializable
  * that reason: an absent field is visible as a default in a test, and a body that loses one does not fail to parse and
  * go unnoticed.
  */
+/**
+ * One link, in the shape this client works with.
+ *
+ * The legacy generation answers a link as one flat body and a change event still carries one, which is why the shape
+ * stays: it is what [wattsync.core.proton.drive.ProtonDriveFeed] reads out of an event. The newer generation splits the
+ * same node into what belongs to every link and what belongs to a file or a folder, and
+ * [ProtonLinkDetailsDto.toLink] is the one place the two are joined.
+ */
 @Serializable
 data class ProtonLinkDto(
     @SerialName("LinkID") val linkId: String = "",
@@ -135,11 +143,101 @@ data class ProtonEventDto(
     @SerialName("Data") val data: kotlinx.serialization.json.JsonObject? = null,
 )
 
+/**
+ * One page of a folder's children, as the newer generation answers it: **ids**, not bodies.
+ *
+ * [anchorId] is the last id of the page and is what the next request is addressed by, and [more] says whether there is
+ * one. That is the whole reason a walk here is two calls: the ids of a page, then the bodies of that page.
+ */
 @Serializable
-internal data class LinksEnvelope(@SerialName("Links") val links: List<ProtonLinkDto> = emptyList())
+internal data class ProtonChildrenPageDto(
+    @SerialName("LinkIDs") val linkIds: List<String> = emptyList(),
+    @SerialName("AnchorID") val anchorId: String? = null,
+    @SerialName("More") val more: Boolean = false,
+)
+
+/** One link as the newer generation returns it, split into the parts that belong to each kind of node. */
+@Serializable
+internal data class ProtonLinkDetailsDto(
+    @SerialName("Link") val link: ProtonLinkHeaderDto = ProtonLinkHeaderDto(),
+    @SerialName("File") val file: ProtonFileDetailsDto? = null,
+    @SerialName("Folder") val folder: ProtonFolderDetailsDto? = null,
+) {
+    /**
+     * The same node as [ProtonLinkDto], which is what the tree, the keyring and the feed all speak.
+     *
+     * `Size` used to be the link's own field and is now the active revision's encrypted size — a file's, not a
+     * folder's, and absent when the file has no revision, which is a draft nobody else can see. The total is the
+     * fallback rather than the first choice because it counts every revision the file ever had.
+     */
+    fun toLink(): ProtonLinkDto = ProtonLinkDto(
+        linkId = link.linkId,
+        parentLinkId = link.parentLinkId,
+        type = link.type,
+        encryptedName = link.encryptedName,
+        nameHash = link.nameHash,
+        size = file?.activeRevision?.encryptedSize ?: file?.totalEncryptedSize ?: 0,
+        state = link.state,
+        mimeType = file?.mediaType.orEmpty(),
+        createTime = link.createTime,
+        modifyTime = link.modifyTime,
+        nodeKey = link.nodeKey,
+        nodePassphrase = link.nodePassphrase,
+        nodePassphraseSignature = link.nodePassphraseSignature,
+        fileProperties = file?.let { details ->
+            ProtonFilePropertiesDto(
+                contentKeyPacket = details.contentKeyPacket,
+                contentKeyPacketSignature = details.contentKeyPacketSignature,
+                activeRevision = details.activeRevision?.let { revision ->
+                    ProtonRevisionDto(revisionId = revision.revisionId)
+                },
+            )
+        },
+        folderProperties = folder?.let { details -> ProtonFolderPropertiesDto(nodeHashKey = details.nodeHashKey) },
+    )
+}
+
+/** What every link carries, whichever kind of node it is. */
+@Serializable
+internal data class ProtonLinkHeaderDto(
+    @SerialName("LinkID") val linkId: String = "",
+    @SerialName("ParentLinkID") val parentLinkId: String = "",
+    @SerialName("Type") val type: Int = 0,
+    @SerialName("State") val state: Int = 0,
+    @SerialName("CreateTime") val createTime: Long = 0,
+    @SerialName("ModifyTime") val modifyTime: Long = 0,
+    @SerialName("Name") val encryptedName: String = "",
+    @SerialName("NameHash") val nameHash: String = "",
+    @SerialName("NodeKey") val nodeKey: String = "",
+    @SerialName("NodePassphrase") val nodePassphrase: String = "",
+    @SerialName("NodePassphraseSignature") val nodePassphraseSignature: String = "",
+)
+
+/** What a file carries: the packet its blocks are unlocked with, and the revision that is its current one. */
+@Serializable
+internal data class ProtonFileDetailsDto(
+    @SerialName("ActiveRevision") val activeRevision: ProtonActiveRevisionDto? = null,
+    @SerialName("TotalEncryptedSize") val totalEncryptedSize: Long = 0,
+    @SerialName("ContentKeyPacket") val contentKeyPacket: String = "",
+    @SerialName("ContentKeyPacketSignature") val contentKeyPacketSignature: String? = null,
+    @SerialName("MediaType") val mediaType: String? = null,
+)
+
+/** The current revision as a link names it — an id and a size, not the revision's blocks. */
+@Serializable
+internal data class ProtonActiveRevisionDto(
+    @SerialName("RevisionID") val revisionId: String = "",
+    @SerialName("EncryptedSize") val encryptedSize: Long = 0,
+)
+
+/** What a folder carries: the key its own children's names hash under. */
+@Serializable
+internal data class ProtonFolderDetailsDto(@SerialName("NodeHashKey") val nodeHashKey: String = "")
 
 @Serializable
-internal data class LinkEnvelope(@SerialName("Link") val link: ProtonLinkDto = ProtonLinkDto())
+internal data class LinkDetailsEnvelope(
+    @SerialName("Links") val links: List<ProtonLinkDetailsDto> = emptyList(),
+)
 
 @Serializable
 internal data class SharesEnvelope(@SerialName("Shares") val shares: List<ProtonShareDto> = emptyList())

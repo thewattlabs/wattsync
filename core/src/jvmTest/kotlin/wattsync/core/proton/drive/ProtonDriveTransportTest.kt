@@ -124,7 +124,7 @@ class ProtonDriveTransportTest {
         val transport = transport()
 
         transport.shares()
-        transport.link(shareId = "share-1", linkId = "root-link")
+        transport.link(volumeId = "volume-1", linkId = "root-link")
 
         assertTrue(
             server.missingAppVersion.isEmpty(),
@@ -138,7 +138,7 @@ class ProtonDriveTransportTest {
     }
 
     @Test
-    fun pagesAreConcatenatedInOrderAndALinkIsNeverCountedTwice() = runTest {
+    fun aWalkAsksForIdsByAnchorAndThenForTheBodiesOfABatch() = runTest {
         val transport = transport()
         val report = fixture("tree").getValue("Links").jsonArray
             .map { it.jsonObject }
@@ -149,7 +149,7 @@ class ProtonDriveTransportTest {
         }
         server.extraChildren += report.withLinkId("extra-2", parentId = "root-link")
 
-        val links = transport.links(shareId = "share-1", folderId = "root-link", pageSize = 2)
+        val links = transport.links(volumeId = "volume-1", folderId = "root-link", batchSize = 2)
 
         assertEquals(
             listOf("photos-link", "extra-1", "extra-2", "extra-3"),
@@ -157,10 +157,20 @@ class ProtonDriveTransportTest {
             "links arrive in the order the pages name them, and a link the server repeats is kept once",
         )
         assertEquals(
-            listOf("Page=0", "Page=1", "Page=2"),
-            server.requestsTo("/drive/shares/share-1/folders/root-link/children")
-                .map { it.query.substringBefore('&') },
-            "pages are asked for in order, and paging stops at the first page that is not full",
+            listOf(null, "extra-1", "extra-3"),
+            server.requestsTo("/drive/v2/volumes/volume-1/folders/root-link/children")
+                .map { request -> request.queryParameter("AnchorID") },
+            "a page is asked for from the last id of the one before it, and the walk ends where the service says so",
+        )
+        assertEquals(
+            listOf(
+                listOf("photos-link", "extra-1"),
+                listOf("extra-2", "extra-3"),
+            ),
+            server.requestsTo("/drive/v2/volumes/volume-1/links").map { request ->
+                request.jsonBody().getValue("LinkIDs").jsonArray.map { it.jsonPrimitive.content }
+            },
+            "the bodies of a page are one call per batch of ids rather than one call per child",
         )
     }
 
@@ -309,9 +319,9 @@ class ProtonDriveTransportTest {
             "a share key arrives locked, which is what the keyring unlocks",
         )
 
-        val root = transport.links("share-1", "root-link", pageSize = 100).single()
-        val folder = transport.link("share-1", "photos-link")
-        val file = transport.links("share-1", "photos-link", pageSize = 100).single()
+        val root = transport.links("volume-1", "root-link", batchSize = 100).single()
+        val folder = transport.link("volume-1", "photos-link")
+        val file = transport.links("volume-1", "photos-link", batchSize = 100).single()
 
         assertTrue(root.isDirectory, "the share's root is a folder")
         assertTrue(

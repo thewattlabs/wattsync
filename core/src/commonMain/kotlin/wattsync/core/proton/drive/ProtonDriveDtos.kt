@@ -148,11 +148,6 @@ internal data class SharesEnvelope(@SerialName("Shares") val shares: List<Proton
 internal data class ShareEnvelope(@SerialName("Share") val share: ProtonShareDto = ProtonShareDto())
 
 @Serializable
-internal data class RevisionsEnvelope(
-    @SerialName("Revisions") val revisions: List<ProtonRevisionDto> = emptyList(),
-)
-
-@Serializable
 internal data class RevisionEnvelope(
     @SerialName("Revision") val revision: ProtonRevisionDto = ProtonRevisionDto(),
 )
@@ -168,25 +163,11 @@ internal data class LatestEventEnvelope(@SerialName("EventID") val eventId: Stri
  * default is one the compiler refuses to leave out. Nothing here can quietly ask the service to store a link with no
  * name, no passphrase or no manifest.
  *
- * The shapes are the API's own, from the OpenAPI document `@protontech/drive-sdk` 0.25.0 ships (MIT,
- * `src/internal/apiService/driveTypes.ts`): `CreateFileDto`, `CreateFolderDto`, `CreateRevisionRequestDto`,
- * `CommitRevisionDto`, `RequestUploadInput` and `RequestUploadResponse`. `go-proton-api`'s v1 counterparts agree on
- * every field that is sent here.
+ * The shapes are the API's own, from the OpenAPI document the reference client `ProtonDriveApps/sdk` ships (MIT,
+ * `client/js/src/internal/apiService/driveTypes.ts`): `CreateFolderDto`, `CreateDraftFileRequestDto`,
+ * `CreateDraftRevisionRequestDto`, `RequestBlockUploadRequestDto` and `CommitRevisionDto`. The one legacy body left is
+ * the move, whose `MoveLinkRequestDto` both generations take unchanged.
  */
-@Serializable
-data class ProtonCreateFileDto(
-    @SerialName("ParentLinkID") val parentLinkId: String,
-    @SerialName("Name") val encryptedName: String,
-    @SerialName("Hash") val nameHash: String,
-    @SerialName("MIMEType") val mimeType: String,
-    @SerialName("ContentKeyPacket") val contentKeyPacket: String,
-    @SerialName("ContentKeyPacketSignature") val contentKeyPacketSignature: String?,
-    @SerialName("NodeKey") val nodeKey: String,
-    @SerialName("NodePassphrase") val nodePassphrase: String,
-    @SerialName("NodePassphraseSignature") val nodePassphraseSignature: String,
-    @SerialName("SignatureAddress") val signatureAddress: String?,
-)
-
 @Serializable
 data class ProtonCreateFolderDto(
     @SerialName("ParentLinkID") val parentLinkId: String,
@@ -197,19 +178,6 @@ data class ProtonCreateFolderDto(
     @SerialName("NodePassphrase") val nodePassphrase: String,
     @SerialName("NodePassphraseSignature") val nodePassphraseSignature: String,
     @SerialName("SignatureAddress") val signatureAddress: String?,
-)
-
-/**
- * A draft revision on a link that already exists.
- *
- * [currentRevisionId] is the revision the new one supersedes, which is what makes an update atomic: the service answers
- * `409` rather than letting two clients build on the same revision. `ClientUID` and `IntendedUploadSize` are left out
- * on purpose — the first is for a client resuming its own draft across restarts, which this one does not do, and the
- * second is a quota pre-check that would be a second place to keep a size.
- */
-@Serializable
-data class ProtonCreateRevisionDto(
-    @SerialName("CurrentRevisionID") val currentRevisionId: String,
 )
 
 /**
@@ -305,51 +273,6 @@ data class ProtonBlockPlaceRequestDto(
     @SerialName("RevisionID") val revisionId: String,
     @SerialName("AddressID") val addressId: String?,
     @SerialName("BlockList") val blocks: List<ProtonBlockPlaceDto>,
-)
-
-/**
- * One block of a draft revision, as an upload asks to store it.
- *
- * `Index` and the ciphertext's declared digest are what the service matches the upload against, so both are ours to
- * state rather than the service's to calculate. `EncSignature`, `Size` and `Verifier` are in the API's own words
- * deprecated — "once clients do not validate the block signature, it should also not be calculated and uploaded
- * anymore" — so nothing is invented for them: a block's integrity is the digest its manifest covers.
- */
-@Serializable
-data class ProtonBlockInputDto(
-    @SerialName("Index") val index: Int,
-    @SerialName("Hash") val digest: String,
-)
-
-/**
- * A draft revision asking where its blocks may go.
- *
- * The volume rather than the share, because the request's own document deprecates `ShareID` in favour of `VolumeID` and a
- * client that kept sending the older field would be one the service has to keep answering for. [addressId] names the
- * address whose quota the upload is charged to, and [blocks] is what each place is asked for one of.
- */
-@Serializable
-data class ProtonRequestUploadDto(
-    @SerialName("VolumeID") val volumeId: String,
-    @SerialName("LinkID") val linkId: String,
-    @SerialName("RevisionID") val revisionId: String,
-    @SerialName("AddressID") val addressId: String?,
-    @SerialName("BlockList") val blocks: List<ProtonBlockInputDto>,
-)
-
-/**
- * What a draft revision is committed with.
- *
- * Three fields carry the whole claim about the file: the manifest signature says who uploaded these digests, the
- * XAttr says how many bytes and in what blocks, and `SignatureAddress` names the key that made both. `BlockList` and
- * `State` are in the document's own words ignored by the API — a revision is committed by this call — and
- * `ChecksumVerified` is omitted because the checksum in the XAttr is one this client asserts, not one it re-read.
- */
-@Serializable
-data class ProtonCommitRevisionDto(
-    @SerialName("ManifestSignature") val manifestSignature: String,
-    @SerialName("SignatureAddress") val signatureAddress: String?,
-    @SerialName("XAttr") val encryptedXattr: String,
 )
 
 /** A request that names links, which is what Proton's own `LinkIDsRequestDto` is. */

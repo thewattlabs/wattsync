@@ -38,27 +38,13 @@ class ProtonDriveContent(
     /**
      * One revision's file, verified and decrypted, in block order.
      *
-     * [contentKey] is the revision's own session key, unwrapped from the content-key packet with the node key; [expected]
-     * is the revision's decrypted XAttr — the only description of the file that Proton could not have written on the
-     * service's behalf. Every block is checked against the digest the *revision* declares, the layout is checked against
-     * the XAttr, and only then is each block decrypted, so nothing is decrypted before it is known to be the block
-     * Proton named.
-     */
-    suspend fun read(
-        shareId: String,
-        fileLinkId: String,
-        revisionId: String,
-        contentKey: ProtonContentKey,
-        expected: ProtonExtendedAttributes,
-    ): ProtonDecryptedContent =
-        read(transport.revision(shareId, fileLinkId, revisionId), contentKey, expected)
-
-    /**
-     * The same read, over a revision the caller already fetched.
-     *
-     * A download has to look at the revision twice — once for its XAttr, which only the file's own key can read, and once
-     * for its blocks — so the caller that fetched it hands it over rather than making this class ask again for a body it
-     * was just given.
+     * The revision arrives already fetched: a download has to look at it twice — once for its XAttr, which only the
+     * file's own key can read, and once for its blocks — so the caller hands it over rather than making this class ask
+     * again for a body it was just given. [contentKey] is the revision's own session key, unwrapped from the content-key
+     * packet with the node key; [expected] is the revision's decrypted XAttr — the only description of the file that
+     * Proton could not have written on the service's behalf. Every block is checked against the digest the *revision*
+     * declares, the layout is checked against the XAttr, and only then is each block decrypted, so nothing is decrypted
+     * before it is known to be the block Proton named.
      */
     suspend fun read(
         revision: ProtonRevisionDto,

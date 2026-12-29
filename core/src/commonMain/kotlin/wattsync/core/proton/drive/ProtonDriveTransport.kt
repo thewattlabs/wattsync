@@ -152,18 +152,15 @@ class ProtonDriveTransport(
         LinkEnvelope.serializer(),
     ).link
 
-    /** A file's revisions, newest first as Proton orders them. */
-    suspend fun revisions(shareId: String, fileId: String): List<ProtonRevisionDto> = get(
-        "/drive/shares/${Paths.percentEncodeSegment(shareId)}" +
-            "/files/${Paths.percentEncodeSegment(fileId)}/revisions",
-        RevisionsEnvelope.serializer(),
-    ).revisions
-
-    /** One revision, with the blocks that make it up. */
-    suspend fun revision(shareId: String, fileId: String, revisionId: String): ProtonRevisionDto = get(
-        "/drive/shares/${Paths.percentEncodeSegment(shareId)}" +
-            "/files/${Paths.percentEncodeSegment(fileId)}/revisions" +
-            "/${Paths.percentEncodeSegment(revisionId)}",
+    /**
+     * One revision, with the blocks that make it up.
+     *
+     * Addressed by volume rather than by share, which is the newer generation and the one the reference client uses for
+     * every revision. Its `PageSize` and `FromBlockIndex` parameters are left unset on purpose: with neither, the
+     * service answers the whole block list, which is what this client's reader and its manifest check both walk.
+     */
+    suspend fun revision(volumeId: String, fileId: String, revisionId: String): ProtonRevisionDto = get(
+        volumeFilePath(volumeId, fileId, "/revisions/${Paths.percentEncodeSegment(revisionId)}"),
         RevisionEnvelope.serializer(),
     ).revision
 
@@ -213,48 +210,23 @@ class ProtonDriveTransport(
     }
 
     /**
-     * Create a file and the draft revision its blocks are uploaded into.
-     *
-     * Everything encrypted arrives already encrypted: the name, the node key and its passphrase, the content-key packet,
-     * and the signatures over the two the service checks. A transport that made any of them would be a second place a
-     * file's identity is decided, so it carries values rather than producing them. The answer names the draft revision
-     * that [requestBlockUpload] and [commitRevision] are then addressed with.
-     */
-    suspend fun createFile(shareId: String, request: ProtonCreateFileDto): ProtonCreatedFileDto {
-        val path = sharePath(shareId, "/files")
-        val answer = write(path, HttpMethod.Post, request, ProtonCreateFileDto.serializer())
-        return decode(answer, CreatedFileEnvelope.serializer(), path).file
-    }
-
-    /**
      * Create a folder, with the hash key its own children's names are indexed by.
      *
      * `NodeHashKey` is the one value a folder needs that a file does not: names in it hash under a secret its key
-     * carries, so creating a folder is what makes the names below it comparable.
+     * carries, so creating a folder is what makes the names below it comparable. The newer generation's folder endpoint
+     * takes the same body as the legacy one, so only the address changes here.
      */
-    suspend fun createFolder(shareId: String, request: ProtonCreateFolderDto): String {
-        val path = sharePath(shareId, "/folders")
+    suspend fun createFolder(volumeId: String, request: ProtonCreateFolderDto): String {
+        val path = volumePath(volumeId, "/folders")
         val answer = write(path, HttpMethod.Post, request, ProtonCreateFolderDto.serializer())
         return decode(answer, CreatedFolderEnvelope.serializer(), path).folder.linkId
     }
 
     /**
-     * Open a draft revision on a file that already exists.
-     *
-     * This is what makes an update an update rather than a second file at the same name: two links telling the same
-     * story is a tree where every later lookup answers with whichever one the service happens to list first.
-     */
-    suspend fun createRevision(shareId: String, fileId: String, request: ProtonCreateRevisionDto): String {
-        val path = filePath(shareId, fileId, "/revisions")
-        val answer = write(path, HttpMethod.Post, request, ProtonCreateRevisionDto.serializer())
-        return decode(answer, RevisionEnvelope.serializer(), path).revision.revisionId
-    }
-
-    /**
      * Create a draft file under the v2 generation, which addresses a volume rather than a share.
      *
-     * The answer names the draft revision the block places and the commit are addressed with, exactly as the legacy call
-     * does: the two generations differ in the path and in the two optional fields, not in what a draft is.
+     * The answer names the draft revision the block places and the commit are addressed with; the two optional fields
+     * are what this generation adds, not what a draft is.
      */
     suspend fun createFileDraft(volumeId: String, request: ProtonCreateFileDraftDto): ProtonCreatedFileDto {
         val path = volumePath(volumeId, "/files")
@@ -318,26 +290,11 @@ class ProtonDriveTransport(
     }
 
     /**
-     * Ask the service where a draft revision's blocks may be put.
-     *
-     * One link per block, each with its own token and its own index: the storage host is not the API host, and the token
-     * is the only thing that entitles this account to write a byte there.
-     */
-    suspend fun requestBlockUpload(request: ProtonRequestUploadDto): List<ProtonBlockUploadLinkDto> {
-        val path = BLOCK_UPLOAD_REQUEST_PATH
-        return decode(
-            write(path, HttpMethod.Post, request, ProtonRequestUploadDto.serializer()),
-            BlockUploadEnvelope.serializer(),
-            path,
-        ).links
-    }
-
-    /**
      * Store one block's ciphertext where [link] says.
      *
      * The body is `multipart/form-data` with a single `Block` field named `blob`, which is the shape Proton's own
      * clients send and the storage host accepts. Nothing checks the bytes against a digest here: the digest is declared
-     * when the block's place is requested and covered by the manifest that [commitRevision] commits, so the check
+     * when the block's place is requested and covered by the manifest that [commitDraftRevision] commits, so the check
      * belongs to whoever reads the file back.
      */
     suspend fun uploadBlock(link: ProtonBlockUploadLinkDto, ciphertext: ByteArray) {
@@ -369,28 +326,6 @@ class ProtonDriveTransport(
     }
 
     /**
-     * Commit a draft revision, which makes it the file's active one.
-     *
-     * Everything that says what the file *is* travels here: the manifest signature over the block digests, the sealed
-     * extended attributes carrying the plaintext size and layout, and the address that made both. Until this answers the
-     * revision is a draft and the file still reads as its previous version, which is why nothing is recorded on this
-     * side before the service has answered.
-     */
-    suspend fun commitRevision(
-        shareId: String,
-        fileId: String,
-        revisionId: String,
-        request: ProtonCommitRevisionDto,
-    ) {
-        write(
-            revisionPath(shareId, fileId, revisionId),
-            HttpMethod.Put,
-            request,
-            ProtonCommitRevisionDto.serializer(),
-        )
-    }
-
-    /**
      * Move a link into another folder, under the name its new parent will read.
      *
      * The name and the passphrase the node's key is locked with are encrypted to the folder the node is entering, so both
@@ -398,9 +333,9 @@ class ProtonDriveTransport(
      * [ProtonMoveLinkDto.originalHash] is what the service compares the node's current name hash against, which is how a
      * move is refused rather than applied to a node somebody renamed in between.
      */
-    suspend fun moveLink(shareId: String, linkId: String, request: ProtonMoveLinkDto) {
+    suspend fun moveLink(volumeId: String, linkId: String, request: ProtonMoveLinkDto) {
         write(
-            linkPath(shareId, linkId, "/move"),
+            volumeLinkPath(volumeId, linkId, "/move"),
             HttpMethod.Put,
             request,
             ProtonMoveLinkDto.serializer(),
@@ -455,17 +390,8 @@ class ProtonDriveTransport(
     private fun volumeFilePath(volumeId: String, fileId: String, suffix: String): String =
         volumePath(volumeId, "/files/${Paths.percentEncodeSegment(fileId)}$suffix")
 
-    private fun sharePath(shareId: String, suffix: String): String =
-        "/drive/shares/${Paths.percentEncodeSegment(shareId)}$suffix"
-
-    private fun filePath(shareId: String, fileId: String, suffix: String): String =
-        sharePath(shareId, "/files/${Paths.percentEncodeSegment(fileId)}$suffix")
-
-    private fun revisionPath(shareId: String, fileId: String, revisionId: String): String =
-        filePath(shareId, fileId, "/revisions/${Paths.percentEncodeSegment(revisionId)}")
-
-    private fun linkPath(shareId: String, linkId: String, suffix: String): String =
-        sharePath(shareId, "/links/${Paths.percentEncodeSegment(linkId)}$suffix")
+    private fun volumeLinkPath(volumeId: String, linkId: String, suffix: String): String =
+        volumePath(volumeId, "/links/${Paths.percentEncodeSegment(linkId)}$suffix")
 
     /**
      * One body-bearing request, answered as the text the service sent.

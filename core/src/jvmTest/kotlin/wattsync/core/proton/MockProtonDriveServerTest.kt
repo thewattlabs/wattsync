@@ -108,7 +108,7 @@ class MockProtonDriveServerTest {
     @Test
     fun aBlockServesTheBytesItsDigestDescribes() = runTest {
         val revision = Json.parseToJsonElement(
-            get("/drive/shares/share-1/files/report-link/revisions/revision-1").bodyAsText(),
+            get("/drive/v2/volumes/volume-1/files/report-link/revisions/revision-1").bodyAsText(),
         ).jsonObject["Revision"]!!.jsonObject
         val block = revision["Blocks"]!!.jsonArray.single().jsonObject
 

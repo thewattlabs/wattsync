@@ -267,11 +267,12 @@ than merely parsed:
   wrong folder's name, and a fixture that disagrees with the rule it is meant to demonstrate is worse than none.
 
 The shapes are not ours: they are the field names of `drive/shares/{shareID}/folders/{linkID}/children`,
-`drive/shares/{shareID}/links/{linkID}`, `drive/shares/{shareID}/files/{linkID}/revisions`,
+`drive/shares/{shareID}/links/{linkID}`, `drive/v2/volumes/{volumeID}/files/{linkID}/revisions/{revisionID}`,
 `drive/volumes/{volumeID}/events/{eventID}` and `drive/blocks` as Proton's own Go client
 (`go-proton-api`) declares them, cross-checked against an independent MIT client of the same API,
 `clayliddell/proton-drive-go-sdk` at `b66c3f4`, for the endpoints that client uses (`/drive/blocks`,
-`/drive/v2/volumes/{id}/files`, the revision commit body and the `XAttr` envelope). Where the two describe the
+`/drive/v2/volumes/{id}/files`, the revision commit body and the `XAttr` envelope). The revision body is the same shape
+whichever generation it is asked for, which is why one fixture serves it and only its address changed. Where the two describe the
 same thing they agree, which is the reason both are named here. `MockProtonDriveServer` in
 `core/src/jvmTest/kotlin/wattsync/core/proton/` is what serves these files, and `MockProtonDriveServerTest` is
 what proves it serves them.

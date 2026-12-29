@@ -248,7 +248,7 @@ class DriveProtonDriveGatewayTest {
 
         backend.move("photos/wattsync-report.txt", "moved.txt")
 
-        val move = server.requestsTo("/drive/shares/share-1/links/report-link/move").single()
+        val move = server.requestsTo("/drive/v2/volumes/volume-1/links/report-link/move").single()
         assertEquals("PUT", move.method)
         val body = move.jsonBody()
         assertEquals("root-link", body.getValue("ParentLinkID").jsonPrimitive.content)
@@ -341,7 +341,7 @@ class DriveProtonDriveGatewayTest {
         )
         assertTrue(
             server.requests.indexOf(trashed) <
-                server.requests.indexOf(server.requestsTo("/drive/shares/share-1/links/report-link/move").single()),
+                server.requests.indexOf(server.requestsTo("/drive/v2/volumes/volume-1/links/report-link/move").single()),
             "the trash comes before the move, which is the order the rule names",
         )
         assertEquals("report-link", gateway.node("photos/taken")?.uid, "the file is now where the folder was")
@@ -389,7 +389,7 @@ class DriveProtonDriveGatewayTest {
         assertFailsWith<ProtonDriveError.Malformed> { gateway.move("photos/album", "photos/album/inside") }
 
         assertTrue(
-            server.requestsTo("/drive/shares/share-1/links/created-folder-1/move").isEmpty(),
+            server.requestsTo("/drive/v2/volumes/volume-1/links/created-folder-1/move").isEmpty(),
             "a folder moved under itself would be a tree with no root, so the request is never made",
         )
     }
@@ -663,7 +663,7 @@ class DriveProtonDriveGatewayTest {
 
         backend.createDirectory("photos/album/2024")
 
-        val creates = server.requestsTo("/drive/shares/share-1/folders")
+        val creates = server.requestsTo("/drive/v2/volumes/volume-1/folders")
         assertEquals(2, creates.size, "each missing level is one create")
         assertEquals("photos-link", creates[0].jsonBody().getValue("ParentLinkID").jsonPrimitive.content)
         assertEquals(
@@ -700,7 +700,7 @@ class DriveProtonDriveGatewayTest {
 
         assertEquals(
             1,
-            server.requestsTo("/drive/shares/share-1/folders").size,
+            server.requestsTo("/drive/v2/volumes/volume-1/folders").size,
             "a path that already holds a folder is the tree the caller asked for",
         )
         assertTrue(gateway.node("photos/album")?.isDirectory == true)
@@ -992,11 +992,11 @@ class DriveProtonDriveGatewayTest {
         assertContentEquals("hello world".encodeToByteArray(), bytes)
         assertEquals(
             listOf(
-                "/drive/shares/share-1/files/report-link/revisions/revision-1",
+                "/drive/v2/volumes/volume-1/files/report-link/revisions/revision-1",
                 "/drive/blocks/block-0",
             ),
             server.requests.map { it.path }
-                .filter { it.startsWith("/drive/shares/share-1/files") || it.startsWith("/drive/blocks") },
+                .filter { it.startsWith("/drive/v2/volumes/volume-1/files") || it.startsWith("/drive/blocks") },
             "the revision first, then its one block, and the file read once",
         )
     }

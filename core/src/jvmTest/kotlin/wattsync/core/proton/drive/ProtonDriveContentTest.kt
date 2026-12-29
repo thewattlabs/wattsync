@@ -97,6 +97,16 @@ class ProtonDriveContentTest {
         server.close()
     }
 
+    private suspend fun readContent(
+        baseUrl: String = server.baseUrl,
+        contentKey: ProtonContentKey,
+        expected: ProtonExtendedAttributes,
+    ): ProtonDecryptedContent {
+        val transport = transport(baseUrl)
+        val revision = transport.revision("volume-1", "report-link", "revision-1")
+        return ProtonDriveContent(transport, ring, cipher).read(revision, contentKey, expected)
+    }
+
     private fun transport(baseUrl: String = server.baseUrl) = ProtonDriveTransport(
         http = http,
         identity = identity,
@@ -141,15 +151,14 @@ class ProtonDriveContentTest {
     fun theRecordingDecryptsToTheBytesItsBlockPromisesAndNothingElseIsFetched() = runTest {
         val one = serverServing(listOf(blockV1()))
         try {
-            val read = ProtonDriveContent(transport(one.baseUrl), ring, cipher)
-                .read("share-1", "report-link", "revision-1", contentKey(), describing(plaintext().size.toLong()))
+            val read = readContent(one.baseUrl, contentKey(), describing(plaintext().size.toLong()))
 
             assertEquals(listOf(plaintext().size.toLong()), read.blockSizes)
             assertEquals(plaintext().size.toLong(), read.sizeBytes)
             assertEquals(plaintext().toList(), read.plaintext.toList())
             assertEquals(listOf(plaintext().toList()), read.blocks.map { it.toList() })
             assertEquals(
-                listOf("/drive/shares/share-1/files/report-link/revisions/revision-1", "/drive/blocks/block-0"),
+                listOf("/drive/v2/volumes/volume-1/files/report-link/revisions/revision-1", "/drive/blocks/block-0"),
                 one.requests.map { it.path },
                 "the revision first, then its block — and nothing else",
             )
@@ -162,8 +171,7 @@ class ProtonDriveContentTest {
     fun aBlockInTheAeadPacketGenerationDecryptsToTheSameBytes() = runTest {
         val one = serverServing(listOf(blockV2()))
         try {
-            val read = ProtonDriveContent(transport(one.baseUrl), ring, cipher)
-                .read("share-1", "report-link", "revision-1", contentKey(), describing(plaintext().size.toLong()))
+            val read = readContent(one.baseUrl, contentKey(), describing(plaintext().size.toLong()))
 
             assertEquals(plaintext().toList(), read.plaintext.toList())
         } finally {
@@ -177,8 +185,7 @@ class ProtonDriveContentTest {
         try {
             val expected = describing(plaintext().size.toLong(), plaintext().size.toLong())
 
-            val read = ProtonDriveContent(transport(two.baseUrl), ring, cipher)
-                .read("share-1", "report-link", "revision-1", contentKey(), expected)
+            val read = readContent(two.baseUrl, contentKey(), expected)
 
             assertEquals(2, read.blocks.size)
             assertEquals(plaintext().toList(), read.blocks[0].toList())
@@ -194,8 +201,7 @@ class ProtonDriveContentTest {
         server.corruptBlock = true
 
         val failure = assertFailsWith<ProtonDriveError.CorruptBlock> {
-            ProtonDriveContent(transport(), ring, cipher)
-                .read("share-1", "report-link", "revision-1", contentKey(), describing(plaintext().size.toLong()))
+            readContent(server.baseUrl, contentKey(), describing(plaintext().size.toLong()))
         }
 
         assertEquals(0, failure.index)
@@ -209,8 +215,7 @@ class ProtonDriveContentTest {
             val wrong = ProtonContentKey(algorithm = "aes256", data = ByteArray(32) { 0x5A })
 
             val failure = assertFailsWith<ProtonKeyException> {
-                ProtonDriveContent(transport(one.baseUrl), ring, cipher)
-                    .read("share-1", "report-link", "revision-1", wrong, describing(plaintext().size.toLong()))
+                readContent(one.baseUrl, wrong, describing(plaintext().size.toLong()))
             }
 
             assertTrue(
@@ -232,8 +237,7 @@ class ProtonDriveContentTest {
         )
 
         assertFailsWith<ProtonDriveError.Malformed> {
-            ProtonDriveContent(transport(), ring, cipher)
-                .read("share-1", "report-link", "revision-1", contentKey(), expected)
+            readContent(server.baseUrl, contentKey(), expected)
         }
 
         assertTrue(
@@ -252,8 +256,7 @@ class ProtonDriveContentTest {
         )
 
         val failure = assertFailsWith<ProtonDriveError.Malformed> {
-            ProtonDriveContent(transport(), ring, cipher)
-                .read("share-1", "report-link", "revision-1", contentKey(), expected)
+            readContent(server.baseUrl, contentKey(), expected)
         }
 
         assertTrue("2 blocks" in failure.message.orEmpty(), "the refusal names both counts: ${failure.message}")
@@ -264,12 +267,7 @@ class ProtonDriveContentTest {
         val one = serverServing(listOf(blockV1()))
         try {
             val failure = assertFailsWith<ProtonDriveError.Malformed> {
-                ProtonDriveContent(transport(one.baseUrl), ring, cipher)
-                    .read(
-                        "share-1",
-                        "report-link",
-                        "revision-1",
-                        contentKey(),
+                readContent(one.baseUrl, contentKey(),
                         describing(plaintext().size.toLong() + 1),
                     )
             }
@@ -294,8 +292,7 @@ class ProtonDriveContentTest {
                 digests = emptyMap(),
             )
 
-            val read = ProtonDriveContent(transport(empty.baseUrl), ring, cipher)
-                .read("share-1", "report-link", "revision-1", contentKey(), expected)
+            val read = readContent(empty.baseUrl, contentKey(), expected)
 
             assertTrue(read.blocks.isEmpty())
             assertEquals(0, read.plaintext.size)

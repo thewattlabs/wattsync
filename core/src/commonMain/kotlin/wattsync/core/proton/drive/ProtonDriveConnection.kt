@@ -83,7 +83,7 @@ suspend fun ProtonDriveTransport.openDrive(
     signer: ProtonKeyHandle,
     signatureAddress: String,
     rootPath: String = "",
-    pageSize: Int = ProtonDriveTransport.DEFAULT_PAGE_SIZE,
+    linkBatchSize: Int = ProtonDriveTransport.DEFAULT_LINK_BATCH,
     now: () -> Instant = { Clock.System.now() },
 ): ProtonDriveConnection {
     val share = mainShareOf(shares())
@@ -100,7 +100,7 @@ suspend fun ProtonDriveTransport.openDrive(
         rootLinkId = share.linkId,
         cipher = cipher,
         signatureAddress = signatureAddress,
-        pageSize = pageSize,
+        linkBatchSize = linkBatchSize,
         now = now,
     )
     gateway.connect()

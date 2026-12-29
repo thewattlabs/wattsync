@@ -45,7 +45,7 @@ class ProtonDriveSource(
     private val signer: ProtonKeyHandle,
     private val shareId: String,
     private val rootLinkId: String,
-    private val pageSize: Int = ProtonDriveTransport.DEFAULT_PAGE_SIZE,
+    private val linkBatchSize: Int = ProtonDriveTransport.DEFAULT_LINK_BATCH,
 ) : ProtonNodeSource {
 
     private val folders = mutableMapOf<String, Folder>()
@@ -109,7 +109,7 @@ class ProtonDriveSource(
             passphraseSignature = share.passphraseSignature.encodeToByteArray(),
             signer = signer,
         )
-        val root = transport.link(shareId, rootLinkId)
+        val root = transport.link(volumeId, rootLinkId)
         val key = unlockChild(split, root)
         folders[root.linkId] = Folder(root.linkId, key, hashKeyOf(root))
         keyring.close(split)
@@ -209,7 +209,7 @@ class ProtonDriveSource(
 
     override suspend fun children(folderUid: String): List<ProtonNodeEntry> {
         val folder = folders[folderUid] ?: throw notReached(folderUid)
-        return transport.links(shareId, folderUid, pageSize).map { link ->
+        return transport.links(volumeId, folderUid, linkBatchSize).map { link ->
             val name = decryptName(link, folder)
             if (link.isDirectory) {
                 val key = unlockChild(folder.key, link)

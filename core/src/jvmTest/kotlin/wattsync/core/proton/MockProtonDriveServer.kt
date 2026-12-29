@@ -6,6 +6,7 @@ import java.net.InetSocketAddress
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -291,6 +292,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
             }
             buildJsonObject { put("Folder", buildJsonObject { put("ID", linkId) }) }
         }
+        method == "POST" && Regex("/drive/v2/volumes/[^/]+/links").matches(path) -> linkDetails(request)
         method == "POST" && Regex("/drive/v2/volumes/[^/]+/files").matches(path) -> {
             val n = ++createdFiles
             val linkId = "$CREATED_FILE-$n"
@@ -612,13 +614,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         path == "/drive/shares" -> buildJsonObject { put("Shares", shares()) }
         Regex("/drive/shares/[^/]+").matches(path) ->
             buildJsonObject { put("Share", fixtures.shares["Share"]!!) }
-        Regex("/drive/shares/[^/]+/folders/[^/]+/children").matches(path) -> children(path, query)
-        Regex("/drive/shares/[^/]+/links/[^/]+").matches(path) -> {
-            val linkId = path.substringAfterLast('/')
-            buildJsonObject {
-                put("Link", storedLinks[linkId] ?: fixtures.linkAt(linkId) ?: JsonObject(emptyMap()))
-            }
-        }
+        Regex("/drive/v2/volumes/[^/]+/folders/[^/]+/children").matches(path) -> children(path, query)
         Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) -> {
             val revisionId = path.substringAfterLast('/')
             buildJsonObject {
@@ -637,17 +633,96 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         else -> null
     }
 
+    /**
+     * One page of a folder's children, as ids.
+     *
+     * The anchor is the last id of the page it came with, which is the shape the newer generation pages by: a request
+     * that carries one starts after it, so a test measures the loop a client has to write rather than a page number it
+     * was never given. [pageSize] is how many ids one page holds.
+     */
     private fun children(path: String, query: Map<String, String>): JsonObject {
-        val folderID = path.split('/')[5]
-        val page = query["Page"]?.toIntOrNull() ?: 0
-        val size = (query["PageSize"]?.toIntOrNull() ?: pageSize).coerceAtLeast(1)
-        val children = fixtures.tree.filter { it.string("ParentLinkID") == folderID } +
+        val folderID = path.substringAfter("/folders/").substringBefore('/')
+        val children = childrenOf(folderID)
+        val anchor = query["AnchorID"]
+        val after = if (anchor.isNullOrEmpty()) 0 else children.indexOfFirst { it.string("LinkID") == anchor } + 1
+        val from = after.coerceAtMost(children.size)
+        val page = children.subList(from, (from + pageSize).coerceAtMost(children.size))
+        val more = from + page.size < children.size
+        return buildJsonObject {
+            put("LinkIDs", JsonArray(page.map { link -> JsonPrimitive(link.string("LinkID")!!) }))
+            put("AnchorID", if (more) JsonPrimitive(page.last().string("LinkID")!!) else JsonNull)
+            put("More", JsonPrimitive(more))
+        }
+    }
+
+    /** A link body by id, whether this run wrote it, a test added it, or the fixture holds it. */
+    private fun linkById(linkId: String): JsonObject? =
+        storedLinks[linkId] ?: extraChildren.firstOrNull { it.string("LinkID") == linkId } ?: fixtures.linkAt(linkId)
+
+    private fun childrenOf(folderID: String): List<JsonObject> =
+        fixtures.tree.filter { it.string("ParentLinkID") == folderID } +
             extraChildren.filter { it.string("ParentLinkID") == folderID } +
             storedLinks.values
                 .filter { it.string("LinkID") !in trashedLinks && it.string("ParentLinkID") == folderID }
-        val from = (page * size).coerceAtMost(children.size)
-        val to = (from + size).coerceAtMost(children.size)
-        return buildJsonObject { put("Links", JsonArray(children.subList(from, to))) }
+
+    /**
+     * The bodies of the links a request names, one per id it named.
+     *
+     * A link the server has never heard of is absent rather than invented, which is what a delete between a listing and
+     * its fetch looks like from a client's side. What goes out is the newer generation's split of a link — every link's
+     * own fields, then the part that belongs to a file or to a folder — built out of the flat link body the fixture
+     * remembers, so one fixture still serves both shapes.
+     */
+    private fun linkDetails(request: Request): JsonObject {
+        val ids = request.jsonBody()["LinkIDs"]?.jsonArray ?: JsonArray(emptyList())
+        val details = ids.mapNotNull { element -> linkById(element.jsonPrimitive.content)?.let { link -> detailsOf(link) } }
+        return buildJsonObject { put("Links", JsonArray(details)) }
+    }
+
+    /** One flat link body as the newer generation's link, file and folder parts. */
+    private fun detailsOf(link: JsonObject): JsonObject {
+        val file = link["FileProperties"] as? JsonObject
+        val folder = link["FolderProperties"] as? JsonObject
+        return buildJsonObject {
+            put(
+                "Link",
+                buildJsonObject {
+                    for (name in listOf("LinkID", "ParentLinkID", "Type", "State", "CreateTime", "ModifyTime")) {
+                        link[name]?.let { value -> put(name, value) }
+                    }
+                    put("Name", link["Name"] ?: JsonPrimitive(""))
+                    put("NameHash", link["Hash"] ?: JsonPrimitive(""))
+                    for (name in listOf("NodeKey", "NodePassphrase", "NodePassphraseSignature")) {
+                        link[name]?.let { value -> put(name, value) }
+                    }
+                },
+            )
+            if (file != null) {
+                put(
+                    "File",
+                    buildJsonObject {
+                        put("ContentKeyPacket", file["ContentKeyPacket"] ?: JsonPrimitive(""))
+                        file["ContentKeyPacketSignature"]?.let { value -> put("ContentKeyPacketSignature", value) }
+                        put("TotalEncryptedSize", link["Size"] ?: JsonPrimitive(0))
+                        (file["ActiveRevision"] as? JsonObject)?.let { revision ->
+                            put(
+                                "ActiveRevision",
+                                buildJsonObject {
+                                    put("RevisionID", revision["ID"] ?: JsonPrimitive(""))
+                                    put("EncryptedSize", link["Size"] ?: JsonPrimitive(0))
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+            if (folder != null) {
+                put(
+                    "Folder",
+                    buildJsonObject { put("NodeHashKey", folder["NodeHashKey"] ?: JsonPrimitive("")) },
+                )
+            }
+        }
     }
 
     /**

@@ -53,7 +53,7 @@ class DriveProtonDriveGateway(
     private val rootLinkId: String,
     private val cipher: ProtonContentCipher,
     private val signatureAddress: String,
-    private val pageSize: Int = ProtonDriveTransport.DEFAULT_PAGE_SIZE,
+    private val linkBatchSize: Int = ProtonDriveTransport.DEFAULT_LINK_BATCH,
     private val now: () -> Instant = { Clock.System.now() },
 ) : ProtonDriveGateway {
 
@@ -76,7 +76,7 @@ class DriveProtonDriveGateway(
     override val changeFeed: ChangeFeed? get() = events
 
     override suspend fun connect() {
-        val opened = ProtonDriveSource(transport, keyring, signer, shareId, rootLinkId, pageSize)
+        val opened = ProtonDriveSource(transport, keyring, signer, shareId, rootLinkId, linkBatchSize)
         val root = opened.open()
         val index = ProtonNodeIndex()
         val paths = ProtonPathResolver(index, opened)
@@ -127,7 +127,7 @@ class DriveProtonDriveGateway(
                 "the folder $parentPath that holds $normalized is not in this tree",
             )
 
-        val link = transport.link(shareId, node.uid)
+        val link = transport.link(source.volumeId, node.uid)
         val properties = link.fileProperties
             ?: throw ProtonDriveError.Malformed("the link ${link.linkId} carries no file properties")
         val revisionId = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() }
@@ -157,7 +157,7 @@ class DriveProtonDriveGateway(
                 "the folder $parentPath that holds $normalized is not in this tree",
             )
 
-        val link = transport.link(shareId, node.uid)
+        val link = transport.link(source.volumeId, node.uid)
         val properties = link.fileProperties
             ?: throw ProtonDriveError.Malformed("the link ${link.linkId} carries no file properties")
         val revisionId = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() }
@@ -206,7 +206,7 @@ class DriveProtonDriveGateway(
         val normalized = Paths.normalize(path)
         val node = resolver.resolve(normalized) ?: return null
         if (node.isDirectory) return null
-        val link = transport.link(shareId, node.uid)
+        val link = transport.link(source.volumeId, node.uid)
         val properties = link.fileProperties ?: return null
         val revisionId = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() } ?: return null
         val revision = transport.revision(source.volumeId, link.linkId, revisionId)
@@ -401,7 +401,7 @@ class DriveProtonDriveGateway(
         }
 
         val name = to.substringAfterLast('/')
-        val link = transport.link(shareId, node.uid)
+        val link = transport.link(source.volumeId, node.uid)
         val moved = try {
             keyring.moveNode(
                 oldParent = source.folderKey(oldParent.uid),
@@ -588,7 +588,7 @@ class DriveProtonDriveGateway(
                     isNew = true,
                 )
             } else {
-                val link = transport.link(shareId, existing.uid)
+                val link = transport.link(source.volumeId, existing.uid)
                 val properties = link.fileProperties
                     ?: throw ProtonDriveError.Malformed("the link ${link.linkId} carries no file properties")
                 val current = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() }
@@ -722,7 +722,7 @@ class DriveProtonDriveGateway(
         node: ProtonDriveNode,
         content: ByteArray,
     ): String {
-        val link = transport.link(shareId, node.uid)
+        val link = transport.link(source.volumeId, node.uid)
         val properties = link.fileProperties
             ?: throw ProtonDriveError.Malformed("the link ${link.linkId} carries no file properties")
         val current = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() }

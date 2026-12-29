@@ -310,13 +310,17 @@ draft revision — and for a file it created, the node with it — so nothing is
 uploaded are ones the next run simply uploads again.
 
 Which generation of the API each call speaks is not a matter of taste: everything that writes (file and folder creation,
-a draft revision, its block places, its commit, a move, the trash and the draft deletes) and every revision read are on
-`/drive/v2/volumes/{volumeID}/…`, which is the family the reference client `ProtonDriveApps/sdk` calls for those. Four
-calls stay on the older paths, and each one stays for a reason written down rather than for want of time: the share body
-(`/drive/shares/{shareID}`) and the event cursor (`/drive/volumes/{volumeID}/events/…`), because the reference client
-still asks for both that way; the link and children lookup, because the v2 listing answers ids only and a client must
-then exchange them for link bodies in a second call, which is a change to how the tree is walked rather than a change of
-address; and a block's own bytes, which come from the storage host's URL and never touch this API at all.
+a draft revision, its block places, its commit, a move, the trash and the draft deletes), every revision read and
+everything that walks the tree is on `/drive/v2/volumes/{volumeID}/…`, which is the family the reference client
+`ProtonDriveApps/sdk` calls for those. A walk there is two calls, because the newer children endpoint answers **ids** and
+nothing else: `GET …/folders/{linkID}/children` pages by anchor — the last id of the page, so a folder that changes mid
+walk cannot make a node arrive twice or be skipped by a shift in numbering — and `POST …/links` answers the bodies of a
+batch of those ids in one request. A link's body arrives in three parts there rather than one, and `ProtonLinkDetailsDto`
+is the single place they are joined back into the shape the rest of this client works with. Two calls stay on the older
+paths, each for a reason written down rather than for want of time: the share body (`/drive/shares/{shareID}`) and the
+event cursor (`/drive/volumes/{volumeID}/events/…`), because the reference client still asks for both that way — so a
+change event still carries its link as one flat body. A block's own bytes come from the storage host's URL and never
+touch this API at all.
 
 ## 8. Secrets
 

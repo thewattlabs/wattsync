@@ -43,8 +43,14 @@ class HeapCeilingTest {
     private val hasher = MessageDigestHasher()
     private val clock = Clock.System
 
-    /** Twice the heap the task is given, so one whole-file array anywhere is an out-of-memory rather than a slow test. */
-    private val fileSize = 512L * 1024 * 1024
+    /**
+     * The epic's own number: two gibibytes through a 256 MiB heap.
+     *
+     * It is eight times the heap rather than twice, because the claim being proved is the one a phone makes — a file far
+     * larger than the process is allowed to be. One whole-file array anywhere in the path is an out-of-memory long
+     * before the copy, which is what makes a green run mean something.
+     */
+    private val fileSize = 2L * 1024 * 1024 * 1024
 
     private val pair = SyncPair(
         id = "pair-1",

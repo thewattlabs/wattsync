@@ -392,20 +392,23 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * link is rewritten from the request and nothing is re-encrypted here: whether the new name reads back under the new
      * parent's hash key is the client's claim to make, and a server that checked it would be a second implementation of
      * the cryptography.
+     *
+     * A link the fixture holds is seeded into [storedLinks] by the rewrite rather than left alone: after a rename the
+     * service answers the new body to every later read, and a mock that kept answering the recorded one would be a tree
+     * that disagrees with the log it just reported.
      */
     private fun moved(path: String, request: Request): JsonObject {
         if (!remembersWrites) return buildJsonObject { put("Code", 1000) }
         val linkId = path.substringAfter("/links/").substringBefore('/')
         val body = request.jsonBody()
-        storedLinks[linkId]?.let { link ->
-            val fields = link.toMutableMap()
-            for (name in listOf("ParentLinkID", "Name", "NodePassphrase", "Hash")) {
-                body[name]?.let { value -> fields[name] = value }
-            }
-            val moved = JsonObject(fields)
-            storedLinks[linkId] = moved
-            recordEvent(METADATA_UPDATED, moved, data = buildJsonObject { put("Name", moved.string("Name") ?: "") })
+        val link = storedLinks[linkId] ?: fixtures.linkAt(linkId) ?: return buildJsonObject { put("Code", 1000) }
+        val fields = link.toMutableMap()
+        for (name in listOf("ParentLinkID", "Name", "NodePassphrase", "Hash")) {
+            body[name]?.let { value -> fields[name] = value }
         }
+        val moved = JsonObject(fields)
+        storedLinks[linkId] = moved
+        recordEvent(METADATA_UPDATED, moved, data = buildJsonObject { put("Name", moved.string("Name") ?: "") })
         return buildJsonObject { put("Code", 1000) }
     }
 
@@ -629,7 +632,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
             }
             buildJsonObject { put("EventID", latest) }
         }
-        Regex("/drive/volumes/[^/]+/events/[^/]+").matches(path) -> events(path.substringAfterLast('/'))
+        Regex("/drive/v2/volumes/[^/]+/events/[^/]+").matches(path) -> lightPage(events(path.substringAfterLast('/')))
         else -> null
     }
 
@@ -655,7 +658,12 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         }
     }
 
-    /** A link body by id, whether this run wrote it, a test added it, or the fixture holds it. */
+    /**
+     * A link body by id, whether this run wrote it, a test added it, or the fixture holds it.
+     *
+     * This is what a light event sends a client to ask for: a rename or a move this run was told to make is already in
+     * [storedLinks], so an event recorded before it reads the same way the service would — the node's body now.
+     */
     private fun linkById(linkId: String): JsonObject? =
         storedLinks[linkId] ?: extraChildren.firstOrNull { it.string("LinkID") == linkId } ?: fixtures.linkAt(linkId)
 
@@ -754,6 +762,38 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         return refresh()
     }
 
+    /**
+     * One page of the log in the shape the newer endpoint answers it.
+     *
+     * What the server keeps is the older shape — the fixture was recorded from it, and a write records the body it was
+     * told — so what goes out is that page with each event's link reduced to the id, the parent and the two flags. The
+     * bodies are then a request the client makes for itself, which is the difference this shape is about.
+     */
+    private fun lightPage(body: JsonObject): JsonObject = buildJsonObject {
+        put("Code", 1000)
+        put("EventID", body["EventID"] ?: JsonPrimitive("0"))
+        put("Refresh", JsonPrimitive(body["Refresh"]?.jsonPrimitive?.int == 1))
+        put("More", JsonPrimitive(body["More"]?.jsonPrimitive?.int == 1))
+        put("Events", JsonArray((body["Events"] as? JsonArray).orEmpty().map { event -> lightEvent(event.jsonObject) }))
+    }
+
+    private fun lightEvent(event: JsonObject): JsonObject {
+        val link = event["Link"] as? JsonObject
+        return buildJsonObject {
+            put("EventID", event["EventID"] ?: JsonPrimitive("0"))
+            put("EventType", event["EventType"] ?: JsonPrimitive(0))
+            put(
+                "Link",
+                buildJsonObject {
+                    put("LinkID", link?.get("LinkID") ?: JsonPrimitive(""))
+                    link?.get("ParentLinkID")?.let { value -> put("ParentLinkID", value) }
+                    put("IsShared", JsonPrimitive(false))
+                    put("IsTrashed", JsonPrimitive(false))
+                },
+            )
+        }
+    }
+
     /** Proton's "your cursor is too old" answer: no events, and `Refresh: 1`. */
     private fun refresh(): JsonObject = buildJsonObject {
         put("EventID", "$lastEventId")
@@ -774,7 +814,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         val id = ++lastEventId
         val reported = if (unplaceableNextEvent) {
             unplaceableNextEvent = false
-            link.toMutableMap().apply { this["ParentLinkID"] = JsonPrimitive("unseen-parent") }.let { JsonObject(it) }
+            JsonObject(link.toMutableMap().apply { this["LinkID"] = JsonPrimitive("unseen-link-$id") })
         } else {
             link
         }

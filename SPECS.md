@@ -316,11 +316,22 @@ everything that walks the tree is on `/drive/v2/volumes/{volumeID}/…`, which i
 nothing else: `GET …/folders/{linkID}/children` pages by anchor — the last id of the page, so a folder that changes mid
 walk cannot make a node arrive twice or be skipped by a shift in numbering — and `POST …/links` answers the bodies of a
 batch of those ids in one request. A link's body arrives in three parts there rather than one, and `ProtonLinkDetailsDto`
-is the single place they are joined back into the shape the rest of this client works with. Two calls stay on the older
-paths, each for a reason written down rather than for want of time: the share body (`/drive/shares/{shareID}`) and the
-event cursor (`/drive/volumes/{volumeID}/events/…`), because the reference client still asks for both that way — so a
-change event still carries its link as one flat body. A block's own bytes come from the storage host's URL and never
-touch this API at all.
+is the single place they are joined back into the shape the rest of this client works with.
+
+The event log is the same trade twice. A page is `GET /drive/v2/volumes/{volumeID}/events/{eventID}`, the "light" log:
+an event names the link it touched and says whether that link is shared or trashed, and carries nothing about the node
+itself — no name, no size, no kind. So a page is read as two calls, one for the events and one for the bodies of every
+link they name, and a change is placed against the body the service answers *now*: a metadata event whose body agrees
+with the path the index remembers is a size or a timestamp moving, and one whose body names another path is a move
+(a rename and a move between folders arrive as the same event). An event whose body the service will not answer — a node
+deleted between the page and the fetch — makes the page a window rather than a statement, exactly as an unplaceable
+event did before.
+
+Two calls stay on the older paths, each for a reason written down rather than for want of time: the share body
+(`/drive/shares/{shareID}`) and the newest-cursor call (`/drive/volumes/{volumeID}/events/latest`), because the
+reference client still asks for both that way — the cursor alone is a cheaper question than a page, which is why the
+client asks it that way even with the newer page beside it. A block's own bytes come from the storage host's URL and
+never touch this API at all.
 
 ## 8. Secrets
 

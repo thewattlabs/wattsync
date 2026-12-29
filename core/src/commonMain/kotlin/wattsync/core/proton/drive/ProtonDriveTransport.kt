@@ -222,7 +222,7 @@ class ProtonDriveTransport(
      */
     suspend fun events(volumeId: String, cursor: String): ProtonEventsDto {
         val page = get(
-            "/drive/volumes/${Paths.percentEncodeSegment(volumeId)}" +
+            "/drive/v2/volumes/${Paths.percentEncodeSegment(volumeId)}" +
                 "/events/${Paths.percentEncodeSegment(cursor)}",
             ProtonEventsDto.serializer(),
         )

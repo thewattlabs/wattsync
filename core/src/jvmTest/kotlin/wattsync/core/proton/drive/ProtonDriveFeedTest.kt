@@ -122,26 +122,43 @@ class ProtonDriveFeedTest {
         val created = page.changes.filterIsInstance<Change.Created>().single()
         assertEquals("photos/wattsync-report.txt", created.path, "paths are the tree's own: relative, no leading slash")
 
-        val moved = page.changes.filterIsInstance<Change.Moved>().single()
-        assertEquals("photos/wattsync-report.txt", moved.from, "a rename starts at the path the index remembers")
-        assertTrue(
-            moved.path.startsWith("photos/") && moved.path != moved.from,
-            "the new name comes from the event's own payload: ${moved.path}",
+        assertEquals(
+            listOf<Change>(Change.Updated("photos/wattsync-report.txt")),
+            page.changes.filter { it !is Change.Created },
+            "the metadata event is read against the body the service answers now: the path it names is the one the index " +
+                "already holds, so nothing moved and the node's metadata did",
         )
     }
 
     @Test
     fun aRenameInTheEventLogIsAMoveRatherThanDeleteThenCreate() = runTest {
+        server.remembersWrites = true
+        val transport = transport()
         val source = source()
         val index = indexAlong(source)
-        val feed = ProtonDriveFeed(transport(), source, index, volumeId = "volume-1")
         val renamed = source.nameOf("photos-link", renamedName())
 
-        val page = feed.changes(cursor = "1")
+        val report = transport.link("volume-1", "report-link")
+        transport.moveLink(
+            "volume-1",
+            "report-link",
+            ProtonMoveLinkDto(
+                parentLinkId = "photos-link",
+                encryptedName = renamedName(),
+                nodePassphrase = report.nodePassphrase,
+                nameHash = renamedHash(),
+                originalHash = report.nameHash,
+                nameSignatureEmail = null,
+            ),
+        )
+
+        val page = ProtonDriveFeed(transport, source, index, volumeId = "volume-1").changes(cursor = "0")
 
         assertEquals(
-            Change.Moved(path = "photos/$renamed", from = "photos/wattsync-report.txt"),
-            page.changes.filterIsInstance<Change.Moved>().single(),
+            listOf<Change>(Change.Moved(path = "photos/$renamed", from = "photos/wattsync-report.txt")),
+            page.changes,
+            "the event says the node's metadata changed; the body says where it is now, and a path the index does not " +
+                "hold is a move rather than a delete and a create",
         )
     }
 
@@ -186,9 +203,14 @@ class ProtonDriveFeedTest {
 
         assertTrue(server.requests.size > before, "and it asks when a run does")
         assertEquals(
-            listOf("/drive/volumes/volume-1/events/1", "/drive/volumes/volume-1/events/2"),
-            server.requests.map { it.path }.takeLast(2),
-            "one page at a time, each from the cursor the one before answered",
+            listOf(
+                "/drive/v2/volumes/volume-1/events/1",
+                "/drive/v2/volumes/volume-1/links",
+                "/drive/v2/volumes/volume-1/events/2",
+                "/drive/v2/volumes/volume-1/links",
+            ),
+            server.requests.map { it.path }.takeLast(4),
+            "a page at a time, each from the cursor the one before answered, and the bodies of each page in one request",
         )
     }
 
@@ -235,7 +257,12 @@ class ProtonDriveFeedTest {
     }
 
     /** The name the fixture's metadata event carries, still encrypted to its parent folder's key. */
-    private fun renamedName(): String = Json.parseToJsonElement(
+    private fun renamedName(): String = metadataEvent().getValue("Name").jsonPrimitive.content
+
+    /** The name hash that goes with it, which a move sends beside the name it re-sealed. */
+    private fun renamedHash(): String = metadataEvent().getValue("Hash").jsonPrimitive.content
+
+    private fun metadataEvent(): JsonObject = Json.parseToJsonElement(
         File(
             System.getProperty("wattsync.projectRoot"),
             "crypto-core/tests/vectors/proton/drive/events.json",
@@ -245,5 +272,4 @@ class ProtonDriveFeedTest {
         .getValue("Events").jsonArray
         .first().jsonObject
         .getValue("Data").jsonObject
-        .getValue("Name").jsonPrimitive.content
 }

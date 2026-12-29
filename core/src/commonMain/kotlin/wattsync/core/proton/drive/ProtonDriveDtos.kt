@@ -119,7 +119,7 @@ data class ProtonVolumeDto(
 /**
  * One page of a volume's event log.
  *
- * [refresh] is not an error: Proton answers `1` and no events when the cursor is too old to resume, which is how a
+ * [refresh] is not an error: Proton answers `true` and no events when the cursor is too old to resume, which is how a
  * client learns it has to walk the tree again rather than believing it missed nothing. [more] says another page is
  * waiting at [eventId].
  */
@@ -127,20 +127,36 @@ data class ProtonVolumeDto(
 data class ProtonEventsDto(
     @SerialName("EventID") val eventId: String = "",
     @SerialName("Events") val events: List<ProtonEventDto> = emptyList(),
-    @SerialName("Refresh") val refresh: Int = 0,
-    @SerialName("More") val more: Int = 0,
+    @SerialName("Refresh") val refresh: Boolean = false,
+    @SerialName("More") val more: Boolean = false,
 ) {
     /** Whether Proton asked for a full resync instead of a page of events. */
-    val needsRefresh: Boolean get() = refresh != 0
+    val needsRefresh: Boolean get() = refresh
 }
 
+/**
+ * One event, in the "light" shape the newer event log answers: which link it happened to and whether that link is shared
+ * or trashed, and nothing about the link itself.
+ *
+ * That is the whole trade of the newer log — a page of a large volume costs ids rather than bodies — and it moves one
+ * decision to the reader: an event says a node was created, updated or renamed, and the body it is about has to be asked
+ * for. [wattsync.core.proton.drive.ProtonDriveFeed] asks for all of a page's bodies in one request, and a body the
+ * service will not answer means the event cannot be placed at a path.
+ */
 @Serializable
 data class ProtonEventDto(
     @SerialName("EventID") val eventId: String = "",
     @SerialName("EventType") val eventType: Int = 0,
-    @SerialName("CreateTime") val createTime: Long = 0,
-    @SerialName("Link") val link: ProtonLinkDto? = null,
-    @SerialName("Data") val data: kotlinx.serialization.json.JsonObject? = null,
+    @SerialName("Link") val link: ProtonEventLinkDto? = null,
+)
+
+/** The link an event names: enough to say which node, and not enough to say where under a name. */
+@Serializable
+data class ProtonEventLinkDto(
+    @SerialName("LinkID") val linkId: String = "",
+    @SerialName("ParentLinkID") val parentLinkId: String? = null,
+    @SerialName("IsShared") val isShared: Boolean = false,
+    @SerialName("IsTrashed") val isTrashed: Boolean = false,
 )
 
 /**

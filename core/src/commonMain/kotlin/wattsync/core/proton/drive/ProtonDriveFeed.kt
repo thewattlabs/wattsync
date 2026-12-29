@@ -1,6 +1,5 @@
 package wattsync.core.proton.drive
 
-import kotlinx.serialization.json.jsonPrimitive
 import wattsync.core.paths.Paths
 import wattsync.core.proton.ProtonDriveNode
 import wattsync.core.proton.ProtonDriveSourceException
@@ -28,8 +27,12 @@ import wattsync.core.spi.ChangePage
  *   event about a folder this run cannot name is a folder it has not read, so the tree it holds is not the tree there is.
  * - Every event in it became a change. An event this client cannot place — a link whose parent folder is not in the run's
  *   index, an event type it does not know — makes the page a window rather than a statement about the whole subtree.
- * - More was not still `1` when the page budget ran out. Proton pages its log, so the feed follows `More` until the log
- *   ends, within a bound: a service that never finished would otherwise become a run that never started.
+ * - `More` was not still true when the page budget ran out. Proton pages its log, so the feed follows `More` until the
+ *   log ends, within a bound: a service that never finished would otherwise become a run that never started.
+ *
+ * The newer log is light — an event names the link it touched and carries no body — so a page costs two requests rather
+ * than one: the page, then every body it names. That is recorded here rather than in the transport because it is a
+ * decision about meaning: an event alone says a node changed, and a path comes from the body.
  */
 class ProtonDriveFeed(
     private val transport: ProtonDriveTransport,
@@ -55,8 +58,9 @@ class ProtonDriveFeed(
                 throw e
             }
             pages += 1
+            val bodies = bodiesOf(page.events)
             for (event in page.events) {
-                val change = changeOf(event)
+                val change = changeOf(event, bodies[event.link?.linkId])
                 if (change == null) {
                     complete = false
                 } else {
@@ -64,7 +68,7 @@ class ProtonDriveFeed(
                 }
             }
             from = page.eventId
-            if (page.more == 0) {
+            if (!page.more) {
                 if (!complete) onStaleTree()
                 return ChangePage(from, changes, complete)
             }
@@ -73,6 +77,26 @@ class ProtonDriveFeed(
                 return ChangePage(from, changes, complete = false)
             }
         }
+    }
+
+    /**
+     * The bodies of the links a page touched, in one request.
+     *
+     * The newer log is "light": an event names the link and says whether it is shared or trashed, and nothing about the
+     * link's name, size or kind. Every event that changes a path needs those, so a page is read as two calls — the page,
+     * then one request for all of its bodies — rather than one request per event. A delete is not in it: the path it
+     * happened at is the index's, and a body for a node that is gone is not something to ask for.
+     */
+    private suspend fun bodiesOf(events: List<ProtonEventDto>): Map<String, ProtonLinkDto> {
+        val ids = events.filter { it.changesANode() }.mapNotNull { event -> event.link?.linkId }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        return transport.linkDetails(volumeId, ids).associateBy { link -> link.linkId }
+    }
+
+    /** Whether the event's own body has to be read for the change to be placed and recorded. */
+    private fun ProtonEventDto.changesANode(): Boolean = when (eventType) {
+        CREATED, UPDATED, METADATA_UPDATED -> true
+        else -> false
     }
 
     /**
@@ -87,17 +111,23 @@ class ProtonDriveFeed(
      * that holds it — so a created file that the index did not learn about would read as absent on both sides. Nothing is
      * invented in the recording either: a node is placed at the path the event named, with the size and the kind the
      * link's own body declares, which is exactly what enumerating the folder would have produced.
+     *
+     * A metadata event is the one case the light log leaves to arithmetic: it says a link's metadata changed, and the
+     * body says where that link now sits and what it is called. Both a rename and a move between folders arrive as this
+     * event, and both are placed the same way — at the path the body names now — so the only thing that decides between
+     * them is whether that path differs from the one the index remembers. A metadata event whose body names the same path
+     * is a size or a timestamp moving, which is [Change.Updated].
      */
-    private fun changeOf(event: ProtonEventDto): Change? {
-        val link = event.link ?: return null
+    private suspend fun changeOf(event: ProtonEventDto, link: ProtonLinkDto?): Change? {
+        val named = event.link ?: return null
         val change = when (event.eventType) {
-            CREATED -> childPath(link)?.let { Change.Created(it) }
-            UPDATED -> pathOf(link.linkId)?.let { Change.Updated(it) }
-            DELETED -> pathOf(link.linkId)?.let { Change.Deleted(it) }
+            CREATED -> link?.let { childPath(it) }?.let { Change.Created(it) }
+            UPDATED -> pathOf(named.linkId)?.takeIf { link != null }?.let { Change.Updated(it) }
+            DELETED -> pathOf(named.linkId)?.let { Change.Deleted(it) }
             METADATA_UPDATED -> {
-                val from = pathOf(link.linkId) ?: return null
-                val renamed = renamedChildPath(event, link) ?: return null
-                Change.Moved(path = renamed, from = from)
+                val from = pathOf(named.linkId) ?: return null
+                val now = link?.let { childPath(it) } ?: return null
+                if (now == from) Change.Updated(from) else Change.Moved(path = now, from = from)
             }
             else -> null
         } ?: return null
@@ -106,20 +136,28 @@ class ProtonDriveFeed(
     }
 
     /** Teaches the run's index what the page just said about one link. */
-    private fun record(change: Change, link: ProtonLinkDto) {
+    private fun record(change: Change, link: ProtonLinkDto?) {
         when (change) {
-            is Change.Created -> index.put(
-                ProtonDriveNode(
-                    path = change.path,
-                    isDirectory = link.isDirectory,
-                    sizeBytes = link.size,
-                    modifiedAtEpochMillis = null,
-                    uid = link.linkId,
-                ),
-            )
-            is Change.Updated -> index.node(change.path)?.let { index.put(it.copy(sizeBytes = link.size)) }
+            is Change.Created -> if (link != null) {
+                index.put(
+                    ProtonDriveNode(
+                        path = change.path,
+                        isDirectory = link.isDirectory,
+                        sizeBytes = link.size,
+                        modifiedAtEpochMillis = null,
+                        uid = link.linkId,
+                    ),
+                )
+            }
+            is Change.Updated -> {
+                val size = link?.size ?: return
+                index.node(change.path)?.let { index.put(it.copy(sizeBytes = size)) }
+            }
             is Change.Deleted -> index.removeSubtree(change.path)
-            is Change.Moved -> index.nodeByUid(link.linkId)?.let { index.put(it.copy(path = change.path)) }
+            is Change.Moved -> {
+                val uid = link?.linkId ?: return
+                index.nodeByUid(uid)?.let { index.put(it.copy(path = change.path)) }
+            }
         }
     }
 
@@ -131,12 +169,6 @@ class ProtonDriveFeed(
     private fun pathOf(uid: String): String? = index.nodeByUid(uid)?.path
 
     private fun parentPath(uid: String): String? = pathOf(uid) ?: return null
-
-    /** Where a renamed link went: the event carries the new name, encrypted to the same parent folder's key. */
-    private fun renamedChildPath(event: ProtonEventDto, link: ProtonLinkDto): String? {
-        val encrypted = event.data?.get("Name")?.jsonPrimitive?.content ?: return null
-        return parentPath(link.parentLinkId)?.let { parent -> pathIn(parent, nameOf(link.parentLinkId, encrypted)) }
-    }
 
     private fun nameOf(parentUid: String, encryptedName: String): String = try {
         source.nameOf(parentUid, encryptedName)

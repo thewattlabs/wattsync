@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use crate::random::fill_os_random;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::Aes256Gcm;
@@ -270,6 +273,103 @@ pub fn decrypt_file_content(enc_key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>
     Ok(out)
 }
 
+/// The handles a streamed read or write is addressed by, the way `sha1_stream` addresses its hashers.
+///
+/// The format's state stays in Rust: Kotlin never sees a content key or a chunk counter, only a number it must hand back
+/// and eventually close. A handle that was closed is refused rather than quietly starting a new file.
+static ENCRYPTORS: OnceLock<Mutex<HashMap<u64, FileEncryptor>>> = OnceLock::new();
+static DECRYPTORS: OnceLock<Mutex<HashMap<u64, FileDecryptor>>> = OnceLock::new();
+static NEXT_HANDLE: OnceLock<Mutex<u64>> = OnceLock::new();
+
+fn encryptors() -> &'static Mutex<HashMap<u64, FileEncryptor>> {
+    ENCRYPTORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn decryptors() -> &'static Mutex<HashMap<u64, FileDecryptor>> {
+    DECRYPTORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_handle() -> u64 {
+    let counter = NEXT_HANDLE.get_or_init(|| Mutex::new(1));
+    let mut guard = match counter.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let handle = *guard;
+    *guard = guard.saturating_add(1);
+    handle
+}
+
+/// Starts a streamed write and answers its handle. `0` is never a handle.
+pub fn create_encryptor(enc_key: &[u8]) -> Result<u64, CryptoError> {
+    let encryptor = FileEncryptor::new(enc_key)?;
+    let handle = next_handle();
+    let mut guard = match encryptors().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.insert(handle, encryptor);
+    Ok(handle)
+}
+
+pub fn encryptor_header(handle: u64) -> Option<Vec<u8>> {
+    let guard = match encryptors().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.get(&handle).map(|e| e.header().to_vec())
+}
+
+pub fn encryptor_chunk(handle: u64, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let mut guard = match encryptors().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match guard.get_mut(&handle) {
+        Some(encryptor) => encryptor.encrypt_chunk(plaintext),
+        None => Err(CryptoError::UnknownHandle(handle)),
+    }
+}
+
+pub fn encryptor_close(handle: u64) -> bool {
+    let mut guard = match encryptors().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.remove(&handle).is_some()
+}
+
+/// Starts a streamed read from a file's 68-byte header and answers its handle.
+pub fn create_decryptor(enc_key: &[u8], header: &[u8]) -> Result<u64, CryptoError> {
+    let decryptor = FileDecryptor::new(enc_key, header)?;
+    let handle = next_handle();
+    let mut guard = match decryptors().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.insert(handle, decryptor);
+    Ok(handle)
+}
+
+pub fn decryptor_chunk(handle: u64, chunk: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let mut guard = match decryptors().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match guard.get_mut(&handle) {
+        Some(decryptor) => decryptor.decrypt_chunk(chunk),
+        None => Err(CryptoError::UnknownHandle(handle)),
+    }
+}
+
+pub fn decryptor_close(handle: u64) -> bool {
+    let mut guard = match decryptors().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.remove(&handle).is_some()
+}
+
 pub fn plaintext_size(ciphertext_len: usize) -> Result<usize, CryptoError> {
     if ciphertext_len < HEADER_LEN {
         return Err(CryptoError::InvalidCiphertext(
@@ -458,6 +558,24 @@ mod tests {
             short.decrypt_chunk(cut).is_err(),
             "a chunk that lost bytes fails its tag rather than returning a shorter file"
         );
+    }
+
+    #[test]
+    fn a_closed_handle_is_refused() {
+        let handle = create_encryptor(&key()).unwrap();
+        assert!(encryptor_header(handle).is_some());
+        assert!(encryptor_chunk(handle, b"hello").is_ok());
+        assert!(encryptor_close(handle));
+        assert_eq!(encryptor_header(handle), None);
+        assert!(encryptor_chunk(handle, b"hello").is_err());
+        assert!(!encryptor_close(handle));
+
+        let ciphertext = encrypt_file_content(&key(), b"hello").unwrap();
+        let read = create_decryptor(&key(), &ciphertext[..HEADER_LEN]).unwrap();
+        let chunk = &ciphertext[HEADER_LEN..];
+        assert!(decryptor_chunk(read, chunk).is_ok());
+        assert!(decryptor_close(read));
+        assert!(decryptor_chunk(read, chunk).is_err());
     }
 
     #[test]

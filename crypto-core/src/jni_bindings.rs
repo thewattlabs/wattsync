@@ -299,6 +299,134 @@ pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_decryptFileContent
 }
 
 #[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_vaultEncryptorNew<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    raw_key: JByteArray<'local>,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jlong> {
+            let raw_key = match get_raw_key(env, &raw_key) {
+                Ok(k) => k,
+                Err(_) => return missing_argument(env),
+            };
+            let (enc_key, _) = vault::split_raw_key(&raw_key);
+            match vault::file::create_encryptor(enc_key) {
+                Ok(handle) => Ok(handle as jlong),
+                Err(_) => Ok(0),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_vaultEncryptorHeader<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            match vault::file::encryptor_header(handle as u64) {
+                Some(header) => respond(env, Ok(header)),
+                None => respond(
+                    env,
+                    Err::<Vec<u8>, _>(crate::error::CryptoError::UnknownHandle(handle as u64)),
+                ),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_vaultEncryptorChunk<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    plaintext: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let plaintext = match get_bytes(env, &plaintext) {
+                Ok(b) => b,
+                Err(_) => return missing_argument(env),
+            };
+            respond(env, vault::file::encryptor_chunk(handle as u64, &plaintext))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_vaultEncryptorClose(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jboolean> {
+            Ok(vault::file::encryptor_close(handle as u64) as jboolean)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_vaultDecryptorNew<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    raw_key: JByteArray<'local>,
+    header: JByteArray<'local>,
+) -> jlong {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jlong> {
+            let raw_key = match get_raw_key(env, &raw_key) {
+                Ok(k) => k,
+                Err(_) => return missing_argument(env),
+            };
+            let header = match get_bytes(env, &header) {
+                Ok(b) => b,
+                Err(_) => return missing_argument(env),
+            };
+            let (enc_key, _) = vault::split_raw_key(&raw_key);
+            match vault::file::create_decryptor(enc_key, &header) {
+                Ok(handle) => Ok(handle as jlong),
+                Err(_) => Ok(0),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_vaultDecryptorChunk<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    chunk: JByteArray<'local>,
+) -> JByteArray<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JByteArray<'local>> {
+            let chunk = match get_bytes(env, &chunk) {
+                Ok(b) => b,
+                Err(_) => return missing_argument(env),
+            };
+            respond(env, vault::file::decryptor_chunk(handle as u64, &chunk))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_vaultDecryptorClose(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jboolean> {
+            Ok(vault::file::decryptor_close(handle as u64) as jboolean)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
 pub extern "system" fn Java_wattsync_crypto_VaultCryptoNative_randomBytes<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,

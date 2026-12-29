@@ -284,32 +284,12 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      * parent and name, and the trash.
      */
     private fun write(method: String, path: String, request: Request): JsonObject? = when {
-        method == "POST" && Regex("/drive/shares/[^/]+/files").matches(path) -> {
-            val n = ++createdFiles
-            val linkId = "$CREATED_FILE-$n"
-            val revisionId = "$CREATED_REVISION-$n"
-            if (remembersWrites) {
-                storedLinks[linkId] = createdLink(linkId, FILE_TYPE, request).also { recordEvent(CREATED, it) }
-            }
-            buildJsonObject {
-                put(
-                    "File",
-                    buildJsonObject {
-                        put("ID", linkId)
-                        put("RevisionID", revisionId)
-                    },
-                )
-            }
-        }
-        method == "POST" && Regex("/drive/shares/[^/]+/folders").matches(path) -> {
+        method == "POST" && Regex("/drive/v2/volumes/[^/]+/folders").matches(path) -> {
             val linkId = "$CREATED_FOLDER-${++createdFolders}"
             if (remembersWrites) {
                 storedLinks[linkId] = createdLink(linkId, FOLDER_TYPE, request).also { recordEvent(CREATED, it) }
             }
             buildJsonObject { put("Folder", buildJsonObject { put("ID", linkId) }) }
-        }
-        method == "POST" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions").matches(path) -> buildJsonObject {
-            put("Revision", buildJsonObject { put("ID", "$DRAFT_REVISION-${++draftRevisions}") })
         }
         method == "POST" && Regex("/drive/v2/volumes/[^/]+/files").matches(path) -> {
             val n = ++createdFiles
@@ -333,15 +313,13 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
         }
         method == "PUT" && Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
             committed(path, request)
-        method == "PUT" && Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
-            committed(path, request)
         method == "DELETE" && Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) ->
             deletedDraftRevision(path)
         method == "DELETE" && Regex("/drive/v2/volumes/[^/]+/files/[^/]+\$").matches(path) -> deletedDraftNode(path)
         method == "POST" && path == "/drive/blocks" -> uploadLinks(request)
         method == "POST" && Regex("/drive/v2/volumes/[^/]+/trash_multiple").matches(path) ->
             trashed(request)
-        method == "PUT" && Regex("/drive/shares/[^/]+/links/[^/]+/move").matches(path) ->
+        method == "PUT" && Regex("/drive/v2/volumes/[^/]+/links/[^/]+/move").matches(path) ->
             moved(path, request)
         else -> null
     }
@@ -415,7 +393,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
      */
     private fun moved(path: String, request: Request): JsonObject {
         if (!remembersWrites) return buildJsonObject { put("Code", 1000) }
-        val linkId = path.split('/')[5]
+        val linkId = path.substringAfter("/links/").substringBefore('/')
         val body = request.jsonBody()
         storedLinks[linkId]?.let { link ->
             val fields = link.toMutableMap()
@@ -641,9 +619,7 @@ class MockProtonDriveServer(val fixtures: Fixtures = Fixtures.load()) {
                 put("Link", storedLinks[linkId] ?: fixtures.linkAt(linkId) ?: JsonObject(emptyMap()))
             }
         }
-        Regex("/drive/shares/[^/]+/files/[^/]+/revisions").matches(path) ->
-            buildJsonObject { put("Revisions", fixtures.file["Revisions"]!!) }
-        Regex("/drive/shares/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) -> {
+        Regex("/drive/v2/volumes/[^/]+/files/[^/]+/revisions/[^/]+").matches(path) -> {
             val revisionId = path.substringAfterLast('/')
             buildJsonObject {
                 put("Revision", committedRevisions[revisionId] ?: fixtures.file["Revision"]!!)

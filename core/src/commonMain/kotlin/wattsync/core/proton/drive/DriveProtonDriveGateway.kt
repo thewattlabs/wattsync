@@ -135,7 +135,7 @@ class DriveProtonDriveGateway(
 
         val nodeKey = source.fileKey(parent.uid, link)
         val contentKey = keyring.unwrapContentKey(nodeKey, properties.contentKeyPacket)
-        val revision = transport.revision(shareId, link.linkId, revisionId)
+        val revision = transport.revision(source.volumeId, link.linkId, revisionId)
         requireManifest(revision, link.linkId)
         val expected = attributesOf(revision, nodeKey, link.linkId)
         return content.openStream(revision, contentKey, expected)
@@ -166,7 +166,7 @@ class DriveProtonDriveGateway(
         val nodeKey = source.fileKey(parent.uid, link)
         try {
             val contentKey = keyring.unwrapContentKey(nodeKey, properties.contentKeyPacket)
-            val revision = transport.revision(shareId, link.linkId, revisionId)
+            val revision = transport.revision(source.volumeId, link.linkId, revisionId)
             requireManifest(revision, link.linkId)
             val expected = attributesOf(revision, nodeKey, link.linkId)
             return content.read(revision, contentKey, expected).plaintext
@@ -202,13 +202,14 @@ class DriveProtonDriveGateway(
      */
     override suspend fun contentDigest(path: String): String? {
         val resolver = resolver()
+        val source = requireSource()
         val normalized = Paths.normalize(path)
         val node = resolver.resolve(normalized) ?: return null
         if (node.isDirectory) return null
         val link = transport.link(shareId, node.uid)
         val properties = link.fileProperties ?: return null
         val revisionId = properties.activeRevision?.revisionId?.takeIf { it.isNotEmpty() } ?: return null
-        val revision = transport.revision(shareId, link.linkId, revisionId)
+        val revision = transport.revision(source.volumeId, link.linkId, revisionId)
         requireManifest(revision, link.linkId)
         return revision.blocks.sortedBy { it.index }.joinToString(",") { it.hash }
     }
@@ -295,7 +296,7 @@ class DriveProtonDriveGateway(
             )
         }
         val linkId = transport.createFolder(
-            shareId,
+            source.volumeId,
             ProtonCreateFolderDto(
                 parentLinkId = parent.uid,
                 encryptedName = created.identity.encryptedName,
@@ -417,7 +418,7 @@ class DriveProtonDriveGateway(
             )
         }
         transport.moveLink(
-            shareId,
+            source.volumeId,
             node.uid,
             ProtonMoveLinkDto(
                 parentLinkId = newParent.uid,

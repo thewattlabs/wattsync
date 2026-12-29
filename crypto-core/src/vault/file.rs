@@ -48,30 +48,202 @@ fn gcm_decrypt(
         .map_err(|e| CryptoError::Decryption(format!("{e}")))
 }
 
-pub fn encrypt_file_content(enc_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let mut header_nonce = [0u8; NONCE_LEN];
-    fill_os_random(&mut header_nonce);
-    let mut content_key = [0u8; 32];
-    fill_os_random(&mut content_key);
+/// How the format's nonces are drawn.
+///
+/// Random by default. It is a parameter only so the tests can drive the streamed path and the one-shot path from the
+/// same draws: with the same keys and the same nonces the two must produce identical bytes, which is what makes the
+/// one-shot function an oracle for the streamer rather than a second opinion.
+pub trait NonceSource {
+    fn header_nonce(&mut self) -> [u8; NONCE_LEN];
+    fn content_key(&mut self) -> [u8; 32];
+    fn chunk_nonce(&mut self, index: u64) -> [u8; NONCE_LEN];
+}
 
-    let mut payload = Vec::with_capacity(40);
-    payload.extend_from_slice(&[0xFF; 8]);
-    payload.extend_from_slice(&content_key);
-    let encrypted_payload = gcm_encrypt(enc_key, &header_nonce, &payload, &[])?;
+/// The operating system's randomness, which is what every caller outside the tests uses.
+pub struct OsNonces;
 
-    let mut out = Vec::with_capacity(HEADER_LEN + plaintext.len() + 28);
-    out.extend_from_slice(&header_nonce);
-    out.extend_from_slice(&encrypted_payload);
-
-    for (index, chunk) in plaintext.chunks(CHUNK_CLEARTEXT_LEN).enumerate() {
+impl NonceSource for OsNonces {
+    fn header_nonce(&mut self) -> [u8; NONCE_LEN] {
         let mut nonce = [0u8; NONCE_LEN];
         fill_os_random(&mut nonce);
+        nonce
+    }
+
+    fn content_key(&mut self) -> [u8; 32] {
+        let mut key = [0u8; 32];
+        fill_os_random(&mut key);
+        key
+    }
+
+    fn chunk_nonce(&mut self, _index: u64) -> [u8; NONCE_LEN] {
+        let mut nonce = [0u8; NONCE_LEN];
+        fill_os_random(&mut nonce);
+        nonce
+    }
+}
+
+/// Writes one file's ciphertext a chunk at a time.
+///
+/// The format is the one-shotted functions' format, not a second reading of it: this type owns the header it emitted
+/// and the chunk counter, and [`encrypt_file_content`] is the same loop over it. A streamed write emits [`header`] first
+/// and then one [`encrypt_chunk`] result per [`CHUNK_CLEARTEXT_LEN`] of plaintext, which is what lets a caller that never
+/// holds the file produce a file `cryptofs` reads.
+///
+/// [`header`]: FileEncryptor::header
+/// [`encrypt_chunk`]: FileEncryptor::encrypt_chunk
+pub struct FileEncryptor {
+    content_key: [u8; 32],
+    header_nonce: [u8; NONCE_LEN],
+    next_index: u64,
+    header: [u8; HEADER_LEN],
+}
+
+impl FileEncryptor {
+    pub fn new(enc_key: &[u8]) -> Result<Self, CryptoError> {
+        Self::with_nonces(enc_key, &mut OsNonces)
+    }
+
+    /// Builds the header from `nonces` and keeps the state the chunks need.
+    pub fn with_nonces(enc_key: &[u8], nonces: &mut dyn NonceSource) -> Result<Self, CryptoError> {
+        let header_nonce = nonces.header_nonce();
+        let content_key = nonces.content_key();
+
+        let mut payload = Vec::with_capacity(40);
+        payload.extend_from_slice(&[0xFF; 8]);
+        payload.extend_from_slice(&content_key);
+        let encrypted_payload = gcm_encrypt(enc_key, &header_nonce, &payload, &[])?;
+
+        let mut header = [0u8; HEADER_LEN];
+        header[..NONCE_LEN].copy_from_slice(&header_nonce);
+        header[NONCE_LEN..].copy_from_slice(&encrypted_payload);
+
+        Ok(Self {
+            content_key,
+            header_nonce,
+            next_index: 0,
+            header,
+        })
+    }
+
+    /// The 68 bytes a vault file starts with, which a streamed write emits before any chunk.
+    pub fn header(&self) -> &[u8] {
+        &self.header
+    }
+
+    /// One chunk of at most [`CHUNK_CLEARTEXT_LEN`] bytes, as `nonce || ciphertext || tag`.
+    ///
+    /// The chunk's index is inside its associated data, so the file's chunk order is part of what each chunk
+    /// authenticates: a streamed reader that has the chunks in the wrong order fails rather than silently reassembling
+    /// the file.
+    pub fn encrypt_chunk(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        self.encrypt_chunk_with(plaintext, &mut OsNonces)
+    }
+
+    pub fn encrypt_chunk_with(
+        &mut self,
+        plaintext: &[u8],
+        nonces: &mut dyn NonceSource,
+    ) -> Result<Vec<u8>, CryptoError> {
+        if plaintext.len() > CHUNK_CLEARTEXT_LEN {
+            return Err(CryptoError::Encryption(format!(
+                "chunk of {} bytes is larger than {CHUNK_CLEARTEXT_LEN}",
+                plaintext.len()
+            )));
+        }
+        let index = self.next_index;
+        let nonce = nonces.chunk_nonce(index);
         let mut aad = Vec::with_capacity(20);
-        aad.extend_from_slice(&(index as u64).to_be_bytes());
-        aad.extend_from_slice(&header_nonce);
-        let encrypted = gcm_encrypt(&content_key, &nonce, chunk, &aad)?;
+        aad.extend_from_slice(&index.to_be_bytes());
+        aad.extend_from_slice(&self.header_nonce);
+        let encrypted = gcm_encrypt(&self.content_key, &nonce, plaintext, &aad)?;
+        self.next_index += 1;
+        let mut out = Vec::with_capacity(NONCE_LEN + encrypted.len());
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&encrypted);
+        Ok(out)
+    }
+
+    /// How many chunks have been written, which is the index the next one carries.
+    pub fn chunks_written(&self) -> u64 {
+        self.next_index
+    }
+}
+
+/// Reads one file's ciphertext a chunk at a time.
+pub struct FileDecryptor {
+    content_key: [u8; 32],
+    header_nonce: [u8; NONCE_LEN],
+    next_index: u64,
+}
+
+impl FileDecryptor {
+    /// Parses the 68-byte header and unwraps the file's content key.
+    pub fn new(enc_key: &[u8], header: &[u8]) -> Result<Self, CryptoError> {
+        if header.len() < HEADER_LEN {
+            return Err(CryptoError::InvalidCiphertext(format!(
+                "file shorter than header: {}",
+                header.len()
+            )));
+        }
+        let header_nonce: &[u8; NONCE_LEN] = header[0..NONCE_LEN].try_into().unwrap();
+        let payload = gcm_decrypt(enc_key, header_nonce, &header[NONCE_LEN..HEADER_LEN], &[])?;
+        if payload.len() != 40 || payload[0..8] != [0xFF; 8] {
+            return Err(CryptoError::InvalidCiphertext(
+                "invalid header payload".into(),
+            ));
+        }
+        let mut content_key = [0u8; 32];
+        content_key.copy_from_slice(&payload[8..40]);
+        Ok(Self {
+            content_key,
+            header_nonce: *header_nonce,
+            next_index: 0,
+        })
+    }
+
+    /// One chunk, `nonce || ciphertext || tag`, at the index the reader has reached.
+    pub fn decrypt_chunk(&mut self, chunk: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        if chunk.len() < NONCE_LEN + TAG_LEN + 1 {
+            return Err(CryptoError::InvalidCiphertext("chunk too short".into()));
+        }
+        if chunk.len() > CHUNK_CIPHERTEXT_LEN {
+            return Err(CryptoError::InvalidCiphertext(format!(
+                "chunk of {} bytes is larger than {CHUNK_CIPHERTEXT_LEN}",
+                chunk.len()
+            )));
+        }
+        let nonce: &[u8; NONCE_LEN] = chunk[0..NONCE_LEN].try_into().unwrap();
+        let mut aad = Vec::with_capacity(20);
+        aad.extend_from_slice(&self.next_index.to_be_bytes());
+        aad.extend_from_slice(&self.header_nonce);
+        let plaintext = gcm_decrypt(&self.content_key, nonce, &chunk[NONCE_LEN..], &aad)?;
+        self.next_index += 1;
+        Ok(plaintext)
+    }
+
+    /// How many chunks have been read, which is the index the next one must carry.
+    pub fn chunks_read(&self) -> u64 {
+        self.next_index
+    }
+}
+
+pub fn encrypt_file_content(enc_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    encrypt_file_content_with(enc_key, plaintext, &mut OsNonces)
+}
+
+/// The whole file in one call, over the same state machine a streamed write uses.
+///
+/// The nonces are a parameter so a test can hand both paths the same draws; every other caller passes [`OsNonces`].
+pub fn encrypt_file_content_with(
+    enc_key: &[u8],
+    plaintext: &[u8],
+    nonces: &mut dyn NonceSource,
+) -> Result<Vec<u8>, CryptoError> {
+    let mut encryptor = FileEncryptor::with_nonces(enc_key, nonces)?;
+    let mut out = Vec::with_capacity(HEADER_LEN + plaintext.len() + 28);
+    out.extend_from_slice(encryptor.header());
+    for chunk in plaintext.chunks(CHUNK_CLEARTEXT_LEN) {
+        out.extend_from_slice(&encryptor.encrypt_chunk_with(chunk, nonces)?);
     }
     Ok(out)
 }
@@ -83,41 +255,17 @@ pub fn decrypt_file_content(enc_key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>
             ciphertext.len()
         )));
     }
-    let header_nonce: &[u8; NONCE_LEN] = ciphertext[0..NONCE_LEN].try_into().unwrap();
-    let payload = gcm_decrypt(
-        enc_key,
-        header_nonce,
-        &ciphertext[NONCE_LEN..HEADER_LEN],
-        &[],
-    )?;
-    if payload.len() != 40 || payload[0..8] != [0xFF; 8] {
-        return Err(CryptoError::InvalidCiphertext(
-            "invalid header payload".into(),
-        ));
-    }
-    let content_key = &payload[8..40];
-
+    let mut decryptor = FileDecryptor::new(enc_key, &ciphertext[..HEADER_LEN])?;
     let mut out = Vec::new();
     let mut rest = &ciphertext[HEADER_LEN..];
-    let mut index: u64 = 0;
     while !rest.is_empty() {
         let chunk_len = if rest.len() > CHUNK_CIPHERTEXT_LEN {
             CHUNK_CIPHERTEXT_LEN
         } else {
             rest.len()
         };
-        if chunk_len < NONCE_LEN + TAG_LEN + 1 {
-            return Err(CryptoError::InvalidCiphertext("chunk too short".into()));
-        }
-        let chunk = &rest[..chunk_len];
-        let nonce: &[u8; NONCE_LEN] = chunk[0..NONCE_LEN].try_into().unwrap();
-        let mut aad = Vec::with_capacity(20);
-        aad.extend_from_slice(&index.to_be_bytes());
-        aad.extend_from_slice(header_nonce);
-        let plaintext_chunk = gcm_decrypt(content_key, nonce, &chunk[NONCE_LEN..], &aad)?;
-        out.extend_from_slice(&plaintext_chunk);
+        out.extend_from_slice(&decryptor.decrypt_chunk(&rest[..chunk_len])?);
         rest = &rest[chunk_len..];
-        index += 1;
     }
     Ok(out)
 }
@@ -199,6 +347,123 @@ mod tests {
         let last = ct.len() - 1;
         ct[last] ^= 0xff;
         assert!(decrypt_file_content(&key(), &ct).is_err());
+    }
+
+    /// Fixed draws, so the one-shot path and the streamed path can be compared byte for byte.
+    #[derive(Default)]
+    struct FixedNonces;
+
+    impl NonceSource for FixedNonces {
+        fn header_nonce(&mut self) -> [u8; NONCE_LEN] {
+            [9u8; NONCE_LEN]
+        }
+
+        fn content_key(&mut self) -> [u8; 32] {
+            [3u8; 32]
+        }
+
+        fn chunk_nonce(&mut self, index: u64) -> [u8; NONCE_LEN] {
+            let mut nonce = [0u8; NONCE_LEN];
+            nonce[..8].copy_from_slice(&index.to_be_bytes());
+            nonce[8..].copy_from_slice(&[7, 11, 13, 17]);
+            nonce
+        }
+    }
+
+    #[test]
+    fn streamed_encryption_equals_one_shot_for_the_same_nonces() {
+        let sizes = [
+            0usize,
+            1,
+            CHUNK_CLEARTEXT_LEN,
+            CHUNK_CLEARTEXT_LEN + 1,
+            3 * CHUNK_CLEARTEXT_LEN + 17,
+        ];
+        for size in sizes {
+            let plaintext: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+
+            let one_shot = encrypt_file_content_with(&key(), &plaintext, &mut FixedNonces).unwrap();
+
+            let mut encryptor = FileEncryptor::with_nonces(&key(), &mut FixedNonces).unwrap();
+            let mut streamed = encryptor.header().to_vec();
+            for chunk in plaintext.chunks(CHUNK_CLEARTEXT_LEN) {
+                let encrypted = encryptor
+                    .encrypt_chunk_with(chunk, &mut FixedNonces)
+                    .unwrap();
+                streamed.extend_from_slice(&encrypted);
+            }
+
+            assert_eq!(
+                one_shot, streamed,
+                "a streamed write of {size} bytes is the same file"
+            );
+            assert_eq!(decrypt_file_content(&key(), &streamed).unwrap(), plaintext);
+        }
+    }
+
+    #[test]
+    fn a_streamed_reader_reassembles_what_a_streamed_writer_wrote() {
+        let plaintext: Vec<u8> = (0..(2 * CHUNK_CLEARTEXT_LEN + 5) as u32)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let ciphertext = encrypt_file_content(&key(), &plaintext).unwrap();
+
+        let mut decryptor = FileDecryptor::new(&key(), &ciphertext[..HEADER_LEN]).unwrap();
+        let mut out = Vec::new();
+        let mut rest = &ciphertext[HEADER_LEN..];
+        while !rest.is_empty() {
+            let chunk_len = if rest.len() > CHUNK_CIPHERTEXT_LEN {
+                CHUNK_CIPHERTEXT_LEN
+            } else {
+                rest.len()
+            };
+            out.extend_from_slice(&decryptor.decrypt_chunk(&rest[..chunk_len]).unwrap());
+            rest = &rest[chunk_len..];
+        }
+
+        assert_eq!(out, plaintext);
+        assert_eq!(decryptor.chunks_read(), 3);
+    }
+
+    #[test]
+    fn chunks_out_of_order_are_refused() {
+        let plaintext = vec![4u8; 2 * CHUNK_CLEARTEXT_LEN];
+        let ciphertext = encrypt_file_content(&key(), &plaintext).unwrap();
+        let first = &ciphertext[HEADER_LEN..HEADER_LEN + CHUNK_CIPHERTEXT_LEN];
+        let second = &ciphertext[HEADER_LEN + CHUNK_CIPHERTEXT_LEN..];
+
+        let mut decryptor = FileDecryptor::new(&key(), &ciphertext[..HEADER_LEN]).unwrap();
+
+        assert!(
+            decryptor.decrypt_chunk(second).is_err(),
+            "the chunk index is authenticated, so the second chunk cannot pass as the first"
+        );
+        assert!(decryptor.decrypt_chunk(first).is_ok());
+    }
+
+    #[test]
+    fn a_truncated_final_chunk_is_refused() {
+        let plaintext = vec![5u8; CHUNK_CLEARTEXT_LEN + 10];
+        let ciphertext = encrypt_file_content(&key(), &plaintext).unwrap();
+        let last = &ciphertext[HEADER_LEN + CHUNK_CIPHERTEXT_LEN..];
+        let cut = &last[..last.len() - 20];
+
+        let mut decryptor = FileDecryptor::new(&key(), &ciphertext[..HEADER_LEN]).unwrap();
+        assert!(decryptor
+            .decrypt_chunk(&ciphertext[HEADER_LEN..HEADER_LEN + CHUNK_CIPHERTEXT_LEN])
+            .is_ok());
+
+        let mut short = FileDecryptor::new(&key(), &ciphertext[..HEADER_LEN]).unwrap();
+        assert!(
+            short.decrypt_chunk(cut).is_err(),
+            "a chunk that lost bytes fails its tag rather than returning a shorter file"
+        );
+    }
+
+    #[test]
+    fn a_header_shorter_than_the_format_is_refused() {
+        assert!(FileDecryptor::new(&key(), &[0u8; HEADER_LEN - 1]).is_err());
+        assert!(FileDecryptor::new(&key(), &[]).is_err());
     }
 
     #[test]

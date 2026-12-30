@@ -154,4 +154,28 @@ class BackupPrefilterTest {
         assertEquals(1, second.skippedFiles)
         assertTrue(targetInner.files.containsKey("kept.txt"))
     }
+
+    @Test
+    fun aSkippedFileKeepsTheChunkDigestsItsUploadRecorded() = runTest {
+        val manifests = wattsync.core.state.InMemoryDigestManifestStore()
+        val bytes = ByteArray(VerifyEngine.CHUNK_BYTES + 1024) { (it % 251).toByte() }
+        val sourceInner = FakeBackend(exposesFeed = false)
+        sourceInner.files["a.bin"] = bytes
+        sourceInner.mtimes["a.bin"] = 1_000L
+        val targetInner = FakeBackend()
+        val engine = BackupEngine(hasher, logStore, manifests = manifests)
+        engine.run(pair, CountingBackend(sourceInner), CountingBackend(targetInner))
+
+        val uploaded = manifests.allForPair(pair.id)[wattsync.core.state.PairSide.TARGET]!!.getValue("a.bin")
+        assertEquals(2, uploaded.chunkSha256?.size, "four mebibytes and a kibibyte is two chunks")
+
+        val second = engine.run(pair, CountingBackend(sourceInner), CountingBackend(targetInner))
+
+        assertEquals(1, second.skippedFiles)
+        val skipped = manifests.allForPair(pair.id)[wattsync.core.state.PairSide.TARGET]!!.getValue("a.bin")
+        assertEquals(uploaded.chunkSha256, skipped.chunkSha256, "the skip writes back the digests it already had")
+        assertEquals(uploaded.chunkBytes, skipped.chunkBytes)
+        assertEquals(uploaded.headSha256, skipped.headSha256, "and the slices a sample check compares")
+        assertTrue(skipped.chunkPlan() != null, "so a stopped FULL pass can still resume against this record")
+    }
 }

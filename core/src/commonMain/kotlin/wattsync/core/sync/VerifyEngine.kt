@@ -626,6 +626,25 @@ class VerifyEngine(
         mark: TimeMark,
         resumeFrom: Long,
     ): Examined {
+        // Both ways of comparing read the bytes a record names, so a file of another size is a finding about its size
+        // before either of them starts: a chunked pass would match every chunk it was asked for and prove nothing about
+        // what the record does not mention, and reading a file whose size already disagrees cannot make it the
+        // recorded one. It is the same verdict `STRUCTURE` reaches, at the depth that costs the most.
+        val listed = file.sizeBytes
+        if (record != null && listed != null && listed != record.sizeBytes) {
+            log(
+                pair = pair,
+                side = sideName,
+                path = file.path,
+                sizeBytes = listed,
+                plaintextSha256 = null,
+                expectedSha256 = record.sha256,
+                result = TransferResult.FAILED,
+                error = "size is $listed bytes, recorded as ${record.sizeBytes}",
+                since = startedAt,
+            )
+            return Examined(VerifyOutcome.SIZE_CHANGED)
+        }
         val plan = record?.chunkPlan()
         if (plan != null) {
             val compared = try {
@@ -825,6 +844,26 @@ class VerifyEngine(
                     since = startedAt,
                 )
                 return Examined(outcome = null, stoppedAtOffset = read, chunked = true)
+            }
+        }
+        // The listing had no size, so the record's own size is the only bound this pass had. One byte past it settles
+        // whether the file is exactly what was recorded: nothing there means it is, and a byte means it grew.
+        if (file.sizeBytes == null) {
+            val past = backend.readRange(file.path, size, 1)
+            if (past != null && past.isNotEmpty()) {
+                log(
+                    pair = pair,
+                    side = sideName,
+                    path = file.path,
+                    sizeBytes = size + past.size,
+                    plaintextSha256 = null,
+                    expectedSha256 = record.sha256,
+                    result = TransferResult.FAILED,
+                    error = "the file is longer than the $size bytes recorded, and the listing names no size to say by " +
+                        "how much",
+                    since = startedAt,
+                )
+                return Examined(VerifyOutcome.MISMATCHED, read - resumeFrom)
             }
         }
         log(pair, sideName, file.path, size, record.sha256, record.sha256, TransferResult.SUCCESS, null, startedAt)

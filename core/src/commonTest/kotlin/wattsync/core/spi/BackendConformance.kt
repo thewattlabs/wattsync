@@ -360,6 +360,38 @@ abstract class BackendConformance {
         assertFailsWith<NotFoundException> { backend.metadata(path) }
     }
 
+    @Test
+    fun abortingASinkThatAlreadyClosedKeepsWhatItWrote() = runTest {
+        val streaming = backend.streaming ?: return@runTest
+        val path = "streamed-closed-then-aborted.bin"
+        val content = "a finished write".encodeToByteArray()
+
+        val sink = streaming.openSink(path)
+        sink.write(content, 0, content.size)
+        sink.close()
+        sink.abort()
+
+        assertContentEquals(
+            content,
+            backend.read(path),
+            "a cleanup that runs after a successful write must not take the file with it",
+        )
+        backend.delete(path, recursive = false)
+    }
+
+    @Test
+    fun abortingTwiceIsSafe() = runTest {
+        val streaming = backend.streaming ?: return@runTest
+        val path = "streamed-aborted-twice.bin"
+
+        val sink = streaming.openSink(path)
+        sink.write("half a file".encodeToByteArray(), 0, 11)
+        sink.abort()
+        sink.abort()
+
+        assertFailsWith<NotFoundException> { backend.metadata(path) }
+    }
+
     /** A source over a byte array, at a buffer size that is not the engine's, so short reads are exercised. */
     private class ChunkedSource(
         private val bytes: ByteArray,

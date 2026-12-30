@@ -10,7 +10,10 @@ package wattsync.core.spi
 interface ByteSource {
 
     /**
-     * Reads at most [length] bytes into [buffer] from [offset], returning how many were read.
+     * Reads at most [length] bytes into [buffer] at [offset], returning how many were read.
+     *
+     * [offset] is the position in [buffer] to fill, not a position in the file: a source is a sequence, and its place in
+     * it is the source's own business.
      *
      * `0` means the file ended, and keeps meaning it: a caller that loops until `0` is correct. A short read is not an
      * error and not the end — a network transport delivers what it has.
@@ -26,16 +29,21 @@ interface ByteSource {
  * [close] finishes the write and leaves the file readable; [abort] finishes it by leaving nothing behind. A sink is
  * opened on the path the caller names, which is a staged path in every engine, so a failed write never has to be
  * undone at the final one.
+ *
+ * A sink is finished once. [abort] on a sink that already closed is a no-op — the file [close] produced is what the
+ * caller asked for, and a cleanup that ran after a successful write must not delete it. Both finishing calls are safe
+ * on a sink whose write already failed, because every engine's `finally` reaches for them.
  */
 interface ByteSink {
 
+    /** Writes [length] bytes of [buffer] from [offset]; a sink that cannot hold them has no way to accept part. */
     suspend fun write(buffer: ByteArray, offset: Int, length: Int)
 
     suspend fun flush()
 
     suspend fun close()
 
-    /** Stops the write and promises the opened path is gone. */
+    /** Stops the write and promises the opened path is gone. A no-op on a sink that already [close]d. */
     suspend fun abort()
 }
 
@@ -55,8 +63,12 @@ interface ByteSink {
  *   engines stage, and [Backend.move] is how a staged file becomes the real one.
  * - A source and a sink hold an open transport until they are closed. [ByteSink.abort] and [ByteSource.close] must be
  *   safe to call on a stream that already failed, because every engine's `finally` calls them.
- * - Cancellation is the caller's to check between reads. A backend that blocks for minutes inside one [ByteSource.read]
- *   is allowed by this contract and is why the engines' buffer size is small.
+ * - Cancellation is the caller's to check between reads: [copyStream], `Transfer.digestOf` and `Transfer.copyInto` do it
+ *   once per buffer, so a cancelled run stops within [STREAM_BUFFER_BYTES] rather than at the end of the file. A backend
+ *   that blocks for minutes inside one [ByteSource.read] is allowed by this contract and is why the buffer is small.
+ * - What a stream physically is, per backend, is `SPECS.md` §3: a socket for WebDAV, SFTP and SMB, a chunk-at-a-time
+ *   transfer for filen and the vault, a whole block's worth for Proton Drive, and a disk passthrough for MEGA, whose
+ *   source completes its download before it answers the first byte.
  */
 interface Streaming {
 

@@ -260,11 +260,30 @@ class VerifyEngineTest {
     }
 
     @Test
-    fun everyFindingIsALogRowWithBothDigests(): Unit = runBlocking {
+    fun aFileOfADifferentSizeIsAFindingAboutItsSizeRatherThanItsDigest(): Unit = runBlocking {
         val target = FakeBackend()
         val manifests = InMemoryDigestManifestStore()
         val log = InMemoryTransferLogStore()
         target.files["file.txt"] = "damaged".encodeToByteArray()
+        manifests.record("pair-1", PairSide.TARGET, "file.txt", recordFor("original".encodeToByteArray()))
+
+        val summary = engine(manifests, log).run(pair(), FakeBackend(), target, IntegrityDepth.FULL)
+
+        assertEquals(1, summary.sizeChanged, "the size is what disagrees, and it is decided before a byte is read")
+        val row = log.entriesForPair("pair-1").single { it.relativePath == "file.txt" }
+        assertEquals(hasher.sha256Hex("original".encodeToByteArray()), row.expectedSha256, "the record's digest is named")
+        assertTrue(
+            row.errorMessage.orEmpty().contains("size is 7 bytes, recorded as 8"),
+            "and so is both sizes: ${row.errorMessage}",
+        )
+    }
+
+    @Test
+    fun everyFindingIsALogRowWithBothDigests(): Unit = runBlocking {
+        val target = FakeBackend()
+        val manifests = InMemoryDigestManifestStore()
+        val log = InMemoryTransferLogStore()
+        target.files["file.txt"] = "damaged!".encodeToByteArray()
         manifests.record("pair-1", PairSide.TARGET, "file.txt", recordFor("original".encodeToByteArray()))
 
         engine(manifests, log).run(pair(), FakeBackend(), target, IntegrityDepth.FULL)
@@ -272,7 +291,7 @@ class VerifyEngineTest {
         val row = log.entriesForPair("pair-1").single { it.relativePath == "file.txt" }
         assertEquals(TransferDirection.VERIFY, row.direction)
         assertEquals(hasher.sha256Hex("original".encodeToByteArray()), row.expectedSha256)
-        assertEquals(hasher.sha256Hex("damaged".encodeToByteArray()), row.plaintextSha256)
+        assertEquals(hasher.sha256Hex("damaged!".encodeToByteArray()), row.plaintextSha256)
         assertTrue(row.errorMessage!!.startsWith("target:"), "the row says which side it is about")
     }
 

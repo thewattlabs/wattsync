@@ -1,10 +1,14 @@
 package wattsync.core.sync
 
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import wattsync.core.hash.DigestKind
+import wattsync.core.hash.DigestSink
 import wattsync.core.hash.Hasher
 import wattsync.core.hash.HeadTail
 import wattsync.core.spi.Backend
+import wattsync.core.spi.ByteSink
+import wattsync.core.spi.ByteSource
 import wattsync.core.spi.ProviderDigestKind
 import wattsync.core.spi.STREAM_BUFFER_BYTES
 
@@ -24,12 +28,16 @@ internal data class FileDigest(
     val blake3Hex: String? = null,
     val sha512Hex: String? = null,
     /**
-     * SHA-256 of each [VerifyEngine.CHUNK_BYTES] piece of the file, in order.
+     * SHA-256 of each chunk of the file, in order.
      *
      * Collected on the way past for the same reason as the whole-file digest: a resumed `FULL` check compares these
-     * instead of re-reading, and a record that had to hold the file to produce them would defeat the point.
+     * instead of re-reading, and a record that had to hold the file to produce them would defeat the point. The size a
+     * chunk covers travels with them, because a record that names one without the other is a record nothing can
+     * compare against.
      */
     val chunkSha256: List<String> = emptyList(),
+    /** How many bytes each entry of [chunkSha256] covers, or `null` when this digest carries no chunk boundaries. */
+    val chunkBytes: Long? = null,
 )
 
 /**
@@ -51,12 +59,15 @@ internal suspend fun digestOf(
 
     val source = streaming.openSource(path)
     val sha = hasher.incremental(DigestKind.SHA256)
-    val witness = witnessKind?.let { kind -> hasher.incremental(witnessKind(kind)) }
+    val compared = comparedDigestKind(witnessKind)
+    val witness = compared?.let { hasher.incremental(it) }
     val headTail = HeadTail()
     val chunks = ChunkDigests(hasher)
+    var failure: Throwable? = null
     try {
         val buffer = ByteArray(STREAM_BUFFER_BYTES)
         while (true) {
+            coroutineContext.ensureActive()
             val read = source.read(buffer, 0, buffer.size)
             if (read <= 0) break
             sha.update(buffer, 0, read)
@@ -65,17 +76,21 @@ internal suspend fun digestOf(
             chunks.update(buffer, 0, read)
             onBytes(headTail.totalBytes)
         }
+    } catch (e: Throwable) {
+        failure = e
+        throw e
     } finally {
-        source.close()
+        closeQuietly(source, failure)
     }
     return FileDigest(
         sha256 = sha.finishHex(),
         sizeBytes = headTail.totalBytes,
         headSha256 = hasher.sha256Hex(headTail.headBytes()),
         tailSha256 = hasher.sha256Hex(headTail.tailBytes()),
-        blake3Hex = witnessKind.takeIf { it == ProviderDigestKind.BLAKE3 }?.let { witness?.finishHex() },
-        sha512Hex = witnessKind.takeIf { it == ProviderDigestKind.SHA512 }?.let { witness?.finishHex() },
+        blake3Hex = witnessHex(witness, compared, DigestKind.BLAKE3),
+        sha512Hex = witnessHex(witness, compared, DigestKind.SHA512),
         chunkSha256 = chunks.finish(),
+        chunkBytes = VerifyEngine.CHUNK_BYTES.toLong(),
     )
 }
 
@@ -102,15 +117,18 @@ internal suspend fun copyInto(
     }
 
     val sha = hasher.incremental(DigestKind.SHA256)
-    val witness = witnessKind?.let { kind -> hasher.incremental(witnessKind(kind)) }
+    val compared = comparedDigestKind(witnessKind)
+    val witness = compared?.let { hasher.incremental(it) }
     val headTail = HeadTail()
     val chunks = ChunkDigests(hasher)
     val input = sourceStream.openSource(path)
+    var failure: Throwable? = null
     try {
         val output = targetStream.openSink(stagingPath)
         try {
             val buffer = ByteArray(STREAM_BUFFER_BYTES)
             while (true) {
+                coroutineContext.ensureActive()
                 val read = input.read(buffer, 0, buffer.size)
                 if (read <= 0) break
                 output.write(buffer, 0, read)
@@ -121,24 +139,25 @@ internal suspend fun copyInto(
                 onBytes(headTail.totalBytes)
             }
             output.close()
-        } catch (e: CancellationException) {
-            output.abort()
-            throw e
-        } catch (e: Exception) {
-            output.abort()
+        } catch (e: Throwable) {
+            abortQuietly(output, e)
             throw e
         }
+    } catch (e: Throwable) {
+        failure = e
+        throw e
     } finally {
-        input.close()
+        closeQuietly(input, failure)
     }
     return FileDigest(
         sha256 = sha.finishHex(),
         sizeBytes = headTail.totalBytes,
         headSha256 = hasher.sha256Hex(headTail.headBytes()),
         tailSha256 = hasher.sha256Hex(headTail.tailBytes()),
-        blake3Hex = witnessKind.takeIf { it == ProviderDigestKind.BLAKE3 }?.let { witness?.finishHex() },
-        sha512Hex = witnessKind.takeIf { it == ProviderDigestKind.SHA512 }?.let { witness?.finishHex() },
+        blake3Hex = witnessHex(witness, compared, DigestKind.BLAKE3),
+        sha512Hex = witnessHex(witness, compared, DigestKind.SHA512),
         chunkSha256 = chunks.finish(),
+        chunkBytes = VerifyEngine.CHUNK_BYTES.toLong(),
     )
 }
 
@@ -170,15 +189,45 @@ private fun wholeFileDigest(bytes: ByteArray, hasher: Hasher, witnessKind: Provi
     sizeBytes = bytes.size.toLong(),
     headSha256 = hasher.sha256Hex(bytes.copyOfRange(0, minOf(SAMPLE_BYTES, bytes.size))),
     tailSha256 = hasher.sha256Hex(bytes.copyOfRange(maxOf(0, bytes.size - SAMPLE_BYTES), bytes.size)),
-    blake3Hex = if (witnessKind == ProviderDigestKind.BLAKE3) hasher.blake3Hex(bytes) else null,
-    sha512Hex = if (witnessKind == ProviderDigestKind.SHA512) hasher.sha512Hex(bytes) else null,
+    blake3Hex = if (comparedDigestKind(witnessKind) == DigestKind.BLAKE3) hasher.blake3Hex(bytes) else null,
+    sha512Hex = if (comparedDigestKind(witnessKind) == DigestKind.SHA512) hasher.sha512Hex(bytes) else null,
     chunkSha256 = chunkDigestsOf(hasher, bytes),
+    chunkBytes = VerifyEngine.CHUNK_BYTES.toLong(),
 )
 
-private fun witnessKind(kind: ProviderDigestKind): DigestKind = when (kind) {
+/**
+ * The digest to compute for a provider that declares [kind], or `null` when this app cannot compute it.
+ *
+ * A record only ever stores a `BLAKE3` or a `SHA-512` from a witness, because those are the two kinds this app can
+ * compare against what the provider says. A token (`PROVIDER_ETAG`), a provider's own manifest (`PROVIDER_MANIFEST`) and
+ * a checksum this app does not implement (`CRC64`, `MD5`) are recorded as the provider's answer and never recomputed —
+ * so asking for one costs nothing here rather than a second pass over every byte whose answer is then discarded.
+ */
+private fun comparedDigestKind(kind: ProviderDigestKind?): DigestKind? = when (kind) {
     ProviderDigestKind.BLAKE3 -> DigestKind.BLAKE3
     ProviderDigestKind.SHA512 -> DigestKind.SHA512
-    else -> DigestKind.SHA256
+    else -> null
+}
+
+private fun witnessHex(sink: DigestSink?, computed: DigestKind?, wanted: DigestKind): String? =
+    if (computed == wanted) sink?.finishHex() else null
+
+/** Closes a source without letting its failure replace the one being unwound, which `finally` would otherwise do. */
+private suspend fun closeQuietly(source: ByteSource, cause: Throwable?) {
+    try {
+        source.close()
+    } catch (e: Exception) {
+        cause?.addSuppressed(e)
+    }
+}
+
+/** Abandons a sink without letting its failure replace the one being unwound. */
+private suspend fun abortQuietly(sink: ByteSink, cause: Throwable) {
+    try {
+        sink.abort()
+    } catch (e: Exception) {
+        cause.addSuppressed(e)
+    }
 }
 
 /** How much of each end a digest record samples; the same slice `VerifyEngine` compares. */

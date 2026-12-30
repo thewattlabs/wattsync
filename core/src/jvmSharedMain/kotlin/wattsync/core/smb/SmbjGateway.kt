@@ -247,9 +247,9 @@ class SmbjGateway(private val config: SmbConfig) : SmbGateway {
         var finished = false
         return object : ByteSink {
             override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
-                if (length <= 0) return
-                val written = call { _ -> file.write(buffer, position, offset, length) }
-                position += written
+                position = writeFully(path, buffer, offset, length, position) { at, from, left ->
+                    call { _ -> file.write(buffer, at, from, left) }.toInt()
+                }
             }
 
             override suspend fun flush() = Unit

@@ -20,6 +20,8 @@ import wattsync.core.model.EndpointRef
 import wattsync.core.model.SideEncryption
 import wattsync.core.model.SyncMode
 import wattsync.core.model.SyncPair
+import wattsync.core.spi.Backend
+import wattsync.core.spi.FileEntry
 import wattsync.core.state.FileDigestManifestStore
 import wattsync.core.state.InMemoryDigestManifestStore
 import wattsync.core.state.PairSide
@@ -261,5 +263,72 @@ class VerifyChunkedTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun aFileThatGrewSinceItWasRecordedFailsAtTheSizeTheRecordNames() = runBlocking {
+        val recorded = twentyMebibytes()
+        val target = backendWith(recorded + byteArrayOf(7))
+        val manifests = InMemoryDigestManifestStore()
+        manifests.record(pair.id, PairSide.TARGET, "big.bin", recordFor(recorded))
+        val log = InMemoryTransferLogStore()
+
+        val summary = engine(manifests, log)
+            .run(pair, FakeBackend(exposesFeed = false), target, IntegrityDepth.FULL)
+
+        assertEquals(1, summary.sizeChanged, "a file longer than its record has not matched it")
+        assertEquals(0, summary.matched)
+        assertEquals(emptyList(), target.rangeRequests, "and it was not compared chunk by chunk at all")
+        val row = log.entriesForPair(pair.id).single { it.direction == TransferDirection.VERIFY }
+        assertEquals(TransferResult.FAILED, row.result)
+        assertTrue(
+            row.errorMessage.orEmpty().contains("size is ${recorded.size + 1} bytes, recorded as ${recorded.size}"),
+            "the row names both sizes: ${row.errorMessage}",
+        )
+    }
+
+    @Test
+    fun aFileThatGrewIsCaughtEvenWhenTheListingNamesNoSize() = runBlocking {
+        val recorded = twentyMebibytes()
+        val inner = backendWith(recorded + "one byte more".encodeToByteArray())
+        val sizeless = object : Backend by inner {
+            override suspend fun list(path: String): List<FileEntry> =
+                inner.list(path).map { entry -> entry.copy(sizeBytes = null) }
+        }
+        val manifests = InMemoryDigestManifestStore()
+        manifests.record(pair.id, PairSide.TARGET, "big.bin", recordFor(recorded))
+        val log = InMemoryTransferLogStore()
+
+        val summary = engine(manifests, log).run(pair, FakeBackend(exposesFeed = false), sizeless, IntegrityDepth.FULL)
+
+        assertEquals(1, summary.mismatched, "the record's own size is the only bound such a listing leaves")
+        assertEquals(
+            recorded.size.toLong() to 1,
+            inner.rangeRequests.last(),
+            "one byte past the record is what settles it, and only after every recorded chunk matched",
+        )
+        val row = log.entriesForPair(pair.id).single { it.direction == TransferDirection.VERIFY }
+        assertTrue(
+            "longer than the ${recorded.size} bytes recorded" in row.errorMessage.orEmpty(),
+            "the row says the file is longer than the record: ${row.errorMessage}",
+        )
+    }
+
+    @Test
+    fun aFileOfTheRecordedLengthIsNotAskedForABytePastItsEndWhenTheListingAgrees() = runBlocking {
+        val bytes = twentyMebibytes()
+        val target = backendWith(bytes)
+        val manifests = InMemoryDigestManifestStore()
+        manifests.record(pair.id, PairSide.TARGET, "big.bin", recordFor(bytes))
+
+        val summary = engine(manifests, InMemoryTransferLogStore())
+            .run(pair, FakeBackend(exposesFeed = false), target, IntegrityDepth.FULL)
+
+        assertEquals(1, summary.matched)
+        assertEquals(
+            listOf(0L to chunkBytes, chunk to chunkBytes, 2 * chunk to chunkBytes, 3 * chunk to chunkBytes, 4 * chunk to chunkBytes),
+            target.rangeRequests,
+            "a listing that states the size costs the chunks and nothing more: no probe past the end",
+        )
     }
 }

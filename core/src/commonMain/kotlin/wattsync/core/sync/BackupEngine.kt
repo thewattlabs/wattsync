@@ -358,8 +358,7 @@ class BackupEngine(
         return try {
             var next = summary
             if (pair.deletionPolicy == DeletionPolicy.VERSIONED && targetEntry != null) {
-                val existing = target.read(path)
-                target.write(Paths.join(VERSIONS_DIR, runId, path), existing)
+                keepVersion(pair, target, path, runId)
                 next = next.copy(versionedFiles = next.versionedFiles + 1)
             }
             // Second pass: the copy itself, streamed when both ends can carry it.
@@ -387,6 +386,30 @@ class BackupEngine(
             debugLog.warn(TAG, "could not write target file $path", e)
             log(pair, TransferDirection.UPLOAD, path, incoming.sizeBytes, hash, TransferResult.FAILED, e.describe(), actionStart)
             summary.copy(failedFiles = summary.failedFiles + 1)
+        }
+    }
+
+    /**
+     * The copy of [path] that `VERSIONED` keeps before it is replaced, moved rather than held.
+     *
+     * The bytes go through the same streamed copy as any other file: a target larger than the heap is the case this
+     * policy exists for, and reading it into an array here was the last whole-file read in the engines. It is staged
+     * beside its own version so a failure halfway leaves no half-written version behind, and the staged file is removed
+     * whatever happens.
+     */
+    private suspend fun keepVersion(pair: SyncPair, target: Backend, path: String, runId: String) {
+        val versionPath = Paths.join(VERSIONS_DIR, runId, path)
+        val staged = SyncPaths.tempPath(versionPath)
+        try {
+            copyInto(target, target, path, staged, hasher)
+            target.move(staged, versionPath)
+        } catch (e: CancellationException) {
+            cleanupTemp(target, staged)
+            throw e
+        } catch (e: Exception) {
+            cleanupTemp(target, staged)
+            debugLog.warn(TAG, "pair ${pair.id}: could not keep a version of $path", e)
+            throw e
         }
     }
 

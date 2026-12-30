@@ -228,4 +228,40 @@ class BackupEngineTest {
         assertEquals(1, summary.uploadedFiles)
         assertTrue(target.files.containsKey("a.txt"))
     }
+
+    @Test
+    fun aVersionedCopyKeepsTheOldFileWithoutReadingItWhole() = runTest {
+        val versioned = pair.copy(deletionPolicy = DeletionPolicy.VERSIONED)
+        val inner = FakeBackend()
+        val watchful = WholeFileWatcher(inner)
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(versioned, source, watchful)
+        source.files["a.txt"] = "v2".encodeToByteArray()
+        watchful.held.clear()
+
+        val summary = engine.run(versioned, source, watchful)
+
+        assertEquals(1, summary.versionedFiles)
+        assertTrue(
+            watchful.held.none { it.startsWith(wattsync.core.sync.SyncPaths.VERSIONS_DIR) || it == "a.txt" },
+            "the version is copied through the stream, so the target is never asked for the file: ${watchful.held}",
+        )
+        val versions = inner.files.filterKeys { it.startsWith(".wattsync-versions/") }
+        assertEquals(1, versions.size)
+        assertTrue(versions.values.first().contentEquals("v1".encodeToByteArray()), "and the version is the old bytes")
+        assertTrue(
+            inner.files.keys.none { it.startsWith(".wattsync-tmp-") },
+            "the staged version is moved rather than left behind: ${inner.files.keys}",
+        )
+    }
+
+    /** A backend that records every whole-file read, so "streamed" can be asserted rather than assumed. */
+    private class WholeFileWatcher(private val inner: FakeBackend) : wattsync.core.spi.Backend by inner {
+        val held = mutableListOf<String>()
+
+        override suspend fun read(path: String): ByteArray {
+            held += path
+            return inner.read(path)
+        }
+    }
 }

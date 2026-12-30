@@ -26,13 +26,13 @@ import wattsync.core.state.PairSide
 import wattsync.core.test.FakeBackend
 
 /**
- * What a `FULL` pass that the budget interrupted does next, and what it admits.
+ * What a `FULL` pass that the budget interrupted does next when the record gives it nothing to continue from.
  *
- * The pass can now stop *inside* a file, which the offset in the cursor records. It cannot carry on from there — a
- * whole-file digest is a running hash and no state is kept — so the next pass reads that file from the beginning,
- * finishes it whatever the budget says, and says in the log that it restarted. These tests pin both halves: the offset
- * that is written when a pass stops mid-file, and the restart that follows it, including the file that changed while
- * nobody was looking.
+ * A record written before chunk digests existed carries no boundary a pass could resume at, so the offset in the cursor
+ * only says where the budget ran out: the next pass reads that file from the beginning, finishes it whatever the budget
+ * says, and says in the log that it restarted. These tests pin both halves — the offset written when a pass stops
+ * mid-file, and the restart that follows it, including the file that changed while nobody was looking. What a record
+ * that *does* carry chunk digests does instead is `VerifyChunkedTest`.
  */
 class VerifyResumeTest {
 
@@ -54,6 +54,10 @@ class VerifyResumeTest {
     private fun recordFor(bytes: ByteArray, mtime: Long? = 1_000L) =
         DigestRecords.of(hasher, bytes, hasher.sha256Hex(bytes), mtime, witnessKind = null, clock = clock)
 
+    /** The same record as one written before chunk digests existed: no boundary to resume at, so a restart. */
+    private fun wholeFileRecordFor(bytes: ByteArray, mtime: Long? = 1_000L) =
+        recordFor(bytes, mtime).copy(chunkBytes = null, chunkSha256 = null)
+
     /** Two mebibytes, so a one-mebibyte budget has to stop in the middle of it. */
     private fun bigFile(): ByteArray = ByteArray(2 * 1024 * 1024) { (it % 251).toByte() }
 
@@ -67,7 +71,7 @@ class VerifyResumeTest {
         target.files["big.bin"] = bytes
         target.mtimes["big.bin"] = 1_000L
         val manifests = InMemoryDigestManifestStore()
-        manifests.record(pair.id, PairSide.TARGET, "big.bin", recordFor(bytes))
+        manifests.record(pair.id, PairSide.TARGET, "big.bin", wholeFileRecordFor(bytes))
         val log = InMemoryTransferLogStore()
 
         val first = engine(manifests, log)
@@ -109,7 +113,7 @@ class VerifyResumeTest {
         target.files["big.bin"] = bytes
         target.mtimes["big.bin"] = 1_000L
         val manifests = InMemoryDigestManifestStore()
-        manifests.record(pair.id, PairSide.TARGET, "big.bin", recordFor(bytes))
+        manifests.record(pair.id, PairSide.TARGET, "big.bin", wholeFileRecordFor(bytes))
         val log = InMemoryTransferLogStore()
 
         engine(manifests, log)

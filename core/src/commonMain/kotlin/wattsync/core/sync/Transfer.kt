@@ -23,6 +23,13 @@ internal data class FileDigest(
     /** The provider's own digest, when a witness will be compared against it. */
     val blake3Hex: String? = null,
     val sha512Hex: String? = null,
+    /**
+     * SHA-256 of each [VerifyEngine.CHUNK_BYTES] piece of the file, in order.
+     *
+     * Collected on the way past for the same reason as the whole-file digest: a resumed `FULL` check compares these
+     * instead of re-reading, and a record that had to hold the file to produce them would defeat the point.
+     */
+    val chunkSha256: List<String> = emptyList(),
 )
 
 /**
@@ -46,6 +53,7 @@ internal suspend fun digestOf(
     val sha = hasher.incremental(DigestKind.SHA256)
     val witness = witnessKind?.let { kind -> hasher.incremental(witnessKind(kind)) }
     val headTail = HeadTail()
+    val chunks = ChunkDigests(hasher)
     try {
         val buffer = ByteArray(STREAM_BUFFER_BYTES)
         while (true) {
@@ -54,6 +62,7 @@ internal suspend fun digestOf(
             sha.update(buffer, 0, read)
             witness?.update(buffer, 0, read)
             headTail.update(buffer, 0, read)
+            chunks.update(buffer, 0, read)
             onBytes(headTail.totalBytes)
         }
     } finally {
@@ -66,6 +75,7 @@ internal suspend fun digestOf(
         tailSha256 = hasher.sha256Hex(headTail.tailBytes()),
         blake3Hex = witnessKind.takeIf { it == ProviderDigestKind.BLAKE3 }?.let { witness?.finishHex() },
         sha512Hex = witnessKind.takeIf { it == ProviderDigestKind.SHA512 }?.let { witness?.finishHex() },
+        chunkSha256 = chunks.finish(),
     )
 }
 
@@ -94,6 +104,7 @@ internal suspend fun copyInto(
     val sha = hasher.incremental(DigestKind.SHA256)
     val witness = witnessKind?.let { kind -> hasher.incremental(witnessKind(kind)) }
     val headTail = HeadTail()
+    val chunks = ChunkDigests(hasher)
     val input = sourceStream.openSource(path)
     try {
         val output = targetStream.openSink(stagingPath)
@@ -106,6 +117,7 @@ internal suspend fun copyInto(
                 sha.update(buffer, 0, read)
                 witness?.update(buffer, 0, read)
                 headTail.update(buffer, 0, read)
+                chunks.update(buffer, 0, read)
                 onBytes(headTail.totalBytes)
             }
             output.close()
@@ -126,6 +138,7 @@ internal suspend fun copyInto(
         tailSha256 = hasher.sha256Hex(headTail.tailBytes()),
         blake3Hex = witnessKind.takeIf { it == ProviderDigestKind.BLAKE3 }?.let { witness?.finishHex() },
         sha512Hex = witnessKind.takeIf { it == ProviderDigestKind.SHA512 }?.let { witness?.finishHex() },
+        chunkSha256 = chunks.finish(),
     )
 }
 
@@ -159,6 +172,7 @@ private fun wholeFileDigest(bytes: ByteArray, hasher: Hasher, witnessKind: Provi
     tailSha256 = hasher.sha256Hex(bytes.copyOfRange(maxOf(0, bytes.size - SAMPLE_BYTES), bytes.size)),
     blake3Hex = if (witnessKind == ProviderDigestKind.BLAKE3) hasher.blake3Hex(bytes) else null,
     sha512Hex = if (witnessKind == ProviderDigestKind.SHA512) hasher.sha512Hex(bytes) else null,
+    chunkSha256 = chunkDigestsOf(hasher, bytes),
 )
 
 private fun witnessKind(kind: ProviderDigestKind): DigestKind = when (kind) {

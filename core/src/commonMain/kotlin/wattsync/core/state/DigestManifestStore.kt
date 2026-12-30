@@ -30,6 +30,22 @@ data class DigestRecord(
     /** SHA-256 of the first and last [wattsync.core.sync.VerifyEngine.SAMPLE_BYTES] of the file. */
     val headSha256: String? = null,
     val tailSha256: String? = null,
+    /**
+     * How many bytes each entry of [chunkSha256] covers, apart from the last, which is shorter when the file does not
+     * divide evenly.
+     *
+     * `null` together with [chunkSha256] is a record written before chunk digests existed: `FULL` then reads the whole
+     * file, which is what it did before, and says so. A pass can only resume at a chunk boundary against a record that
+     * carries both.
+     */
+    val chunkBytes: Long? = null,
+    /**
+     * SHA-256 of each chunk of the file, in order, collected as the bytes were written.
+     *
+     * This is what makes a stopped `FULL` pass resumable: a whole-file digest has no half to continue from, while a
+     * chunk that hashes to the value recorded here is a proof that stands on its own.
+     */
+    val chunkSha256: List<String>? = null,
     /** What the provider itself declared when this record was last confirmed, and in what kind. */
     val providerDigest: String? = null,
     val providerDigestKind: ProviderDigestKind? = null,
@@ -54,11 +70,13 @@ data class VerifyCursor(
      * How far into [lastPath] the pass that wrote this cursor had read when the budget stopped it.
      *
      * `0` is either "stopped between files" or "was reading this file from its start"; anything else says the pass
-     * stopped inside the file. The next pass cannot carry on from here — a whole-file digest is a running hash and no
-     * digest state is kept — so it reads that file again from byte 0, finishes it whatever the budget says, and says so
-     * in the log. What the offset buys is the opposite of quiet: it is the difference between "the run covered this much
-     * of one large file" and "the run read the same bytes twice", stated where a reader can see it. Cursors written
-     * before this column decode as `0`.
+     * stopped inside the file, and always at a chunk boundary — see [DigestRecord.chunkBytes] — because that is the only
+     * place a later pass can pick up from. Against a record that carries chunk digests, and on a backend that answers
+     * `Backend.readRange`, the next pass reads the chunks after this offset and nothing before it. Otherwise it reads the
+     * file again from byte 0, finishes it whatever the budget says, and says so in the log: either "this record carries
+     * no chunk digests" or "this backend cannot read a range". What the offset buys there is the opposite of quiet: the
+     * difference between "the run covered this much of one large file" and "the run read the same bytes twice", stated
+     * where a reader can see it. Cursors written before this column decode as `0`.
      */
     val byteOffset: Long = 0L,
 )

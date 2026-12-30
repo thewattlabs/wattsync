@@ -141,11 +141,18 @@ moves or deletes at any of them (`AGENTS.md` §2.7). `STRUCTURE` compares the li
 reads the first and last 4 KiB and compares them with the head and tail digests recorded from the bytes a run wrote;
 `FULL` reads every byte and hashes it, which is the only depth that proves a target can be restored. A budget stops a
 `FULL` pass, between files and — when one file is larger than the whole budget — inside one, and a cursor carries where
-it stopped: the path, and the offset reached when it was a file's middle. That offset is not a place a hash can be
-picked up from, because no digest state is kept, so the next pass reads that file again from byte 0, finishes it
-regardless of the budget, and says in the log that it restarted; the bytes of a file that was not finished are never
-counted as covered. The cost is at most one extra read of the one file that was interrupted, which is why the budget
-still bounds a pass rather than a file. Every outcome is reported separately — matched,
+it stopped: the path, and the offset reached when it was a file's middle. A whole-file digest has no half to continue
+from, so a pass also records a digest per 4 MiB chunk beside it (`DigestRecord.chunkBytes`, `chunkSha256`, collected
+while the bytes are written or first checked). That is what makes the offset a boundary a pass can resume at: a stop is
+taken *between* chunks, never inside one, and the next pass reads the chunks after the boundary and nothing before it,
+each of which was proven when it was written — one extra read of the one file that was interrupted no longer happens.
+The bytes a stopped pass did not finish are still never counted as covered, and the log says which chunks the resumed
+pass read. A record with no chunk digests, or a backend that declines `readRange`, has no boundary to resume at: that
+pass reads the file whole, finishes it regardless of the budget, and says in the log that it restarted, and the summary
+states how many files each way (`describe()` ends "N compared chunk by chunk, M whole"). The extra hashing is measured
+rather than asserted — `ChunkDigestsCostTest` copies 64 MiB through the same buffers with and without chunk digests and
+found 36 ms against 69 ms, **1.9×**, which is one more pass over SHA-256 and no extra read, no buffer held, and the
+chunk hasher finished and replaced at each boundary. Every outcome is reported separately — matched,
 size-changed, time-changed, missing, unrecorded, mismatched, unknown — because a file that could not be read is not a
 file that is absent, and a file the manifest never saw is not a file that matched.
 
@@ -404,7 +411,9 @@ that accepts Kotlin 2.5.
 | --- | --- |
 | `crypto-core` unit tests + `tests/primitives.rs` | Every primitive against published vectors: RFC 5297 SIV, vault format 8, filen v3, Proton keys/SRP/blocks/manifests |
 | `BackendConformance` (`commonTest`) | The whole `Backend` SPI against each backend, including a **denied** path that must throw something other than `NotFoundException` |
-| `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops between files and inside one, and a cursor resumes by restarting that file and saying so; that a witness answers with no content read |
+| `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops between files and inside one; that a witness answers with no content read |
+| `VerifyChunkedTest`, `VerifyResumeTest` (`:core:jvmTest`) | That a `FULL` pass over 20 MiB with a 6 MiB budget stops at a chunk boundary and the next one reads only the chunks after it — asserted by the ranges the backend was asked for, not by a timing; that a changed file fails at the first chunk that differs and the row names it; that a record without chunk digests, and a backend without range reads, are checked whole and say so; that a manifest written before the columns decodes with them absent and a record written now round-trips them |
+| `ChunkDigestsCostTest` (`:core:jvmTest`) | What a digest per chunk costs over 64 MiB: 1.9× the digest CPU of the whole-file pass, printed on every run |
 | `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, the SMB adapter against an in-memory share, and the smbj transport itself against a loopback Samba share the job starts on an unprivileged port — `WATTSYNC_SMB_TEST_REQUIRED` makes a missing server a failure there, so the transport cannot pass by skipping |
 | `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, the counts a transfer and a check each report, the status phrase a check gets, editor round-tripping, stored-pair serialization, Android backend coverage, the scheduled check's plan and its four outcomes |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |

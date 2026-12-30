@@ -16,6 +16,10 @@ import wattsync.core.state.DigestRecord
  * backend's declared digest, so a filen side gets a BLAKE3 worth cross-checking and an SMB side is not charged a
  * second and third pass over every file it stores. The head and tail are always recorded: they are two small reads
  * over bytes already in memory, and they are what makes the `SAMPLE` depth possible at all.
+ *
+ * The chunk digests are always recorded, because they are what makes a stopped `FULL` pass resumable rather than a
+ * reason to read the file twice: they are computed from bytes this class already has (or a copy already fed past), and
+ * they cost one extra SHA-256 per chunk and nothing in I/O.
  */
 internal object DigestRecords {
 
@@ -35,6 +39,8 @@ internal object DigestRecords {
         sha512Hex = if (witnessKind == ProviderDigestKind.SHA512) hasher.sha512Hex(bytes) else null,
         headSha256 = hasher.sha256Hex(bytes.head()),
         tailSha256 = hasher.sha256Hex(bytes.tail()),
+        chunkBytes = VerifyEngine.CHUNK_BYTES.toLong(),
+        chunkSha256 = chunkDigestsOf(hasher, bytes),
     )
 
     /**
@@ -72,6 +78,8 @@ internal object DigestRecords {
         sha512Hex = digest.sha512Hex,
         headSha256 = digest.headSha256,
         tailSha256 = digest.tailSha256,
+        chunkBytes = VerifyEngine.CHUNK_BYTES.toLong(),
+        chunkSha256 = digest.chunkSha256,
     )
 
     /**
@@ -79,7 +87,8 @@ internal object DigestRecords {
      *
      * A scan knows a digest and a size and nothing else, so a two-way run can record what it saw without reading
      * the file again. The depth fields stay `null`, which the check reports as "not recorded" rather than as a
-     * match — the honest answer for a file nothing has read since.
+     * match — the honest answer for a file nothing has read since. The chunk digests stay absent for the same reason:
+     * a `FULL` pass over such a record reads the whole file and says so.
      */
     fun fromState(
         sha256: String,

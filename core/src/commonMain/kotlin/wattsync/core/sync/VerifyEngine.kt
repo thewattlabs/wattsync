@@ -102,6 +102,10 @@ data class VerifyRunSummary(
     val coveredBytesTotal: Long = 0,
     /** `false` when a budget stopped the pass before the whole side was looked at. */
     val finishedFully: Boolean = true,
+    /** `FULL` files compared chunk by chunk against the digests recorded with them. */
+    val chunkedChecks: Int = 0,
+    /** `FULL` files read whole, because the record carries no chunk digests or the backend cannot read a range. */
+    val wholeFileChecks: Int = 0,
 ) {
 
     /** Everything that is not a match, including what could not be checked. */
@@ -115,6 +119,13 @@ data class VerifyRunSummary(
         if (differences > 0) append(", $differences differ")
         if (unrecorded > 0) append(", $unrecorded not recorded")
         if (adopted > 0) append(", $adopted adopted")
+        if (chunkedChecks + wholeFileChecks > 0) {
+            append(", ")
+            append(chunkedChecks)
+            append(" compared chunk by chunk, ")
+            append(wholeFileChecks)
+            append(" whole")
+        }
         if (!finishedFully) {
             val covered = coveredBytesBefore + bytesRead
             val total = coveredBytesTotal
@@ -141,9 +152,15 @@ data class VerifyRunSummary(
         coveredBytesBefore = coveredBytesBefore + other.coveredBytesBefore,
         coveredBytesTotal = coveredBytesTotal + other.coveredBytesTotal,
         finishedFully = finishedFully && other.finishedFully,
+        chunkedChecks = chunkedChecks + other.chunkedChecks,
+        wholeFileChecks = wholeFileChecks + other.wholeFileChecks,
     )
 
-    internal fun withOutcome(outcome: VerifyOutcome, bytes: Long = 0): VerifyRunSummary {
+    internal fun withOutcome(
+        outcome: VerifyOutcome,
+        bytes: Long = 0,
+        chunked: Boolean? = null,
+    ): VerifyRunSummary {
         val next = when (outcome) {
             VerifyOutcome.MATCHED -> copy(matched = matched + 1)
             VerifyOutcome.SIZE_CHANGED -> copy(sizeChanged = sizeChanged + 1)
@@ -154,7 +171,12 @@ data class VerifyRunSummary(
             VerifyOutcome.UNKNOWN -> copy(unknown = unknown + 1)
             VerifyOutcome.ADOPTED -> copy(adopted = adopted + 1)
         }
-        return next.copy(examined = examined + 1, bytesRead = bytesRead + bytes)
+        return next.copy(
+            examined = examined + 1,
+            bytesRead = bytesRead + bytes,
+            chunkedChecks = chunkedChecks + if (chunked == true) 1 else 0,
+            wholeFileChecks = wholeFileChecks + if (chunked == false) 1 else 0,
+        )
     }
 }
 
@@ -162,9 +184,12 @@ data class VerifyRunSummary(
  * How much a single pass may spend, so a deep check on a phone is something a person can run.
  *
  * A limit is honoured between files and, on a `FULL` pass, inside one as well: a single file larger than the whole
- * budget would otherwise make the pass unbounded, which is the case a budget exists for. Stopping inside a file does not
- * save the bytes — the next pass has no hash to continue and reads that file from the beginning — so the pass that
- * resumes a file finishes it whatever the budget says, and pays at most one extra read of it.
+ * budget would otherwise make the pass unbounded, which is the case a budget exists for.
+ *
+ * What stopping inside a file costs depends on the record. A file recorded with chunk digests stops at a chunk boundary
+ * and the next pass carries on from there, so a twenty-gigabyte file is checked a few megabytes per run and read once.
+ * A record from before chunk digests, or a backend that cannot read a range, has nothing to continue from: that pass
+ * finishes the file it resumed whatever the budget says, and pays at most one extra read of it.
  */
 data class VerifyBudget(
     val maxBytes: Long? = null,
@@ -256,33 +281,22 @@ class VerifyEngine(
         var lastExamined: String? = null
         var stoppedIn: String? = null
         var stoppedAt = 0L
+        var stoppedProven = false
         var stoppedEarly = false
 
         for (file in files) {
-            // The file a stopped pass was inside is the one file this pass does not skip: it is read again from the
-            // beginning, and finished whatever the budget says, because a resumed digest has no half to continue from
-            // and abandoning it twice would read the same bytes for ever.
+            // The file a stopped pass was inside is the one file this pass does not skip. What it does with it is the
+            // record's to say: a file recorded with chunk digests continues where the last pass stopped, because every
+            // chunk before that point was compared when it was read; anything else has no half to continue from, so it
+            // is read again from the beginning and finished whatever the budget says.
             val resuming = cursor != null && file.path == cursor.lastPath && cursor.byteOffset > 0
             if (cursor != null && file.path <= cursor.lastPath && !resuming) continue
             if (budget.exhausted(summary.bytesRead, mark.elapsedNow().inWholeMilliseconds)) {
                 stoppedEarly = true
                 break
             }
-            if (resuming) {
-                log(
-                    pair = pair,
-                    side = sideName,
-                    path = file.path,
-                    sizeBytes = cursor.byteOffset,
-                    plaintextSha256 = null,
-                    expectedSha256 = records[file.path]?.sha256,
-                    result = TransferResult.PARTIAL,
-                    error = "restarted from the beginning: a stopped check keeps no half-digest to continue, " +
-                        "so this pass reads the whole file",
-                    since = startedAt,
-                )
-            }
             val record = records[file.path]
+            val resumeFrom = if (cursor != null && resuming) cursor.byteOffset else 0L
             val outcome = examine(
                 pair = pair,
                 side = side,
@@ -292,20 +306,21 @@ class VerifyEngine(
                 file = file,
                 record = record,
                 startedAt = startedAt,
-                summary = summary,
                 budget = budget,
                 mark = mark,
-                finishWhateverItCosts = resuming,
+                resumeFrom = resumeFrom,
             )
             if (outcome.outcome == null) {
-                // Stopped inside the file: no verdict, and the bytes read are not covered ones — the next pass reads
-                // them again, so counting them would make the report claim work it will repeat.
+                // Stopped inside the file: no verdict. What the bytes read are worth depends on where the stop fell —
+                // at a chunk boundary the next pass carries on after them, so they are covered; anywhere else it reads
+                // them again, and counting them would make the report claim work it will repeat.
                 stoppedEarly = true
                 stoppedIn = file.path
                 stoppedAt = outcome.stoppedAtOffset
+                stoppedProven = outcome.chunked == true
                 break
             }
-            summary = summary.withOutcome(outcome.outcome, outcome.bytesRead)
+            summary = summary.withOutcome(outcome.outcome, outcome.bytesRead, outcome.chunked)
             lastExamined = file.path
         }
 
@@ -336,7 +351,8 @@ class VerifyEngine(
                         VerifyCursor(
                             side = sideName,
                             lastPath = path,
-                            coveredBytes = summary.coveredBytesBefore + summary.bytesRead,
+                            coveredBytes = summary.coveredBytesBefore + summary.bytesRead +
+                                if (stoppedProven) stoppedAt else 0L,
                             totalBytes = totalBytes,
                             startedAtEpochMillis = startedAt.toEpochMilliseconds(),
                             byteOffset = stoppedAt,
@@ -370,6 +386,8 @@ class VerifyEngine(
         val outcome: VerifyOutcome?,
         val bytesRead: Long = 0,
         val stoppedAtOffset: Long = 0,
+        /** Which way a `FULL` file was compared, so the report can say it: `null` for a check with no verdict. */
+        val chunked: Boolean? = null,
     )
 
     private suspend fun examine(
@@ -381,10 +399,9 @@ class VerifyEngine(
         file: FileEntry,
         record: DigestRecord?,
         startedAt: Instant,
-        summary: VerifyRunSummary,
         budget: VerifyBudget,
         mark: TimeMark,
-        finishWhateverItCosts: Boolean,
+        resumeFrom: Long,
     ): Examined {
         observer.onFileStarted(file.path, file.sizeBytes)
         return when (depth) {
@@ -400,7 +417,7 @@ class VerifyEngine(
                 startedAt = startedAt,
                 budget = budget,
                 mark = mark,
-                finishWhateverItCosts = finishWhateverItCosts,
+                resumeFrom = resumeFrom,
             )
         }
     }
@@ -593,6 +610,10 @@ class VerifyEngine(
      *
      * Adoption is this depth's privilege because this depth measured the file: what it records is what the target
      * holds now, marked `crossChecked = false` so nobody can read it later as a proof that it always did.
+     *
+     * Two ways to compare, and the record decides which. A record that carries chunk digests and a backend that can
+     * read a range are compared chunk by chunk, which is what a stopped pass resumes against. Anything else is read
+     * whole, and a pass that resumed such a file says so rather than quietly restarting it.
      */
     private suspend fun full(
         pair: SyncPair,
@@ -603,8 +624,45 @@ class VerifyEngine(
         startedAt: Instant,
         budget: VerifyBudget,
         mark: TimeMark,
-        finishWhateverItCosts: Boolean,
+        resumeFrom: Long,
     ): Examined {
+        val plan = record?.chunkPlan()
+        if (plan != null) {
+            val compared = try {
+                chunks(pair, sideName, backend, file, record, plan, startedAt, budget, mark, resumeFrom)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotFoundException) {
+                log(pair, sideName, file.path, file.sizeBytes ?: 0, null, record.sha256, TransferResult.FAILED, "the file is gone", startedAt)
+                return Examined(VerifyOutcome.MISSING)
+            } catch (e: Exception) {
+                debugLog.warn(TAG, "pair ${file.path} could not be read a chunk at a time", e)
+                log(pair, sideName, file.path, file.sizeBytes ?: 0, null, record.sha256, TransferResult.PARTIAL, "could not read the file: ${e.describe()}", startedAt)
+                return Examined(VerifyOutcome.UNKNOWN)
+            }
+            if (compared != null) return compared
+        }
+        // This pass resumed the file but cannot carry on inside it: say which of the two reasons it is, rather than
+        // letting a restart look like a check that started from nothing.
+        if (resumeFrom > 0) {
+            log(
+                pair = pair,
+                side = sideName,
+                path = file.path,
+                sizeBytes = resumeFrom,
+                plaintextSha256 = null,
+                expectedSha256 = record?.sha256,
+                result = TransferResult.PARTIAL,
+                error = "restarted from the beginning: " +
+                    if (plan == null) {
+                        "this record carries no chunk digests, so a stopped check keeps no half to continue"
+                    } else {
+                        "this backend cannot read a range, so a stopped check cannot read only the rest"
+                    },
+                since = startedAt,
+            )
+        }
+        val finishWhateverItCosts = resumeFrom > 0
         // The digest is collected as the file goes past: a full check never needs the file, only its hash, and the
         // head and tail slices the record keeps are two small pieces of a buffer it is already reading.
         val checked = try {
@@ -657,17 +715,120 @@ class VerifyEngine(
                     recordedAtEpochMillis = clock.now().toEpochMilliseconds(),
                     headSha256 = checked.headSha256,
                     tailSha256 = checked.tailSha256,
+                    chunkBytes = CHUNK_BYTES.toLong(),
+                    chunkSha256 = checked.chunkSha256,
                 ),
             )
             log(pair, sideName, file.path, checked.sizeBytes, digest, null, TransferResult.PARTIAL, "adopted: recorded what is there now, which proves nothing about what was", startedAt)
-            return Examined(VerifyOutcome.ADOPTED, checked.sizeBytes)
+            return Examined(VerifyOutcome.ADOPTED, checked.sizeBytes, chunked = false)
         }
         if (digest != record.sha256) {
             log(pair, sideName, file.path, checked.sizeBytes, digest, record.sha256, TransferResult.FAILED, "the content hashes to $digest", startedAt)
-            return Examined(VerifyOutcome.MISMATCHED, checked.sizeBytes)
+            return Examined(VerifyOutcome.MISMATCHED, checked.sizeBytes, chunked = false)
         }
         log(pair, sideName, file.path, checked.sizeBytes, digest, record.sha256, TransferResult.SUCCESS, null, startedAt)
-        return Examined(VerifyOutcome.MATCHED, checked.sizeBytes)
+        return Examined(VerifyOutcome.MATCHED, checked.sizeBytes, chunked = false)
+    }
+
+    /**
+     * The chunk-by-chunk comparison, or `null` when this backend will not answer a range.
+     *
+     * A chunk is read where it sits and hashed on its own, so a pass that resumed at byte *n* reads from *n* and
+     * nothing before it: every chunk it skips was compared when it was written, and the record is the proof. That is
+     * the whole difference from a whole-file digest, which cannot be continued at any point.
+     *
+     * A range the backend cannot answer abandons this path rather than half-reading the file: the caller reads the
+     * whole thing and reports which way it did it.
+     */
+    private suspend fun chunks(
+        pair: SyncPair,
+        sideName: String,
+        backend: Backend,
+        file: FileEntry,
+        record: DigestRecord,
+        plan: ChunkPlan,
+        startedAt: Instant,
+        budget: VerifyBudget,
+        mark: TimeMark,
+        resumeFrom: Long,
+    ): Examined? {
+        val size = record.sizeBytes
+        var read = resumeFrom
+        var index = plan.chunkAt(resumeFrom)
+        if (resumeFrom > 0 && read < size) {
+            log(
+                pair = pair,
+                side = sideName,
+                path = file.path,
+                sizeBytes = resumeFrom,
+                plaintextSha256 = null,
+                expectedSha256 = record.sha256,
+                result = TransferResult.PARTIAL,
+                error = "resumed at $resumeFrom bytes: the ${index} chunks before it were compared when they were " +
+                    "read, so this pass reads only the rest",
+                since = startedAt,
+            )
+        }
+        while (index < plan.count) {
+            val offset = index.toLong() * plan.chunkBytes
+            val length = plan.lengthOf(index, size)
+            val bytes = backend.readRange(file.path, offset, length) ?: return null
+            if (bytes.size != length) {
+                val present = hasher.sha256Hex(bytes)
+                log(
+                    pair = pair,
+                    side = sideName,
+                    path = file.path,
+                    sizeBytes = bytes.size.toLong(),
+                    plaintextSha256 = present,
+                    expectedSha256 = record.sha256,
+                    result = TransferResult.FAILED,
+                    error = "chunk $index of ${plan.count} at $offset answered ${bytes.size} bytes and is recorded " +
+                        "as $length, so the file is shorter than the one recorded: what is there hashes to $present, " +
+                        "recorded as ${plan.digests[index]}",
+                    since = startedAt,
+                )
+                return Examined(VerifyOutcome.MISMATCHED, read - resumeFrom + bytes.size, chunked = true)
+            }
+            val digest = hasher.sha256Hex(bytes)
+            if (digest != plan.digests[index]) {
+                log(
+                    pair = pair,
+                    side = sideName,
+                    path = file.path,
+                    sizeBytes = size,
+                    plaintextSha256 = digest,
+                    expectedSha256 = record.sha256,
+                    result = TransferResult.FAILED,
+                    error = "chunk $index of ${plan.count} (bytes $offset..${offset + length}) hashes to $digest, " +
+                        "recorded as ${plan.digests[index]}",
+                    since = startedAt,
+                )
+                return Examined(VerifyOutcome.MISMATCHED, read - resumeFrom + length, chunked = true)
+            }
+            read = offset + length
+            observer.onBytes(file.path, read, file.sizeBytes)
+            index += 1
+            // A stop is taken between chunks, never inside one: a boundary is the only place a later pass can pick up
+            // from, so a pass that stopped anywhere else would have read a chunk it cannot claim to have proven.
+            if (index < plan.count && budget.exhausted(read, mark.elapsedNow().inWholeMilliseconds)) {
+                log(
+                    pair = pair,
+                    side = sideName,
+                    path = file.path,
+                    sizeBytes = read,
+                    plaintextSha256 = null,
+                    expectedSha256 = record.sha256,
+                    result = TransferResult.PARTIAL,
+                    error = "stopped after $read bytes at a chunk boundary: the next pass resumes here, and the " +
+                        "$index chunks read were compared chunk by chunk",
+                    since = startedAt,
+                )
+                return Examined(outcome = null, stoppedAtOffset = read, chunked = true)
+            }
+        }
+        log(pair, sideName, file.path, size, record.sha256, record.sha256, TransferResult.SUCCESS, null, startedAt)
+        return Examined(VerifyOutcome.MATCHED, read - resumeFrom, chunked = true)
     }
 
     private fun ByteArray.head(): ByteArray = if (size <= SAMPLE_BYTES) this else copyOfRange(0, SAMPLE_BYTES)
@@ -716,6 +877,15 @@ class VerifyEngine(
     companion object {
         /** How much of each end `SAMPLE` reads, and what a record's head and tail digests cover. */
         const val SAMPLE_BYTES = 4096
+
+        /**
+         * How much of a file one chunk digest covers: Proton's block size, and comfortably above any transport's buffer.
+         *
+         * Small enough that a budget of a few megabytes finishes one and can stop at the next, large enough that the
+         * per-chunk request costs nothing worth counting. A record states the size it was written with, so changing this
+         * number does not invalidate what earlier records already say.
+         */
+        const val CHUNK_BYTES = 4 * 1024 * 1024
 
         private const val TAG = "VerifyEngine"
     }

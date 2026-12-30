@@ -30,6 +30,14 @@ class FakeBackend(private val exposesFeed: Boolean = true) : Backend {
     var listCalls: Int = 0
 
     /**
+     * Every range asked for, in order, as `offset to length`.
+     *
+     * A resumed `FULL` pass is meant to read only the part it resumed at, and the requests are how that is provable: a
+     * pass that opened the file and skipped would still have moved the bytes.
+     */
+    val rangeRequests = mutableListOf<Pair<Long, Int>>()
+
+    /**
      * The feed of everything this backend did, as a service with an event log would report it.
      *
      * Wired into the mutations below rather than left for a test to script by hand: "a write shows up as
@@ -175,7 +183,9 @@ class FakeBackend(private val exposesFeed: Boolean = true) : Backend {
 
     override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? {
         if (length <= 0) return ByteArray(0)
-        val bytes = read(path)
+        rangeRequests += offset to length
+        if (path == failReadsFor) throw BackendException("injected read failure")
+        val bytes = files[Paths.normalize(path)] ?: throw NotFoundException("not found: $path")
         if (offset >= bytes.size) return ByteArray(0)
         val from = offset.toInt()
         val to = minOf(bytes.size, from + length)

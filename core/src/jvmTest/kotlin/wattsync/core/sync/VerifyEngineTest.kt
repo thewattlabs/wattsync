@@ -304,6 +304,12 @@ private class RecordingBackend(private val inner: FakeBackend) : Backend by inne
         return inner.read(path)
     }
 
+    override suspend fun readRange(path: String, offset: Long, length: Int): ByteArray? {
+        val range = inner.readRange(path, offset, length) ?: return null
+        reads++
+        return range
+    }
+
     /**
      * A streamed read counts as a read.
      *

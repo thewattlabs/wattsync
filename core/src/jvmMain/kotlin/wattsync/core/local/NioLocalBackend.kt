@@ -124,10 +124,11 @@ class NioLocalBackend(private val root: File) : Backend {
                 }
 
                 override suspend fun abort() {
-                    if (!finished) {
-                        finished = true
-                        runCatching { stream.close() }
-                    }
+                    // A sink that already closed has finished its write: the file is what the caller asked for, so
+                    // abandoning a finished stream is a no-op rather than a delete of the file that was just written.
+                    if (finished) return
+                    finished = true
+                    runCatching { stream.close() }
                     file.delete()
                 }
             }

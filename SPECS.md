@@ -67,6 +67,25 @@ invents its own version: `writeReplacing` (staged write, then move, with cleanup
 (park the previous target, move the new file in, delete the parked copy only after the move succeeded — restoring it if
 the move fails).
 
+### Streams, and what one is on each backend
+
+`Backend.streaming` is optional, like `changeFeed`: `null` means the engines read and write whole files instead, and every
+backend that declares it is held to three promises the conformance suite checks — an absent path fails `openSource` at
+open, an aborted sink leaves nothing, and an `abort` after a successful `close` leaves the file alone.
+
+"Streams" is not one mechanism. What a buffer actually costs differs per backend, and these are the shapes the app ships:
+
+| Backend | `openSource` | `openSink` | Cost a caller must expect |
+| --- | --- | --- | --- |
+| Local (NIO), SAF | a file handle per buffer | a file handle, truncating | none; the buffer is the only memory |
+| WebDAV | a `GET` body channel | a `ByteChannel`-fed `PUT` | one request, not retried at the HTTP level |
+| SFTP | JSch's `get` stream, each read one request under the session mutex | a local scratch file, uploaded and renamed on `close` | free local scratch space the size of the file; one request at a time on one channel |
+| SMB | one open handle, read at an offset | one open handle, written at an offset, looping over partial writes | every request serialised under the share's mutex |
+| filen | one 1 MiB chunk fetched, decrypted, served | one 1 MiB chunk encrypted and sent as it fills | the drive-write lease is held for the sink's lifetime |
+| Proton Drive | one 4 MiB block fetched, hash-verified, decrypted | one 4 MiB block encrypted, signed and sent | a refused block fails the file, not the run |
+| MEGA | the SDK **downloads the whole file** before the first byte is served | a temporary file that is uploaded on `close` | free temporary space the size of the file; progress arrives at open, not per buffer |
+| Vault side | 32 KiB ciphertext chunks decrypted as asked | 32 KiB plaintext chunks sealed as they fill | one chunk's plaintext and ciphertext on the heap |
+
 ### Coverage registry
 
 `BackendCoverageRegistry` (in `commonMain`) lists every backend and what measures it. `BackendCoverageTest` reflects
@@ -109,6 +128,11 @@ is a digest" is not something the app may assume.
 | SMB, SFTP | None: neither protocol exposes a digest, so a check there reads bytes | — |
 | Vault side | None: the only digest available is over ciphertext | — |
 
+A witness costs a pass over the bytes only when this app can recompute it: filen's BLAKE3 and its SHA-512 are computed
+while the file is read for the digest it already needs, and a token (`getetag`), a checksum the app does not implement
+(MEGA's CRC64) or a provider's signed manifest (Proton Drive) is stored as the provider's own answer and never recomputed.
+So the backends whose witness is not a digest pay nothing for having one.
+
 `Backend.readRange` answers `length` bytes from an offset, or `null` when the protocol has no such concept — WebDAV with
 a `Range` header, SFTP with a read at an offset, and SMB with an SMB2 read at an offset on an open handle. `null`, a
 short answer and a refusal are three different things: `null` means "this provider cannot", a short answer is the truth
@@ -128,7 +152,9 @@ through the fallback, so correctness never depends on the transport — only the
 that path: the digest pass decides, and only a file whose digest or size differs from the last successful upload is
 copied, which costs one extra read of the files that changed (the modification-time pre-filter that removes even that is
 #245). Nothing stages through a scratch file the size of the file: the target's staging path *is* the scratch. The
-ceiling is a test rather than a sentence — `:core:heapCeilingTest` copies and fully checks 512 MiB in a 256 MiB heap.
+ceiling is a test rather than a sentence — `:core:heapCeilingTest` copies and fully checks 2 GiB in a 256 MiB heap, and
+keeps a versioned copy of a target larger than the heap under `VERSIONED`, which is the last path that used to read a file
+whole.
 
 **`TwoWaySyncEngine`** (state-based). Keeps a per-path baseline of size, modification time and hash
 (`SyncStateStore`), computes each side's change set (created / modified / deleted / unchanged), and applies the pair's
@@ -139,7 +165,10 @@ the root is a rename; a move out of it is a deletion for that pair.
 moves or deletes at any of them (`AGENTS.md` §2.7). `STRUCTURE` compares the listing's size and modification time;
 `WITNESS` compares the digest the provider itself declares with the one recorded, which costs no content bytes; `SAMPLE`
 reads the first and last 4 KiB and compares them with the head and tail digests recorded from the bytes a run wrote;
-`FULL` reads every byte and hashes it, which is the only depth that proves a target can be restored. A budget stops a
+`FULL` reads every byte and hashes it, which is the only depth that proves a target can be restored, and a check compares
+the whole file: the size the listing reports is compared with the record before any chunk is read, and a listing that
+reports no size is settled by asking for one byte past the record's own end, so a file that grew cannot match on the
+prefix a record happens to name. A budget stops a
 `FULL` pass, between files and — when one file is larger than the whole budget — inside one, and a cursor carries where
 it stopped: the path, and the offset reached when it was a file's middle. A whole-file digest has no half to continue
 from, so a pass also records a digest per 4 MiB chunk beside it (`DigestRecord.chunkBytes`, `chunkSha256`, collected
@@ -414,6 +443,9 @@ that accepts Kotlin 2.5.
 | `VerifyEngineTest` (`:core:jvmTest`) | Each depth against a damaged, truncated, missing, unrecorded and unreadable file; that a pass issues no write, move or delete; that a failed listing fails the pass; that a budget stops between files and inside one; that a witness answers with no content read |
 | `VerifyChunkedTest`, `VerifyResumeTest` (`:core:jvmTest`) | That a `FULL` pass over 20 MiB with a 6 MiB budget stops at a chunk boundary and the next one reads only the chunks after it — asserted by the ranges the backend was asked for, not by a timing; that a changed file fails at the first chunk that differs and the row names it; that a record without chunk digests, and a backend without range reads, are checked whole and say so; that a manifest written before the columns decodes with them absent and a record written now round-trips them |
 | `ChunkDigestsCostTest` (`:core:jvmTest`) | What a digest per chunk costs over 64 MiB: 1.9× the digest CPU of the whole-file pass, printed on every run |
+| `DigestRecordsTest`, `TransferRobustnessTest` (`:core:jvmTest`) | That a record rewritten without reading the file keeps the evidence it had and never states a chunk size without digests or a blank slice as a digest; that a copy stops within one buffer when cancelled, reports its own failure rather than the cleanup's, and hashes nothing for a witness it cannot compare |
+| `SmbWriteTest` (`:core:jvmTest`) | That a share accepting a buffer in part still receives all of it, and that one which accepts nothing is a failure rather than a short file |
+| `HeapCeilingTest` (`:core:heapCeilingTest`) | 2 GiB copied and fully checked in a 256 MiB heap, and a `VERSIONED` run keeping a version of a file larger than the heap |
 | `:core:jvmTest` | Engines and their decision matrices, deletion safety, log and state robustness, vault interop both directions, and integration against real servers: a loopback MINA SSHD instance, an encrypted in-memory filen server, a mock WebDAV server, a recorded Proton server, the MEGA in-memory gateway, the SMB adapter against an in-memory share, and the smbj transport itself against a loopback Samba share the job starts on an unprivileged port — `WATTSYNC_SMB_TEST_REQUIRED` makes a missing server a failure there, so the transport cannot pass by skipping |
 | `:androidApp:testDebugUnitTest` | Pure-Kotlin app logic: settings parsing, formatting, preset mapping, endpoint/port/interval validation, change-feed lookup, run-progress counting, the counts a transfer and a check each report, the status phrase a check gets, editor round-tripping, stored-pair serialization, Android backend coverage, the scheduled check's plan and its four outcomes |
 | `:androidApp:compileDebugAndroidTestKotlin` | The instrumentation tests compile. They drive the add-pair flow on a device and are not run in CI |
@@ -439,6 +471,9 @@ These are documented behaviours, not unknown defects.
 - `d/` directories that nothing points at — from a lost directory-creation race, or a delete racing a write into the
   deleted tree — are reported in the debug log and left in place. Nothing sweeps them: a directory can be unreachable
   for a moment while another client is still writing it.
+- SFTP's sink stages into a local scratch file and uploads it through a remote temporary that is renamed over the target
+  on `close`, so an SFTP write needs free local space the size of the file and a remote rename; its stream safety rests on
+  one request at a time on one channel, which is what the session mutex gives it.
 - A file is streamed where the transport allows it, and held whole where it does not. The two passes a backup makes are
   separate decisions: the digest pass always streams when the side it reads can (`Backend.streaming`), and the copy
   streams only when *both* ends can — so a local-to-local copy never buffers.

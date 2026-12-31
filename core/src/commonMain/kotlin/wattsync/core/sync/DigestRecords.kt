@@ -56,6 +56,10 @@ internal object DigestRecords {
         tailSha256 = record.tailSha256.orEmpty(),
         blake3Hex = record.blake3Hex,
         sha512Hex = record.sha512Hex,
+        // The chunk digests a record already carries are evidence this run did not have to re-derive, so a pre-filter
+        // that writes the record back keeps them: dropping them here is what made every skipped file un-resumable.
+        chunkSha256 = record.chunkSha256.orEmpty(),
+        chunkBytes = record.chunkBytes,
     )
 
     /**
@@ -76,10 +80,12 @@ internal object DigestRecords {
         recordedAtEpochMillis = clock.now().toEpochMilliseconds(),
         blake3Hex = digest.blake3Hex,
         sha512Hex = digest.sha512Hex,
-        headSha256 = digest.headSha256,
-        tailSha256 = digest.tailSha256,
-        chunkBytes = VerifyEngine.CHUNK_BYTES.toLong(),
-        chunkSha256 = digest.chunkSha256,
+        // An empty slice means "this pass did not hold the bytes", which is `null` in a record: storing `""` would read
+        // as a recording and make the next sample check compare a real hash against nothing.
+        headSha256 = digest.headSha256.ifEmpty { null },
+        tailSha256 = digest.tailSha256.ifEmpty { null },
+        chunkBytes = digest.chunkSha256.boundary(digest.sizeBytes, digest.chunkBytes),
+        chunkSha256 = digest.chunkSha256.takeIf { digest.chunkSha256.boundaryKnown(digest.sizeBytes) },
     )
 
     /**
@@ -101,6 +107,18 @@ internal object DigestRecords {
         modifiedAtEpochMillis = modifiedAtEpochMillis,
         recordedAtEpochMillis = clock.now().toEpochMilliseconds(),
     )
+
+    /**
+     * The chunk size this record may state, or `null` when it has no chunk boundaries to state.
+     *
+     * "Both fields or neither" is the invariant `chunkPlan()` relies on: a record that names a chunk size with no digests
+     * for it is one a check has to ignore, so it is better not written at all.
+     */
+    private fun List<String>.boundary(sizeBytes: Long, carried: Long?): Long? =
+        if (boundaryKnown(sizeBytes)) carried ?: VerifyEngine.CHUNK_BYTES.toLong() else null
+
+    /** A file of no bytes has no chunks and is still fully described by one; anything else needs the digests. */
+    private fun List<String>.boundaryKnown(sizeBytes: Long): Boolean = isNotEmpty() || sizeBytes == 0L
 
     private fun ByteArray.head(): ByteArray =
         if (size <= VerifyEngine.SAMPLE_BYTES) this else copyOfRange(0, VerifyEngine.SAMPLE_BYTES)

@@ -24,6 +24,7 @@ import wattsync.core.spi.FileEntry
 import wattsync.core.spi.FileMetadata
 import wattsync.core.spi.NotFoundException
 import wattsync.core.spi.Streaming
+import wattsync.core.spi.copyStream
 import wattsync.core.state.InMemoryDigestManifestStore
 
 /**
@@ -63,6 +64,47 @@ class HeapCeilingTest {
         schedule = null,
         createdAt = clock.now(),
     )
+
+    /**
+     * A quarter of the ceiling's file, which is still twice this task's heap.
+     *
+     * The versioned path pays for the previous target as well as the new one, so it runs on a smaller file: what has to
+     * be impossible here is holding the *versioned copy* in memory, and 512 MiB cannot be held in a 256 MiB heap any
+     * more than 2 GiB can.
+     */
+    private val versionedSize = fileSize / 4
+
+    @Test
+    fun aVersionedPairKeepsTheOldFileWithoutHoldingIt() = runBlocking {
+        val root = Files.createTempDirectory("wattsync-heap-versioned").toFile()
+        try {
+            val target = NioLocalBackend(File(root, "target").apply { mkdirs() })
+            val source = GeneratedBackend(versionedSize)
+            val seeded = source.streaming!!.openSource(FILE)
+            val staging = target.streaming!!.openSink(FILE)
+            try {
+                copyStream(seeded, staging)
+                staging.close()
+            } catch (e: Throwable) {
+                staging.abort()
+                throw e
+            } finally {
+                seeded.close()
+            }
+
+            val manifests = InMemoryDigestManifestStore()
+            val run = BackupEngine(hasher, InMemoryTransferLogStore(), manifests = manifests)
+                .run(pair.copy(deletionPolicy = DeletionPolicy.VERSIONED), source, target)
+
+            assertEquals(1, run.versionedFiles, "the file that was there is kept before it is replaced")
+            assertEquals(1, run.uploadedFiles)
+            val kept = File(root, "target/${SyncPaths.VERSIONS_DIR}").walkTopDown().filter { it.isFile }.toList()
+            assertEquals(1, kept.size, "one version, and nothing staged left beside it")
+            assertEquals(versionedSize, kept.single().length(), "held whole, this would not have fitted")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun aFileTwiceTheHeapIsCopiedAndFullyChecked() = runBlocking {

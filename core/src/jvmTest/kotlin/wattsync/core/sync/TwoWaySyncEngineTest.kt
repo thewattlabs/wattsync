@@ -414,4 +414,47 @@ class TwoWaySyncEngineTest {
             race()
         }
     }
+
+    @Test
+    fun anUnchangedFileKeepsTheRecordItsCopyWrote() = runTest {
+        val manifests = wattsync.core.state.InMemoryDigestManifestStore()
+        val engine = TwoWaySyncEngine(MessageDigestHasher(), logStore, stateStore, manifests = manifests)
+        val bytes = ByteArray(VerifyEngine.CHUNK_BYTES + 512) { (it % 251).toByte() }
+        source.files["a.bin"] = bytes
+        engine.run(pair, source, target)
+
+        val copied = manifests.allForPair(pair.id)[wattsync.core.state.PairSide.TARGET]!!.getValue("a.bin")
+        assertEquals(2, copied.chunkSha256?.size, "the copy recorded chunk digests")
+        assertTrue(copied.headSha256 != null, "and the slices a sample check compares")
+
+        val second = engine.run(pair, source, target)
+
+        assertEquals(1, second.unchangedFiles)
+        val unchanged = manifests.allForPair(pair.id)[wattsync.core.state.PairSide.TARGET]!!.getValue("a.bin")
+        assertEquals(copied.chunkSha256, unchanged.chunkSha256, "a run that read nothing does not erase what a read found")
+        assertEquals(copied.headSha256, unchanged.headSha256)
+        assertEquals(copied.tailSha256, unchanged.tailSha256)
+        assertTrue(unchanged.chunkPlan() != null, "so a FULL pass can still resume at a chunk boundary")
+
+        val sample = VerifyEngine(MessageDigestHasher(), manifests, logStore)
+            .run(pair, source, target, IntegrityDepth.SAMPLE)
+        assertEquals(0, sample.unrecorded, "and the sample depth still has something to compare")
+        assertEquals(2, sample.matched)
+    }
+
+    @Test
+    fun aChangedFileGetsTheRecordItsNewCopyWrote() = runTest {
+        val manifests = wattsync.core.state.InMemoryDigestManifestStore()
+        val engine = TwoWaySyncEngine(MessageDigestHasher(), logStore, stateStore, manifests = manifests)
+        source.files["a.txt"] = "v1".encodeToByteArray()
+        engine.run(pair, source, target)
+        source.files["a.txt"] = "v2".encodeToByteArray()
+
+        engine.run(pair, source, target)
+
+        val now = manifests.allForPair(pair.id)[wattsync.core.state.PairSide.TARGET]!!.getValue("a.txt")
+        assertEquals(MessageDigestHasher().sha256Hex("v2".encodeToByteArray()), now.sha256)
+        assertTrue(now.headSha256 != null, "a file whose digest moved is described by the copy that wrote it")
+        assertTrue(now.chunkSha256?.isNotEmpty() == true)
+    }
 }

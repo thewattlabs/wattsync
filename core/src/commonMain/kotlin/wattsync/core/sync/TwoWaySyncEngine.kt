@@ -23,6 +23,7 @@ import wattsync.core.state.DigestManifestStore
 import wattsync.core.state.InMemoryDigestManifestStore
 import wattsync.core.state.FileState
 import wattsync.core.state.InMemoryChangeCursorStore
+import wattsync.core.state.DigestRecord
 import wattsync.core.state.PairSide
 import wattsync.core.state.SyncStateStore
 import wattsync.core.vault.VaultBackend
@@ -563,6 +564,15 @@ class TwoWaySyncEngine(
     ) {
         var summary = TwoWayRunSummary()
 
+        /**
+         * What the manifest holds, read once and then kept current by every write this run makes.
+         *
+         * `recordState` needs it to avoid replacing a record with a poorer one, and a stale copy would defeat that as
+         * surely as not looking: a copy that recorded head, tail and chunk digests for a path is in here before a later
+         * decision about the same path reads it.
+         */
+        private var stored: MutableMap<PairSide, MutableMap<String, DigestRecord>>? = null
+
         suspend fun scan(backend: Backend, baseline: Map<String, FileState>, side: String): ScanResult {
             val files = mutableMapOf<String, FileState>()
             val unknown = mutableSetOf<String>()
@@ -770,28 +780,72 @@ class TwoWaySyncEngine(
             recordState(PairSide.TARGET, path, tNow)
         }
 
+        /**
+         * One side's record for a path this run did not read, keeping what a scan cannot produce.
+         *
+         * A scan knows a digest, a size and a time. A copy records more than that — the head and tail a sample check
+         * compares, the chunk digests a resumed check resumes at, and the provider's own digest — and those are not
+         * thrown away here when the scan agrees with them: a record that described the same bytes is still the better
+         * description of them. Disagreement means the file moved, and then the scan's answer is the only one that is
+         * still true.
+         */
         private suspend fun recordState(side: PairSide, path: String, state: FileState?) {
             if (state == null || !state.exists || state.sha256 == null) {
-                if (state != null && !state.exists) manifests.forget(pair.id, side, path)
+                if (state != null && !state.exists) {
+                    manifests.forget(pair.id, side, path)
+                    stored?.get(side)?.remove(path)
+                }
                 return
             }
-            manifests.record(
-                pair.id,
-                side,
-                path,
-                DigestRecords.fromState(state.sha256!!, state.sizeBytes, state.modifiedAtEpochMillis, clock),
-            )
+            val scanned = DigestRecords.fromState(state.sha256!!, state.sizeBytes, state.modifiedAtEpochMillis, clock)
+            val kept = existing(side, path)?.let { held -> if (held.describesTheSameBytes(scanned)) held else null }
+            val record = if (kept == null) {
+                scanned
+            } else {
+                scanned.copy(
+                    headSha256 = kept.headSha256,
+                    tailSha256 = kept.tailSha256,
+                    chunkBytes = kept.chunkBytes,
+                    chunkSha256 = kept.chunkSha256,
+                    blake3Hex = kept.blake3Hex,
+                    sha512Hex = kept.sha512Hex,
+                    providerDigest = kept.providerDigest,
+                    providerDigestKind = kept.providerDigestKind,
+                    crossChecked = kept.crossChecked,
+                )
+            }
+            remember(side, path, record)
         }
 
+        /** Writes one path's record and keeps this run's view of the manifest in step with it. */
+        private suspend fun remember(side: PairSide, path: String, record: DigestRecord) {
+            manifests.record(pair.id, side, path, record)
+            records().getOrPut(side) { mutableMapOf() }[path] = record
+        }
+
+        /** What the manifest holds for a path, as this run last left it. */
+        private suspend fun existing(side: PairSide, path: String): DigestRecord? = records()[side]?.get(path)
+
+        private suspend fun records(): MutableMap<PairSide, MutableMap<String, DigestRecord>> {
+            stored?.let { return it }
+            val loaded = mutableMapOf<PairSide, MutableMap<String, DigestRecord>>()
+            for ((side, byPath) in manifests.allForPair(pair.id)) loaded[side] = byPath.toMutableMap()
+            stored = loaded
+            return loaded
+        }
+
+        /** Whether a record and a scan describe the same bytes, which is what makes the older evidence still usable. */
+        private fun DigestRecord.describesTheSameBytes(scanned: DigestRecord): Boolean =
+            sha256 == scanned.sha256 &&
+                sizeBytes == scanned.sizeBytes &&
+                modifiedAtEpochMillis == scanned.modifiedAtEpochMillis
+
         /**
-         * Records the bytes this run just wrote, on both sides, with the digests the target's own provider will be
-         * compared against.
-         */
-        /**
-         * Record what a copy hashed as it moved, on both sides.
+         * Records what a copy hashed as it moved, on both sides.
          *
          * The digest is the one the copy computed from the bytes that went past, so neither side is read again to
-         * describe them; the two sides differ only in what each can prove, which is why they take their own witness kind.
+         * describe them. The provider digest in it was computed in *the target's* kind, which is the one a witness check
+         * will compare it in, so both sides carry that value and neither claims a kind it did not compute.
          */
         private suspend fun rememberDigest(
             path: String,
@@ -799,8 +853,8 @@ class TwoWaySyncEngine(
             sourceModifiedAt: Long?,
             targetModifiedAt: Long?,
         ) {
-            manifests.record(pair.id, PairSide.SOURCE, path, DigestRecords.of(digest, sourceModifiedAt, clock))
-            manifests.record(pair.id, PairSide.TARGET, path, DigestRecords.of(digest, targetModifiedAt, clock))
+            remember(PairSide.SOURCE, path, DigestRecords.of(digest, sourceModifiedAt, clock))
+            remember(PairSide.TARGET, path, DigestRecords.of(digest, targetModifiedAt, clock))
         }
 
         suspend fun applySourceSide(path: String, sNow: FileState?, tNow: FileState?): Boolean {
